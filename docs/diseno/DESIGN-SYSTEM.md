@@ -294,3 +294,25 @@ Tras la aprobación de V2.2 (cierre de la etapa inicial de diseño; sin V3 ni re
 - **Barra superior**: 46 px integrada y transparente, región de arrastre; controles de navegación y selector de modos solo con la barra lateral en riel/oculta/superpuesta; ranura `context` para contenido futuro por pantalla; controles nativos de Windows arriba a la derecha.
 - **Configuración**: modal (R0-UX.3), no una ruta.
 - **Atajos vigentes**: `Ctrl+B` (barra lateral), `Ctrl+1/2/3` (modos), `Ctrl+Shift+L` (tema), `Ctrl+=` / `Ctrl+-` / `Ctrl+0` (zoom), `Escape` (modal/superpuesta), `Tab` (recorrido con trampa dentro del modal). La paleta de comandos (`Ctrl+K`), el panel inferior (`Ctrl+J`) y el resto de atajos del prototipo pertenecen a etapas futuras.
+
+### 15.5 V2.3 — Decisiones de cierre (Chris, 10 dic 2026)
+
+El prototipo `prototipos/claude-v2.3.html` refleja el estado vigente de §15.1–15.4 y estas cuatro decisiones. V1 y V2.2 se conservan sin cambios. El detalle está en `CHANGELOG-V2.md` §15 y en `VERIFICACION-V2.3.md`.
+
+- **Encabezado contextual de conversación (referencia visual para R1).** La barra de conversación se integra en la barra superior, en la ranura `context`: hay un solo encabezado por pantalla.
+  - Izquierda: ruta del proyecto, título con su menú (recortado con puntos suspensivos, siempre visible) y etiquetas.
+  - Derecha, antes de los controles globales: estado de generación y acciones de la conversación.
+  - Controles de 36 px con iconos de 20 px, igual que el resto de la barra.
+  - En ventanas angostas se compacta por pasos, sin superposiciones; el orden está en `NAVEGACION.md` §12.
+- **Botón secundario unificado con R0.** `.btn.sec`:
+  - lavado neutro `--hover` sin borde, `--sel` al pasar el cursor y `--press` al presionar;
+  - 45 % de opacidad deshabilitado.
+  - Se conservan las variantes semánticas: `.pri` (tinta, acción principal), `.acc` (acento), `.ghost` (sin fondo) y `.danger` (error, acción destructiva).
+- **Logo de bienvenida, reglas exactas de R0.** 104 px, con este orden de reglas, que define la prioridad:
+  1. contenedor ≤ 760 px → 88 px;
+  2. contenedor ≤ 560 px → 72 px;
+  3. alto ≤ 720 px → 88 px;
+  4. alto ≤ 560 px → 72 px.
+
+  Las reglas de alto van después y, a igual especificidad, prevalecen. Con un área de 560 px o menos y un alto de 561 a 720 px, el logo mide 88 px.
+- **Configuración desde el perfil.** El acceso ⚙ del pie de perfil abre el modal de §15.3; Configuración no figura en la navegación ni en «Más».

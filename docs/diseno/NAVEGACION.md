@@ -1,10 +1,10 @@
 # Navegación y organización de pantallas · Chris Agent Studio (V2)
 
-> Estado: **aprobado (10 dic 2026)** como referencia visual y funcional. Ajustes finales y decisiones en `CHANGELOG-V2.md` (secciones 12–14). Prototipo: `prototipos/claude-v2.html` (V1 se conserva en `prototipos/claude-v1.html`). Cambios resumidos en `CHANGELOG-V2.md`.
+> Estado: **aprobado (10 dic 2026)** como referencia visual y funcional. Ajustes finales y decisiones en `CHANGELOG-V2.md` (secciones 12–14). Prototipo vigente: `prototipos/claude-v2.3.html`, alineado con R0 (sección 12). Se conservan sin cambios `prototipos/claude-v2.html` (V2.2) y `prototipos/claude-v1.html`. Cambios resumidos en `CHANGELOG-V2.md`.
 
 ## 1. Cómo abrir el prototipo
 
-1. Abrí `docs/diseno/prototipos/claude-v2.html` con doble clic (Edge o Chrome). No requiere internet, servidor ni instalación.
+1. Abrí `docs/diseno/prototipos/claude-v2.3.html` con doble clic (Edge o Chrome). No requiere internet, servidor ni instalación.
 2. También se puede ver como Artifact dentro de Claude (versión publicada de forma privada).
 3. Las preferencias (tema, idioma, modo, tamaños de paneles, borradores y si ya se completó el asistente) se guardan en `localStorage` si el navegador lo permite. Para empezar de cero: menú del perfil → *Restablecer preferencias* (vuelve a mostrar el asistente inicial).
 
@@ -27,6 +27,8 @@
 
 **V2.2:** la barra lateral ocupa toda la altura de la ventana y lleva arriba los controles de plegar, atrás y adelante. El header empieza a su derecha. Con la barra plegada u oculta, esos controles pasan al header, que ocupa todo el ancho.
 
+**V2.3 (vigente):** el header ya no lleva logo, selector central ni cambio de tema; el selector compacto de modos va arriba de la barra lateral, y Configuración es un modal. Ver la sección 12.
+
 ## 3. Navegación lateral
 
 | Ítem | Destino | Visible |
@@ -37,10 +39,10 @@
 | Artefactos | Biblioteca | Siempre |
 | Agentes | Agentes, equipos y ejecución (indicador si hay agentes trabajando) | Siempre |
 | Tareas programadas | Lista, plantillas e historial | Siempre |
-| Más | **V2:** Autorizaciones · Uso y costos · Plugins y conectores · Skills · Motores y proveedores · Memoria · Configuración | Menú; la sección actual aparece fijada debajo |
+| Más | Autorizaciones · Uso y costos · Plugins y conectores · Skills · Motores y proveedores · Memoria (**V2.3:** sin Configuración) | Menú; la sección actual aparece fijada debajo |
 | Proyectos y conversaciones | Grupos plegables por proyecto: **Coordinador** primero (proyectos multiagente), luego hilos y conversaciones; *Blog personal* (un solo agente) y *Sin proyecto* | Siempre; icono de estado por conversación (trabajando, en espera, necesita aprobación, error, sin leer) y botón Detener al pasar el mouse |
-| Perfil | Tema e idioma, asistente de configuración, exportar e importar, atajos, opciones del prototipo (incluida *Simular trabajo en paralelo*), acerca de | Pie |
-| ⚙ | Configuración | Pie |
+| Perfil | Configuración, notificaciones, actividad, atajos, asistente de configuración, exportar e importar, idioma, opciones del prototipo (incluidas *Vista R0* y *Simular trabajo en paralelo*), acerca de | Pie |
+| ⚙ (al lado del perfil) | Abre el **modal de Configuración** (V2.3, como R0-UX.3) | Pie |
 
 ### Barra de título (V2)
 
@@ -80,7 +82,7 @@ En el prototipo, cambiar de modo dentro de una conversación abre la conversaci�
 | Memoria | `#memoria` | **V2:** Contexto (presupuesto y reservas por conversación y agente), Memoria (global, proyecto, conversación, agente), Decisiones y resúmenes, Compactación |
 | Autorizaciones **V2** | `#autorizaciones` | Pendientes por categoría, Reglas, Permisos por proyecto y agente, Historial |
 | Uso y costos **V2** | `#uso` | Tokens, costo en la nube, uso local y solicitudes por agente, proyecto, conversación y modelo; topes y alertas |
-| Configuración | `#ajustes` | 16 categorías (**V2:** Bandeja del sistema, Datos y exportación; Idioma y Notificaciones ampliadas) |
+| Configuración | Modal (`#ajustes` lo abre sobre la pantalla actual) | **V2.3:** no es una pantalla. «Implementado en R0»: Apariencia. «Proyectado · prototipo»: las otras 15 categorías de V2.2 |
 
 ## 6. Panel contextual
 
@@ -102,7 +104,8 @@ Se abre solo cuando hace falta y se cierra con ✕ o `Ctrl+Alt+B`.
 | `Ctrl+J` | Panel inferior |
 | `Ctrl+1 / 2 / 3` | Modo Chat, Work, Code |
 | `Ctrl+Shift+L` | Cambiar tema (claro → oscuro → automático) |
-| `Ctrl+,` | Configuración |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom de la aplicación (V2.3, como R0) |
+| `Ctrl+,` | Abrir el modal de Configuración (función proyectada; R0 no tiene este atajo) |
 | `Ctrl+Shift+E` | Motores y proveedores |
 | `Ctrl+Shift+P` | Plugins y conectores |
 | `Enter` / `Shift+Enter` | Enviar / nueva línea |
@@ -177,3 +180,45 @@ Decisiones funcionales confirmadas para el desarrollo real:
 - **Arquitectura R3:** agentes propios y externos, integraciones con OpenCode, Codex y otros agentes compatibles, coordinador configurable, participantes por proyecto y conversación, separación de agentes, hilos y tareas, reasignación, edición y aprobación de instrucciones en modo supervisado, y motores locales administrados como función opcional.
 
 Sigue pendiente para el desarrollo: el comportamiento del selector de modo (global o por conversación) y el alcance del servicio remoto de tareas.
+
+## 12. V2.3 — Navegación vigente (alineada con R0)
+
+Chris aprobó V2.3 el 10 de diciembre de 2026 con estos ajustes de cierre. Esta sección prevalece sobre las anteriores donde difieran.
+
+**Estructura de la ventana:**
+
+```
+┌ Barra lateral ─────────────┬ Header (46 px, transparente, sin borde) ──────────────────────────────────────────┐
+│ ◧ ‹ ›         [◯ ▭ </>]    │ [navegación y modos si la barra está en riel u oculta] · contexto de la pantalla  │
+│ Crear · Buscar             │    · acciones contextuales · actividad/autorizaciones/notificaciones si hay · ─ □ ✕ │
+│ Proyectos · Artefactos     ├────────────────────────────────────────────────────────────────────────────────────┤
+│ Agentes · Tareas · Más ▸   │  Área principal                                                                    │
+│ Proyectos y conversaciones │                                                                                    │
+│ Perfil · ⚙ (Configuración) │                                                                                    │
+└────────────────────────────┴────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+**Configuración:**
+- Se abre desde el acceso ⚙ del pie de perfil, como modal sobre la pantalla actual. También desde el menú de perfil, `Ctrl+,` y `#ajustes`, que son funciones proyectadas del prototipo.
+- No es una ruta ni tiene ítem en la navegación principal ni en «Más».
+- La pantalla, la conversación o el proyecto abiertos quedan detrás, atenuados, y se conservan al cerrar.
+- Se cierra con Escape o con Cerrar, y el foco vuelve a quien lo abrió.
+- Categorías a la izquierda (o un selector por debajo de 620 px del diálogo), contenido a la derecha con desplazamiento propio.
+
+**Encabezado contextual de la conversación** (referencia visual para R1):
+- La barra de conversación de V2.2 se integró en el header: ya no hay un segundo encabezado dentro del área principal.
+- A la izquierda, en la ranura de contexto: la ruta del proyecto («‹ Coordinador /»), el título con su menú y las etiquetas (repositorio, rama, cambios en Code).
+- A la derecha, antes de los controles globales: el estado de generación y las acciones (archivos, vista previa y terminal en Code; Equipo en Work; contexto y memoria; más opciones).
+- En ventanas angostas se compacta por pasos:
+  1. etiquetas secundarias;
+  2. texto de actividad;
+  3. ruta del proyecto;
+  4. contador de autorizaciones;
+  5. acciones de Code y Work;
+  6. atrás y adelante;
+  7. paneles;
+  8. actividad y autorizaciones;
+  9. contexto.
+- El título siempre queda visible, recortado con puntos suspensivos.
+
+**Vista R0** (opción del menú de perfil): muestra solo lo implementado en la app real. La vista proyectada (predeterminada) conserva el producto completo.

@@ -176,3 +176,99 @@ Durante el desarrollo real se incorporan progresivamente las decisiones de la re
 - Reasignación de tareas entre agentes.
 - Edición y aprobación de instrucciones antes de delegar en modo supervisado.
 - Administración de motores locales como funcionalidad opcional.
+
+## 15. V2.3 — Alineación con R0 aprobado (10 dic 2026)
+
+**Qué es.** V2.3 lleva al prototipo las decisiones visuales y de interacción de la aplicación real aprobada (R0, R0-UX, R0-UX.2 y R0-UX.3). Se tomaron de `docs/desarrollo/R0-UX*.md`, de `DESIGN-SYSTEM.md` §15, de las capturas `capturas-r0-ux*` y de los componentes y estilos reales del renderer, leídos sin modificarlos.
+
+**Qué no es.** No es un rediseño ni una V3. La visión completa del producto sigue en el prototipo.
+
+- **Archivo:** `prototipos/claude-v2.3.html`.
+- **Históricos conservados sin cambios:** `claude-v1.html` y `claude-v2.html` (V2.2).
+
+### Diferencias frente a V2.2
+
+| Área | V2.2 | V2.3 (como R0) |
+|---|---|---|
+| Logo de bienvenida | 80 px (64 px en espacios chicos) | 104 px; 88 px con área principal ≤ 760 px o alto ≤ 720 px; 72 px con área ≤ 560 px o alto ≤ 560 px. Saludo dinámico conservado. |
+| Selector Chat/Work/Code | Grande, con etiquetas, centrado en el header mediante `fitTB` | Compacto: solo iconos de 18 px en botones de 30 px, tooltip, `aria-pressed`, icono activo en acento. Va arriba de la barra lateral (abierta o superpuesta). En el header aparece solo con la barra en riel u oculta. |
+| Header | Franja con fondo de la barra lateral y borde inferior, nombre y logo, selector central, cambio de tema, búsqueda y paneles siempre visibles | 46 px, transparente, sin borde, sin marca, sin cambio de tema. Lleva la navegación solo cuando la barra no está abierta, más los controles contextuales: actividad si hay trabajo en curso, autorizaciones si hay pendientes, notificaciones si hay sin leer, panel contextual en conversaciones y proyectos, y panel inferior en Code. Se compacta por pasos solo si no entran. |
+| Configuración | Ruta de página completa, con ítem en «Más» | Modal (R0-UX.3) abierto desde el pie de perfil y con `Ctrl+,`. Ver el detalle debajo de esta tabla. |
+| Apariencia | Tarjetas de tema, densidad, tamaño de texto y animaciones (simulados) | Filas de R0, funcionales en el prototipo: tema Claro/Oscuro/Sistema, fuente de interfaz, fuente de respuestas, zoom 80–150 %, ancho de conversación 640/780/920, movimiento, contraste aumentado, fuente y tamaño de código, vista previa y «Restablecer apariencia». Se conservan las notas de R0 sobre R1 y R9. |
+| Estados vacíos | Ilustraciones de trazo irregular, 132 px | Las 8 ilustraciones SVG originales de R0, con sus trazados exactos, para proyectos, artefactos, agentes, tareas, plugins, skills, motores y memoria. Miden 96 px, y 80 px con contenedor ≤ 480 px. Seguridad y búsqueda, que no tienen equivalente en R0, conservan su dibujo de V2 sin el filtro irregular. |
+| Estados | Separador en acento al pasar el cursor; borde y halo de acento en selects al enfocar con el mouse | Separador en `--ink3` al pasar el cursor y en acento al arrastrar. Foco solo con `:focus-visible` de 2 px. Sin bordes de acento permanentes; el diálogo no se contornea. Selección con `--sel`; presión con `--press`. |
+| Tipografía | Segmentos de 26 px y 12,5 px; títulos de página de 34 px | Segmentos de 30 px y 13 px; títulos de 32 px. Variables `--f-ui`, `--f-response`, `--f-code` y `--code-size` como en R0. Secundarios con `--ink2s`. |
+| Ventana | — | Ancho mínimo de 500 px. |
+| Menú de perfil | Tema e idioma, y Configuración como ruta | Configuración, notificaciones, actividad e idioma abren el modal o su panel. El tema se elige en Configuración → Apariencia. Se agrega la opción de prototipo «Vista R0». |
+
+**Configuración como modal, en detalle:**
+- Fondo atenuado; header y barra lateral atenuados e inertes.
+- Header propio con título y botón Cerrar.
+- Navegación de categorías a la izquierda (208 px) y contenido a la derecha con desplazamiento independiente.
+- Filas con nombre y descripción a la izquierda, control a la derecha y separadores `--line2`.
+- Con el diálogo por debajo de 620 px, la navegación pasa a ser un `<select>`.
+- Se cierra con Escape o con Cerrar, devuelve el foco a quien lo abrió y atrapa el foco.
+- La pantalla, la conversación o el proyecto abiertos se conservan detrás.
+
+### Implementado frente a proyectado
+- **Vista R0:** opción del menú de perfil → «Opciones del prototipo», persistida. Muestra solo lo que existe en la app real:
+  - inicio sin compositor;
+  - Crear y Buscar deshabilitados;
+  - «Todavía no hay conversaciones.»;
+  - las 8 secciones con su ilustración y «Disponible en una etapa posterior del desarrollo.»;
+  - Configuración solo con Apariencia;
+  - header sin controles contextuales;
+  - un indicador «Vista R0 · implementado» que vuelve a la vista proyectada.
+- **Vista proyectada** (predeterminada): conserva todo V2.2 (conversaciones y proyectos, coordinador y delegación, agentes propios y externos, contexto, memoria y compactación, herramientas y autorizaciones, proveedores, modelos y motores, artefactos, tareas programadas, Work y Code, actividad simultánea, configuración avanzada).
+- **En el modal:** las categorías se agrupan en «Implementado en R0» (Apariencia) y «Proyectado · prototipo» (las 15 restantes de V2.2). Cada categoría proyectada avisa que sus controles son simulados.
+
+### Adaptaciones propias del prototipo
+- **Zoom:** en Electron escala la ventana entera. En el navegador se aplica al contenedor de la app; los menús flotantes, avisos y tooltips conservan su escala. Los cálculos de la barra lateral adaptable y del separador tienen en cuenta el zoom.
+- **Atajos:** `Ctrl+,` y el resto de los atajos de V2.2 siguen activos como funciones proyectadas; en R0 no existen. Con el modal abierto quedan inertes, salvo zoom y tema, como en R0.
+
+### Verificación
+- Anchos 1920, 1366, 1024, 800, 650 y 500, y redimensionado continuo de 1920 a 540 px en pasos de 60 px:
+  - 0 superposiciones en el header;
+  - los controles de ventana siempre en el borde derecho;
+  - sin desplazamiento horizontal.
+- Los cuatro estados de la barra lateral (abierta, riel, oculta y superpuesta), con Escape, en Chat, Work y Code.
+- Modal a 1920, 1366, 800, 650 y 500 px:
+  - 920×680 y centrado en ventanas amplias;
+  - `<select>` de categorías por debajo de 620 px;
+  - sin desbordes en filas ni en el panel;
+  - Escape y Cerrar restauran el foco;
+  - la pantalla abierta se conserva, por ejemplo `#artefactos` y `#c-orq`.
+- Zoom al 125 %, contraste aumentado en claro y oscuro (`--ink2` pasa a `#55574F` y `#C6C6BE`), y restablecer.
+- Tema claro y oscuro; español e inglés (también tras recargar y en automático).
+- Regresión de las 46 pantallas de V2.2 a 1366×768 (claro) y 1920×1080 (oscuro), más idioma y redimensionado: 0 errores de consola.
+
+### Ajustes de cierre de V2.3 (aprobados por Chris, 10 dic 2026)
+Chris aprobó V2.3 conceptualmente y pidió cuatro ajustes antes del cierre. Resuelven los puntos que quedaban abiertos.
+
+1. **Barra de conversación en el encabezado contextual.** Es la referencia visual para R1.
+   - La barra interna de V2.2 (ruta, título, etiquetas y acciones) se movió a la barra superior: un solo encabezado.
+   - Ruta, título y etiquetas van en la ranura de contexto; estado y acciones, a la derecha, antes de los controles globales.
+   - La tira de hilos queda pegada al borde superior del área principal.
+   - En ventanas angostas se compacta en 9 pasos (orden en `NAVEGACION.md` §12) y el título se recorta con puntos suspensivos sin desaparecer.
+2. **`NAVEGACION.md` actualizado.**
+   - Configuración se abre desde el perfil como modal y ya no figura en «Más» ni como pantalla.
+   - Se agregaron el zoom, el atajo `Ctrl+,` como función proyectada y la sección 12 con la estructura vigente.
+3. **Botones secundarios unificados con R0.**
+   - `.btn.sec` pasa en todo el prototipo a lavado neutro sin borde: `--hover`, `--sel` al pasar el cursor y `--press` al presionar.
+   - Se conservan `.pri`, `.acc`, `.ghost` y `.danger`.
+4. **Logo con las reglas exactas de R0.**
+   - Orden de `styles.css`: contenedor ≤ 760 → 88, contenedor ≤ 560 → 72, alto ≤ 720 → 88, alto ≤ 560 → 72.
+   - Las reglas de alto prevalecen: por ejemplo, a 520×700 el logo mide 88 px.
+5. **Documentación.** `DESIGN-SYSTEM.md` §15.5, esta sección, `NAVEGACION.md` §12 y `VERIFICACION-V2.3.md`.
+
+**Verificación de lo afectado:**
+- **Conversaciones Chat, Work, Code y la del coordinador**, a 1920, 1366, 1024, 800, 650 y 500 px, y redimensionado continuo de 1920 a 520 px cada 40 px:
+  - ninguna barra interna;
+  - 0 superposiciones;
+  - controles de ventana en el borde;
+  - sin desplazamiento horizontal;
+  - título visible (113 px como mínimo a 500 px).
+- **Otros estados:** barra en riel; menú del título; tema oscuro con inglés.
+- **Recorrido completo de V2.2** (46 pantallas, que incluyen todas las conversaciones): 0 errores.
+- **Botón secundario** en claro y oscuro, también en el modal.
+- **Logo** en 14 combinaciones de ancho y alto, coincidentes con las reglas de R0.
