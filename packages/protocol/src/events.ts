@@ -1,0 +1,110 @@
+import { z } from 'zod';
+import { domainErrorDtoSchema } from './domain-errors';
+import { entityIdSchema } from './ids';
+import { appReadyPayloadSchema } from './methods';
+import { runPlacementSchema, runStatusSchema, runUsageSchema } from './runs';
+import { modelRefSchema } from './threads';
+
+/**
+ * Studio Protocol event topics and payload schemas (CONTRATOS-TECNICOS.md
+ * §2/§9), adapted from the experimental core's `events.ts` (audit §6:
+ * "adaptar al Studio Protocol, incluyendo secuencias y registro de errores
+ * de listeners" — defect A-09). R1 subset: run lifecycle, thread updates
+ * and the R0 `app.ready` event. tool_call/tool_result/approvals/engine/
+ * task/compaction topics arrive with their stages.
+ *
+ * Sequence numbers (R1-D2): every event envelope may carry a `seq` that is
+ * monotonically increasing per topic; clients detect gaps and resynchronize
+ * with the corresponding snapshot method (e.g. messages.list).
+ */
+
+export const EVENT_TOPICS = [
+  'app.ready',
+  'run.created',
+  'run.state',
+  'run.delta',
+  'run.usage',
+  'run.completed',
+  'run.failed',
+  'thread.updated',
+] as const;
+export type EventTopic = (typeof EVENT_TOPICS)[number];
+export const eventTopicSchema = z.enum(EVENT_TOPICS);
+
+export const runCreatedPayloadSchema = z.object({
+  runId: entityIdSchema,
+  threadId: entityIdSchema,
+  modelRef: modelRefSchema,
+  placement: runPlacementSchema,
+  at: z.string().datetime(),
+});
+export type RunCreatedPayload = z.infer<typeof runCreatedPayloadSchema>;
+
+export const runStatePayloadSchema = z.object({
+  runId: entityIdSchema,
+  threadId: entityIdSchema,
+  status: runStatusSchema,
+  modelRef: modelRefSchema.optional(),
+  at: z.string().datetime(),
+});
+export type RunStatePayload = z.infer<typeof runStatePayloadSchema>;
+
+export const RUN_DELTA_PARTS = ['text', 'reasoning'] as const;
+export type RunDeltaPart = (typeof RUN_DELTA_PARTS)[number];
+
+export const runDeltaPayloadSchema = z.object({
+  runId: entityIdSchema,
+  threadId: entityIdSchema,
+  part: z.enum(RUN_DELTA_PARTS),
+  offset: z.number().int().nonnegative().optional(),
+  text: z.string(),
+});
+export type RunDeltaPayload = z.infer<typeof runDeltaPayloadSchema>;
+
+export const runUsagePayloadSchema = z.object({
+  runId: entityIdSchema,
+  usage: runUsageSchema,
+});
+export type RunUsagePayload = z.infer<typeof runUsagePayloadSchema>;
+
+export const runCompletedPayloadSchema = z.object({
+  runId: entityIdSchema,
+  threadId: entityIdSchema,
+  status: z.enum(['completed', 'cancelled']),
+  assistantMessageId: entityIdSchema.nullable(),
+  usage: runUsageSchema.nullable(),
+  durationMs: z.number().int().nonnegative(),
+});
+export type RunCompletedPayload = z.infer<typeof runCompletedPayloadSchema>;
+
+export const runFailedPayloadSchema = z.object({
+  runId: entityIdSchema,
+  threadId: entityIdSchema,
+  error: domainErrorDtoSchema,
+  persistenceUnconfirmed: z.literal(true).optional(),
+});
+export type RunFailedPayload = z.infer<typeof runFailedPayloadSchema>;
+
+export const THREAD_UPDATED_REASONS = ['created', 'renamed', 'deleted', 'message'] as const;
+export type ThreadUpdatedReason = (typeof THREAD_UPDATED_REASONS)[number];
+
+export const threadUpdatedPayloadSchema = z.object({
+  threadId: entityIdSchema,
+  reason: z.enum(THREAD_UPDATED_REASONS),
+  title: z.string().max(200).optional(),
+  lastMessageAt: z.string().datetime().nullable().optional(),
+});
+export type ThreadUpdatedPayload = z.infer<typeof threadUpdatedPayloadSchema>;
+
+export const eventPayloadSchemas = {
+  'app.ready': appReadyPayloadSchema,
+  'run.created': runCreatedPayloadSchema,
+  'run.state': runStatePayloadSchema,
+  'run.delta': runDeltaPayloadSchema,
+  'run.usage': runUsagePayloadSchema,
+  'run.completed': runCompletedPayloadSchema,
+  'run.failed': runFailedPayloadSchema,
+  'thread.updated': threadUpdatedPayloadSchema,
+} as const satisfies Record<EventTopic, z.ZodType>;
+
+export type EventPayload<T extends EventTopic> = z.infer<(typeof eventPayloadSchemas)[T]>;

@@ -1,0 +1,130 @@
+import { z } from 'zod';
+import { entityIdSchema } from './ids';
+import { modelInfoSchema, providerKindSchema, providerLocationSchema } from './models';
+
+/**
+ * Provider configuration contracts (MODELO-DATOS.md §3 "Agentes, equipos,
+ * modelos"; PROVEEDORES-Y-MOTORES.md §7 credentials). The renderer only
+ * ever sees `credentialId` + a last-4 hint — never secret material
+ * (SEGURIDAD.md; acceptance: "clave guardada cifrada y no visible desde el
+ * renderer").
+ */
+
+/**
+ * Per-provider defaults used when building a ModelRequest (R1 subset).
+ * The object schema is exported because the settings UI edits these values
+ * (block 4): ProviderDTO carries them so the form can prefill honestly.
+ */
+export const providerSettingsObjectSchema = z
+  .object({
+    maxOutputTokens: z.number().int().positive().max(200_000).optional(),
+    temperature: z.number().min(0).max(2).optional(),
+    reasoningBudgetTokens: z.number().int().positive().max(200_000).optional(),
+  })
+  .strict();
+
+/** Upsert params variant: absent means "leave unchanged" (PATCH semantics). */
+export const providerSettingsSchema = providerSettingsObjectSchema.optional();
+
+export const providerDtoSchema = z.object({
+  id: entityIdSchema,
+  kind: providerKindSchema,
+  name: z.string().min(1).max(100),
+  location: providerLocationSchema,
+  baseUrl: z.string().min(1).max(500),
+  credentialId: entityIdSchema.nullable(),
+  /** Last 4 characters of the stored key, for identification only. */
+  credentialHint: z.string().length(4).nullable(),
+  /** Per-provider defaults; {} when none were configured (block 4 addition). */
+  settings: providerSettingsObjectSchema,
+  enabled: z.boolean(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type ProviderDTO = z.infer<typeof providerDtoSchema>;
+
+/**
+ * Base URL validation: absolute http(s) URL, no embedded credentials, no
+ * query/fragment. Local and remote endpoints are both allowed (the app must
+ * work with cloud providers only, PROVEEDORES §0).
+ */
+export const providerBaseUrlSchema = z
+  .string()
+  .min(1)
+  .max(500)
+  .refine((value) => {
+    try {
+      const url = new URL(value);
+      return url.protocol === 'http:' || url.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }, 'base URL must be an absolute http(s) URL')
+  .refine((value) => {
+    try {
+      const url = new URL(value);
+      return url.username === '' && url.password === '' && url.search === '' && url.hash === '';
+    } catch {
+      return false;
+    }
+  }, 'base URL must not carry credentials, query or fragment');
+
+export const providersListResultSchema = z.object({
+  providers: z.array(providerDtoSchema),
+});
+
+export const providersUpsertParamsSchema = z
+  .object({
+    id: entityIdSchema.optional(),
+    kind: providerKindSchema,
+    name: z.string().min(1).max(100),
+    location: providerLocationSchema,
+    baseUrl: providerBaseUrlSchema,
+    settings: providerSettingsSchema,
+    enabled: z.boolean().optional(),
+  })
+  .strict();
+
+export const providersUpsertResultSchema = z.object({ provider: providerDtoSchema });
+
+export const providersDeleteParamsSchema = z.object({ providerId: entityIdSchema }).strict();
+
+export const providersSetCredentialParamsSchema = z
+  .object({
+    providerId: entityIdSchema,
+    /** Plaintext key: travels renderer → core host → SecretBroker (main)
+     *  once, is encrypted (DPAPI) and discarded; never returned or logged. */
+    apiKey: z.string().min(1).max(512),
+    label: z.string().min(1).max(100).optional(),
+  })
+  .strict();
+
+export const providersSetCredentialResultSchema = z.object({
+  credentialId: entityIdSchema,
+  hint: z.string().length(4),
+});
+
+export const providersRemoveCredentialParamsSchema = z
+  .object({ providerId: entityIdSchema })
+  .strict();
+
+export const providersTestParamsSchema = z.object({ providerId: entityIdSchema }).strict();
+
+export const modelsListParamsSchema = z
+  .object({
+    providerId: entityIdSchema.optional(),
+    /** true = force discovery via provider.listModels before returning. */
+    refresh: z.boolean().optional(),
+  })
+  .strict();
+
+export const providerModelSchema = modelInfoSchema.extend({
+  providerId: entityIdSchema,
+  /** User overrides of contextWindow/maxOutputTokens (MODELO-DATOS). */
+  contextWindowOverride: z.number().int().positive().nullable(),
+  maxOutputTokensOverride: z.number().int().positive().nullable(),
+});
+export type ProviderModel = z.infer<typeof providerModelSchema>;
+
+export const modelsListResultSchema = z.object({ models: z.array(providerModelSchema) });
+export const modelsRefreshParamsSchema = z.object({ providerId: entityIdSchema }).strict();

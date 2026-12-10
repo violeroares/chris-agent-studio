@@ -19,7 +19,9 @@ export default defineConfig({
     },
   },
   preload: {
+    resolve: { alias: { '@cas/protocol': resolve(packagesDir, 'protocol/src/index.ts') } },
     build: {
+      externalizeDeps: false,
       rollupOptions: {
         input: {
           index: resolve(__dirname, 'src/preload/index.ts'),

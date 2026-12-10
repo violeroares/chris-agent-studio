@@ -1,11 +1,74 @@
 import { z } from 'zod';
 import { CAS_ERROR_CODES } from './errors';
+import { entityIdSchema } from './ids';
+import {
+  chatSendParamsSchema,
+  chatSendResultSchema,
+  runCancelParamsSchema,
+  runCancelResultSchema,
+  runDiscardParamsSchema,
+  runResumeParamsSchema,
+  runResumeResultSchema,
+  runsListParamsSchema,
+  runsListResultSchema,
+} from './runs';
+import {
+  modelsListParamsSchema,
+  modelsListResultSchema,
+  modelsRefreshParamsSchema,
+  providerModelSchema,
+  providersDeleteParamsSchema,
+  providersListResultSchema,
+  providersRemoveCredentialParamsSchema,
+  providersSetCredentialParamsSchema,
+  providersSetCredentialResultSchema,
+  providersTestParamsSchema,
+  providersUpsertParamsSchema,
+  providersUpsertResultSchema,
+} from './providers';
+import {
+  messageDtoSchema,
+  messagesListParamsSchema,
+  modelRefSchema,
+  okResultSchema,
+  threadsCreateParamsSchema,
+  threadsDeleteParamsSchema,
+  threadsGetParamsSchema,
+  threadsListParamsSchema,
+  threadsRenameParamsSchema,
+  threadsSearchParamsSchema,
+  threadSummarySchema,
+} from './threads';
+import { healthResultSchema } from './models';
 
 export const APP_INFO_METHOD = 'app.info';
 export const SETTINGS_GET_METHOD = 'settings.get';
 export const SETTINGS_SET_METHOD = 'settings.set';
 
 export const APP_READY_EVENT = 'app.ready';
+
+// R1 methods (ROADMAP §R1; CONTRATOS-TECNICOS §2 initial method list).
+export const THREADS_CREATE_METHOD = 'threads.create';
+export const THREADS_LIST_METHOD = 'threads.list';
+export const THREADS_SEARCH_METHOD = 'threads.search';
+export const THREADS_GET_METHOD = 'threads.get';
+export const THREADS_RENAME_METHOD = 'threads.rename';
+export const THREADS_DELETE_METHOD = 'threads.delete';
+export const MESSAGES_LIST_METHOD = 'messages.list';
+export const CHAT_SEND_METHOD = 'chat.send';
+export const RUN_CANCEL_METHOD = 'run.cancel';
+export const RUN_RESUME_METHOD = 'run.resume';
+export const RUN_DISCARD_METHOD = 'run.discard';
+/** Run discovery by thread/status (R1 block 6: interrupted-run recovery UI). */
+export const RUNS_LIST_METHOD = 'runs.list';
+export const PROVIDERS_LIST_METHOD = 'providers.list';
+export const PROVIDERS_UPSERT_METHOD = 'providers.upsert';
+export const PROVIDERS_DELETE_METHOD = 'providers.delete';
+export const PROVIDERS_SET_CREDENTIAL_METHOD = 'providers.setCredential';
+export const PROVIDERS_REMOVE_CREDENTIAL_METHOD = 'providers.removeCredential';
+export const PROVIDERS_TEST_METHOD = 'providers.test';
+export const MODELS_LIST_METHOD = 'models.list';
+export const MODELS_REFRESH_METHOD = 'models.refresh';
 
 export const appInfoParamsSchema = z.object({}).strict();
 export const appInfoResultSchema = z.object({
@@ -28,6 +91,11 @@ export const settingsKeySchema = z.enum([
   'codeFontSize',
   'sidebarWidth',
   'sidebarCollapsed',
+  // R1-UX.1 (audit §5): the last globally valid model selection; restored
+  // at startup and re-validated by the composer (enabled provider + listed
+  // model). Not an appearance key — stored here because the settings table
+  // is key-generic and needs no migration.
+  'selectedModel',
 ]);
 export type SettingsKey = z.infer<typeof settingsKeySchema>;
 
@@ -88,6 +156,7 @@ export const settingsValueSchemas = {
   codeFontSize: codeFontSizeSchema,
   sidebarWidth: sidebarWidthSchema,
   sidebarCollapsed: sidebarCollapsedSchema,
+  selectedModel: modelRefSchema,
 } as const;
 
 export const settingsValueSchema = z.union([
@@ -104,6 +173,7 @@ export const settingsValueSchema = z.union([
   settingsValueSchemas.codeFontSize,
   settingsValueSchemas.sidebarWidth,
   settingsValueSchemas.sidebarCollapsed,
+  settingsValueSchemas.selectedModel,
 ]);
 export type SettingsValue = z.infer<typeof settingsValueSchema>;
 
@@ -127,12 +197,89 @@ export const appReadyPayloadSchema = z.object({
 });
 export type AppReadyPayload = z.infer<typeof appReadyPayloadSchema>;
 
+// ---- R1 result schemas (renderer-side validation of responses) ----
+
+export const threadsCreateResultSchema = z.object({ thread: threadSummarySchema });
+export const threadsListResultSchema = z.object({ threads: z.array(threadSummarySchema) });
+export const threadsGetResultSchema = z.object({ thread: threadSummarySchema });
+export const threadsRenameResultSchema = okResultSchema;
+export const threadsDeleteResultSchema = okResultSchema;
+export const messagesListResultSchema = z.object({
+  messages: z.array(messageDtoSchema),
+  cancellations: z.array(z.object({ runId: entityIdSchema, triggerMessageId: entityIdSchema })).default([]),
+  active: z.object({
+    runId: entityIdSchema,
+    ref: modelRefSchema,
+    text: z.string(),
+    reasoning: z.string(),
+    needsReconciliation: z.boolean(),
+  }).nullable().default(null),
+});
+export const providersDeleteResultSchema = okResultSchema;
+export const providersRemoveCredentialResultSchema = okResultSchema;
+export const providersTestResultSchema = healthResultSchema;
+export const modelsRefreshResultSchema = z.object({ models: z.array(providerModelSchema) });
+export const runDiscardResultSchema = okResultSchema;
+export { runsListResultSchema };
+
+export {
+  chatSendParamsSchema,
+  chatSendResultSchema,
+  runCancelParamsSchema,
+  runCancelResultSchema,
+  runDiscardParamsSchema,
+  runResumeParamsSchema,
+  runResumeResultSchema,
+  runsListParamsSchema,
+  modelsListParamsSchema,
+  modelsListResultSchema,
+  modelsRefreshParamsSchema,
+  providersDeleteParamsSchema,
+  providersListResultSchema,
+  providersRemoveCredentialParamsSchema,
+  providersSetCredentialParamsSchema,
+  providersSetCredentialResultSchema,
+  providersTestParamsSchema,
+  providersUpsertParamsSchema,
+  providersUpsertResultSchema,
+  messagesListParamsSchema,
+  threadsCreateParamsSchema,
+  threadsDeleteParamsSchema,
+  threadsGetParamsSchema,
+  threadsListParamsSchema,
+  threadsRenameParamsSchema,
+  threadsSearchParamsSchema,
+};
+
 export const METHOD_PARAMS_SCHEMAS = {
   [APP_INFO_METHOD]: appInfoParamsSchema,
   [SETTINGS_GET_METHOD]: settingsGetParamsSchema,
   [SETTINGS_SET_METHOD]: settingsSetParamsSchema,
+  [THREADS_CREATE_METHOD]: threadsCreateParamsSchema,
+  [THREADS_LIST_METHOD]: threadsListParamsSchema,
+  [THREADS_SEARCH_METHOD]: threadsSearchParamsSchema,
+  [THREADS_GET_METHOD]: threadsGetParamsSchema,
+  [THREADS_RENAME_METHOD]: threadsRenameParamsSchema,
+  [THREADS_DELETE_METHOD]: threadsDeleteParamsSchema,
+  [MESSAGES_LIST_METHOD]: messagesListParamsSchema,
+  [CHAT_SEND_METHOD]: chatSendParamsSchema,
+  [RUN_CANCEL_METHOD]: runCancelParamsSchema,
+  [RUN_RESUME_METHOD]: runResumeParamsSchema,
+  [RUN_DISCARD_METHOD]: runDiscardParamsSchema,
+  [RUNS_LIST_METHOD]: runsListParamsSchema,
+  [PROVIDERS_LIST_METHOD]: z.object({}).strict(),
+  [PROVIDERS_UPSERT_METHOD]: providersUpsertParamsSchema,
+  [PROVIDERS_DELETE_METHOD]: providersDeleteParamsSchema,
+  [PROVIDERS_SET_CREDENTIAL_METHOD]: providersSetCredentialParamsSchema,
+  [PROVIDERS_REMOVE_CREDENTIAL_METHOD]: providersRemoveCredentialParamsSchema,
+  [PROVIDERS_TEST_METHOD]: providersTestParamsSchema,
+  [MODELS_LIST_METHOD]: modelsListParamsSchema,
+  [MODELS_REFRESH_METHOD]: modelsRefreshParamsSchema,
 } as const satisfies Record<string, z.ZodType>;
 
 export type KnownMethod = keyof typeof METHOD_PARAMS_SCHEMAS;
 
 export const CAS_ERROR_CODE_VALUES = CAS_ERROR_CODES;
+export const bridgeAttemptSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+export const bridgePortDataSchema = z.object({ attempt: bridgeAttemptSchema, sessionId: bridgeAttemptSchema }).strict();
+export const bridgeDisconnectDataSchema = z.object({ sessionId: bridgeAttemptSchema, reason: z.string().max(200) }).strict();

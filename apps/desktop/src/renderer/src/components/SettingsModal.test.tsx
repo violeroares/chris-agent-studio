@@ -4,6 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { i18n, initI18n } from '@cas/ui';
 import { APPEARANCE_PREFS_DEFAULTS, type AppearancePrefs } from '../appearance';
 import { SettingsModal } from './SettingsModal';
+import type { ProvidersClient } from './ProvidersCategory';
 
 interface RenderOverrides {
   themePreference?: 'light' | 'dark' | 'auto';
@@ -12,6 +13,7 @@ interface RenderOverrides {
   onAppearanceChange?: (patch: Partial<AppearancePrefs>) => void;
   onResetAppearance?: () => void;
   onClose?: () => void;
+  client?: ProvidersClient | null;
 }
 
 function renderModal(overrides: RenderOverrides = {}) {
@@ -29,6 +31,7 @@ function renderModal(overrides: RenderOverrides = {}) {
         onAppearanceChange={onAppearanceChange}
         onResetAppearance={onResetAppearance}
         onClose={onClose}
+        client={overrides.client ?? null}
       />
     </I18nextProvider>,
   );
@@ -56,14 +59,25 @@ describe('SettingsModal', () => {
     expect(screen.getByTestId('settings-close').getAttribute('aria-label')).toBe('Cerrar');
   });
 
-  it('lists only the Appearance category and selects it', () => {
+  it('lists the appearance and providers categories and selects appearance', () => {
     renderModal();
     const tab = screen.getByTestId('set-cat-appearance');
     expect(tab.textContent).toBe('Apariencia');
     expect(tab.getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByTestId('set-cat-providers').textContent).toBe('Proveedores y modelos');
     const select = screen.getByTestId('settings-category-select') as HTMLSelectElement;
     expect(select.value).toBe('appearance');
-    expect(select.options).toHaveLength(1);
+    expect(select.options).toHaveLength(2);
+  });
+
+  it('switches to the providers category and renders its content (R1)', () => {
+    renderModal({ client: null });
+    fireEvent.click(screen.getByTestId('set-cat-providers'));
+    // Appearance controls leave the panel and the providers category reports
+    // the missing client honestly instead of faking data.
+    expect(screen.queryByTestId('theme-light')).toBeNull();
+    expect(screen.getByTestId('providers-category')).toBeTruthy();
+    expect(screen.getByText('Sin conexión con el servicio principal.')).toBeTruthy();
   });
 
   it('renders the appearance sections with name and description rows', () => {

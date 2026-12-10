@@ -1,11 +1,33 @@
 export const BRIDGE_ATTACH_CHANNEL = 'cas:bridge-attach';
 export const BRIDGE_PORT_CHANNEL = 'cas:bridge-port';
+/**
+ * Main→renderer disconnect notice (H03): sent when the Core Host dies, so the
+ * preload can invalidate the bridge, reject a pending handshake and let the
+ * UI show a recoverable error with an explicit reconnect action.
+ */
+export const BRIDGE_DISCONNECT_CHANNEL = 'cas:bridge-disconnected';
+/**
+ * Preload→main detach notice (H03 audit): fired when the renderer-side end of
+ * a transport session closes (explicit close or invalidation). Carries the
+ * session token received with the port; main releases the session slot only
+ * when the token matches the current session, so a stale notice can never
+ * dispose a newer one.
+ */
+export const BRIDGE_DETACH_CHANNEL = 'cas:bridge-detach';
 export const WINDOW_SET_CHROME_CHANNEL = 'cas:window-set-chrome';
 export const WINDOW_SET_ZOOM_CHANNEL = 'cas:window-set-zoom';
 
 export const CORE_HOST_NAME = 'cas-core-host';
 export const CORE_HOST_ATTACH_TYPE = 'attach';
 export const CORE_HOST_REPLAY_READY_TYPE = 'replay-ready';
+/**
+ * Core Host liveness probe (H03 audit): main pings a surviving child over the
+ * control channel before reusing it for a new session; a blocked child never
+ * answers and main restarts the process it owns. The pong travels on the same
+ * control channel (utilityProcess message ↔ parentPort), never on the bridge.
+ */
+export const CORE_HOST_PING_TYPE = 'ping';
+export const CORE_HOST_PONG_TYPE = 'pong';
 
 export interface CoreHostAttachData {
   readonly type: typeof CORE_HOST_ATTACH_TYPE;
@@ -16,4 +38,18 @@ export interface CoreHostReplayReadyData {
   readonly type: typeof CORE_HOST_REPLAY_READY_TYPE;
 }
 
-export type CoreHostControlMessage = CoreHostAttachData | CoreHostReplayReadyData;
+export interface CoreHostPingData {
+  readonly type: typeof CORE_HOST_PING_TYPE;
+  readonly attempt: number;
+}
+
+export interface CoreHostPongData {
+  readonly type: typeof CORE_HOST_PONG_TYPE;
+  readonly attempt: number;
+}
+
+export type CoreHostControlMessage =
+  | CoreHostAttachData
+  | CoreHostReplayReadyData
+  | CoreHostPingData
+  | CoreHostPongData;

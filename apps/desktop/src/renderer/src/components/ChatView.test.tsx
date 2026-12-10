@@ -1,0 +1,773 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { i18n, initI18n } from '@cas/ui';
+import type {
+  ChatWidth,
+  MessageDTO,
+  ModelRef,
+  ProviderDTO,
+  ProviderModel,
+  RunDTO,
+  ThreadSummary,
+} from '@cas/protocol';
+import type { LiveRunState } from '../live-runs';
+import { ChatView, type ChatClient } from './ChatView';
+
+const TS = '2026-01-01T00:00:00.000Z';
+const THREAD_ID = `thr_${'0'.repeat(25)}1`;
+const RUN_ID = `run_${'0'.repeat(25)}1`;
+const OTHER_RUN_ID = `run_${'0'.repeat(25)}2`;
+const OTHER_THREAD_ID = `thr_${'0'.repeat(25)}2`;
+const MSG_USER = `msg_${'0'.repeat(25)}1`;
+const MSG_ASSISTANT = `msg_${'0'.repeat(25)}2`;
+const PROV_ID = `prv_${'0'.repeat(25)}1`;
+
+const thread: ThreadSummary = {
+  id: THREAD_ID,
+  title: 'Charla de pruebas',
+  mode: 'chat',
+  status: 'active',
+  createdAt: TS,
+  updatedAt: TS,
+  lastMessageAt: null,
+};
+
+const provider: ProviderDTO = {
+  id: PROV_ID,
+  kind: 'openai-compatible',
+  name: 'Basalt',
+  location: 'local',
+  baseUrl: 'http://127.0.0.1:8080/v1',
+  credentialId: null,
+  credentialHint: null,
+  settings: {},
+  enabled: true,
+  createdAt: TS,
+  updatedAt: TS,
+};
+
+const model: ProviderModel = {
+  id: 'Qwen4-35B-A3B',
+  providerId: PROV_ID,
+  displayName: 'Qwen4 35B',
+  contextWindow: 196608,
+  maxOutputTokens: 32000,
+  capabilities: ['streaming'],
+  source: 'provider_api',
+  contextWindowOverride: null,
+  maxOutputTokensOverride: null,
+};
+
+const MODEL_REF: ModelRef = { providerId: PROV_ID, modelId: model.id };
+
+const PLACEMENT = {
+  runtime: { location: 'local' as const },
+  inference: {
+    kind: 'model' as const,
+    location: 'local-engine' as const,
+    providerId: PROV_ID,
+    modelId: model.id,
+  },
+};
+
+function message(overrides: Partial<MessageDTO> = {}): MessageDTO {
+  return {
+    id: MSG_USER,
+    threadId: THREAD_ID,
+    role: 'user',
+    text: 'Hola',
+    reasoning: null,
+    modelRef: null,
+    runId: null,
+    tokenCount: null,
+    tokenCountKind: null,
+    status: 'complete',
+    createdAt: TS,
+    ...overrides,
+  };
+}
+
+interface FakeClientOptions {
+  messages?: MessageDTO[];
+  active?: { runId: string; ref: ModelRef; text: string; reasoning: string; needsReconciliation: boolean };
+  cancellations?: { runId: string; triggerMessageId: string }[];
+  providers?: ProviderDTO[];
+  models?: ProviderModel[];
+  failMessages?: boolean;
+  interruptedRuns?: RunDTO[];
+}
+
+function interruptedRun(overrides: Partial<RunDTO> = {}): RunDTO {
+  return {
+    id: RUN_ID,
+    threadId: THREAD_ID,
+    triggerMessageId: MSG_USER,
+    modelRef: MODEL_REF,
+    placement: PLACEMENT,
+    status: 'interrupted',
+    startedAt: TS,
+    endedAt: TS,
+    error: null,
+    usage: null,
+    durationMs: null,
+    ...overrides,
+  };
+}
+
+interface FakeClient extends ChatClient {
+  readonly requests: { method: string; params: unknown }[];
+  emit(event: string, payload: unknown): void;
+}
+
+function fakeClient(options: FakeClientOptions = {}): FakeClient {
+  const handlers = new Map<string, Set<(payload: unknown, seq?: number) => void>>();
+  const requests: { method: string; params: unknown }[] = [];
+  const client: FakeClient = {
+    requests,
+    request: vi.fn(async (method: string, params?: unknown) => {
+      requests.push({ method, params });
+      switch (method) {
+        case 'messages.list':
+          if (options.failMessages === true) {
+            throw new Error('db offline');
+          }
+          return { messages: options.messages ?? [], active: options.active ?? null, cancellations: options.cancellations ?? [] };
+        case 'providers.list':
+          return { providers: options.providers ?? [provider] };
+        case 'models.list':
+          return { models: options.models ?? [model] };
+        case 'chat.send':
+          return { threadId: THREAD_ID, runId: RUN_ID, userMessageId: MSG_USER };
+        case 'run.cancel':
+          delete options.active;
+          return { runId: RUN_ID, status: 'cancelled' };
+        case 'runs.list':
+          return { runs: options.interruptedRuns ?? [] };
+        case 'run.resume':
+          return { runId: RUN_ID, status: 'streaming' };
+        case 'run.discard':
+          return { ok: true };
+        default:
+          throw new Error(`unexpected method ${method}`);
+      }
+    }),
+    onEvent: (event, handler) => {
+      const set = handlers.get(event) ?? new Set();
+      set.add(handler);
+      handlers.set(event, set);
+      return () => {
+        set.delete(handler);
+      };
+    },
+    emit: (event, payload) => {
+      act(() => {
+        for (const handler of [...(handlers.get(event) ?? [])]) {
+          handler(payload);
+        }
+      });
+    },
+  };
+  return client;
+}
+
+function renderChat(
+  client: FakeClient,
+  overrides: {
+    modelRef?: ModelRef | null;
+    interactive?: boolean;
+    chatWidth?: ChatWidth;
+    threadOverride?: ThreadSummary;
+    getLiveRun?: (threadId: string) => LiveRunState | null;
+  } = {},
+) {
+  const onModelRefChange = vi.fn();
+  const onOpenSettings = vi.fn();
+  const result = render(
+    <I18nextProvider i18n={i18n}>
+      <ChatView
+        client={client}
+        thread={overrides.threadOverride ?? thread}
+        chatWidth={overrides.chatWidth ?? 'normal'}
+        modelRef={overrides.modelRef ?? null}
+        onModelRefChange={onModelRefChange}
+        getLiveRun={overrides.getLiveRun}
+        onOpenSettings={onOpenSettings}
+        interactive={overrides.interactive ?? true}
+      />
+    </I18nextProvider>,
+  );
+  return { ...result, onModelRefChange, onOpenSettings };
+}
+
+async function loadChat(): Promise<void> {
+  await waitFor(() => {
+    expect(screen.queryByTestId('chat-loading')).toBeNull();
+  });
+}
+
+/** Types a draft and sends it; the model must already be selected (prop). */
+async function sendDraft(client: FakeClient, text = 'Cuentame algo'): Promise<void> {
+  fireEvent.change(screen.getByTestId('cmp-input'), { target: { value: text } });
+  fireEvent.click(screen.getByTestId('cmp-send'));
+  await waitFor(() => {
+    expect(client.requests.some((entry) => entry.method === 'chat.send')).toBe(true);
+  });
+}
+
+/** Sends and emits run.created so the live bubble is open. */
+async function startStreaming(client: FakeClient): Promise<void> {
+  await sendDraft(client);
+  client.emit('run.created', {
+    runId: RUN_ID,
+    threadId: THREAD_ID,
+    modelRef: MODEL_REF,
+    placement: PLACEMENT,
+    at: TS,
+  });
+  await waitFor(() => {
+    expect(screen.getByTestId('chat-streaming')).toBeTruthy();
+  });
+}
+
+beforeAll(async () => {
+  await initI18n('es');
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe('ChatView', () => {
+  it('renders the persisted history with metrics, reasoning fold and model label', async () => {
+    const client = fakeClient({
+      messages: [
+        message(),
+        message({
+          id: MSG_ASSISTANT,
+          role: 'assistant',
+          text: '**Listo**',
+          reasoning: 'pensando un poco',
+          modelRef: MODEL_REF,
+          tokenCount: 42,
+          tokenCountKind: 'exact',
+        }),
+      ],
+    });
+    renderChat(client);
+    await loadChat();
+    expect(screen.getByText('Hola')).toBeTruthy();
+    expect(screen.getByText('Listo')).toBeTruthy();
+    expect(screen.getByText('Razonamiento')).toBeTruthy();
+    expect(screen.getByText('pensando un poco')).toBeTruthy();
+    expect(screen.getByTestId(`tokens-${MSG_ASSISTANT}`).textContent).toContain('42 tokens');
+    expect(screen.getByTestId(`tokens-${MSG_ASSISTANT}`).textContent).toContain('exactos');
+    expect(screen.getAllByText('Qwen4 35B').length).toBeGreaterThan(0);
+  });
+
+  it('distinguishes estimated token counts from exact ones', async () => {
+    const client = fakeClient({
+      messages: [
+        message({
+          id: MSG_ASSISTANT,
+          role: 'assistant',
+          text: 'x',
+          tokenCount: 7,
+          tokenCountKind: 'estimate',
+        }),
+      ],
+    });
+    renderChat(client);
+    await loadChat();
+    expect(screen.getByTestId(`tokens-${MSG_ASSISTANT}`).textContent).toContain('estimados');
+  });
+
+  it('marks cancelled partial messages with the stopped-generation badge', async () => {
+    const client = fakeClient({
+      messages: [
+        message({
+          id: MSG_ASSISTANT,
+          role: 'assistant',
+          text: 'respuesta parcial',
+          status: 'cancelled',
+        }),
+      ],
+    });
+    renderChat(client);
+    await loadChat();
+    expect(screen.getByText('respuesta parcial')).toBeTruthy();
+    expect(screen.getByTestId(`stopped-${MSG_ASSISTANT}`).textContent).toBe(
+      'Generación detenida',
+    );
+  });
+
+  it('does not show the stopped badge for complete messages', async () => {
+    const client = fakeClient({
+      messages: [message({ id: MSG_ASSISTANT, role: 'assistant', text: 'listo' })],
+    });
+    renderChat(client);
+    await loadChat();
+    expect(screen.getByText('listo')).toBeTruthy();
+    expect(screen.queryByTestId(`stopped-${MSG_ASSISTANT}`)).toBeNull();
+  });
+
+  it('streams deltas into the live bubble and finalizes on completion', async () => {
+    const client = fakeClient();
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    await startStreaming(client);
+    client.emit('run.delta', { runId: RUN_ID, threadId: THREAD_ID, part: 'text', text: 'Par' });
+    client.emit('run.delta', { runId: RUN_ID, threadId: THREAD_ID, part: 'text', text: 'cial' });
+    expect(screen.getByTestId('chat-streaming').textContent).toContain('Parcial');
+    client.emit('run.completed', {
+      runId: RUN_ID,
+      threadId: THREAD_ID,
+      status: 'completed',
+      assistantMessageId: MSG_ASSISTANT,
+      usage: null,
+      durationMs: 12,
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('chat-streaming')).toBeNull();
+    });
+    expect(client.requests.filter((entry) => entry.method === 'messages.list').length).toBeGreaterThan(1);
+  });
+
+  it('splits reasoning deltas from text deltas', async () => {
+    const client = fakeClient();
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    await startStreaming(client);
+    client.emit('run.delta', { runId: RUN_ID, threadId: THREAD_ID, part: 'reasoning', text: 'pienso' });
+    client.emit('run.delta', { runId: RUN_ID, threadId: THREAD_ID, part: 'text', text: 'respondo' });
+    const streaming = screen.getByTestId('chat-streaming');
+    expect(streaming.textContent).toContain('respondo');
+    expect(streaming.querySelector('.fold-body')?.textContent).toBe('pienso');
+  });
+
+  it('cancels the run and shows the stopped notice without consolidating text', async () => {
+    const client = fakeClient();
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    await startStreaming(client);
+    client.emit('run.delta', { runId: RUN_ID, threadId: THREAD_ID, part: 'text', text: 'medio' });
+    fireEvent.click(screen.getByTestId('cmp-stop'));
+    await waitFor(() => {
+      expect(client.requests.some((entry) => entry.method === 'run.cancel')).toBe(true);
+    });
+    client.emit('run.completed', {
+      runId: RUN_ID,
+      threadId: THREAD_ID,
+      status: 'cancelled',
+      assistantMessageId: null,
+      usage: null,
+      durationMs: 9,
+    });
+    expect(screen.getByTestId('chat-cancelled').textContent).toContain('Generación detenida.');
+    expect(screen.queryByText('medio')).toBeNull();
+  });
+
+  it('stops generation with Escape only while interactive', async () => {
+    const client = fakeClient();
+    renderChat(client, { modelRef: MODEL_REF, interactive: false });
+    await loadChat();
+    await startStreaming(client);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(client.requests.some((entry) => entry.method === 'run.cancel')).toBe(false);
+    cleanup();
+    const client2 = fakeClient();
+    renderChat(client2, { modelRef: MODEL_REF });
+    await loadChat();
+    await startStreaming(client2);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(client2.requests.some((entry) => entry.method === 'run.cancel')).toBe(true);
+    });
+  });
+
+  it('shows the error notice with the domain code when the run fails', async () => {
+    const client = fakeClient();
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    await startStreaming(client);
+    client.emit('run.failed', {
+      runId: RUN_ID,
+      threadId: THREAD_ID,
+      error: { code: 'AUTH_INVALID', message: 'clave invalida', retryable: false },
+    });
+    const notice = screen.getByTestId('chat-error');
+    expect(notice.textContent).toContain('AUTH_INVALID');
+    expect(notice.textContent).toContain('clave invalida');
+    expect(screen.queryByTestId('chat-streaming')).toBeNull();
+  });
+
+  it('ignores events from other runs and threads', async () => {
+    const client = fakeClient();
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    await startStreaming(client);
+    client.emit('run.created', {
+      runId: OTHER_RUN_ID,
+      threadId: OTHER_THREAD_ID,
+      modelRef: MODEL_REF,
+      placement: PLACEMENT,
+      at: TS,
+    });
+    client.emit('run.delta', {
+      runId: OTHER_RUN_ID,
+      threadId: THREAD_ID,
+      part: 'text',
+      text: 'ajeno',
+    });
+    expect(screen.getByTestId('chat-streaming').textContent).not.toContain('ajeno');
+  });
+
+  it('adopts the live run of the thread across navigation (R1-UX1-D9)', async () => {
+    const client = fakeClient();
+    const live: LiveRunState = {
+      runId: RUN_ID,
+      threadId: THREAD_ID,
+      ref: MODEL_REF,
+      text: 'parcial ',
+      reasoning: '',
+    };
+    renderChat(client, { getLiveRun: () => live });
+    await loadChat();
+    expect(screen.getByTestId('chat-streaming')).toBeTruthy();
+    expect(screen.getByTestId('chat-streaming').textContent).toContain('parcial');
+    expect(screen.getByTestId('cmp-stop')).toBeTruthy();
+    client.emit('run.delta', {
+      runId: RUN_ID,
+      threadId: THREAD_ID,
+      part: 'text',
+      text: 'texto',
+    });
+    expect(screen.getByTestId('chat-streaming').textContent).toContain('parcial texto');
+    fireEvent.click(screen.getByTestId('cmp-stop'));
+    await waitFor(() => {
+      expect(client.requests.some((entry) => entry.method === 'run.cancel')).toBe(true);
+    });
+  });
+
+  it('does not adopt a live run belonging to another thread', async () => {
+    const client = fakeClient();
+    const live: LiveRunState = {
+      runId: RUN_ID,
+      threadId: THREAD_ID,
+      ref: MODEL_REF,
+      text: 'ajeno',
+      reasoning: '',
+    };
+    renderChat(client, {
+      threadOverride: { ...thread, id: OTHER_THREAD_ID },
+      getLiveRun: (threadId) => (threadId === THREAD_ID ? live : null),
+    });
+    await loadChat();
+    expect(screen.queryByTestId('chat-streaming')).toBeNull();
+  });
+
+  it('reconciles a fast terminal reply that raced the mount fetch', async () => {
+    const client = fakeClient({ messages: [message()] });
+    renderChat(client);
+    await loadChat();
+    const listCalls = (): number =>
+      client.requests.filter((entry) => entry.method === 'messages.list').length;
+    const before = listCalls();
+    client.emit('run.completed', {
+      runId: RUN_ID,
+      threadId: THREAD_ID,
+      status: 'completed',
+      assistantMessageId: MSG_ASSISTANT,
+      usage: null,
+      durationMs: 5,
+    });
+    await waitFor(() => {
+      expect(listCalls()).toBe(before + 1);
+    });
+  });
+
+  it('clears the adopted stream when its terminal event lands', async () => {
+    const client = fakeClient();
+    const live: LiveRunState = {
+      runId: RUN_ID,
+      threadId: THREAD_ID,
+      ref: MODEL_REF,
+      text: 'parcial',
+      reasoning: '',
+    };
+    renderChat(client, { getLiveRun: () => live });
+    await loadChat();
+    expect(screen.getByTestId('chat-streaming')).toBeTruthy();
+    client.emit('run.completed', {
+      runId: RUN_ID,
+      threadId: THREAD_ID,
+      status: 'cancelled',
+      assistantMessageId: MSG_ASSISTANT,
+      usage: null,
+      durationMs: 5,
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('chat-streaming')).toBeNull();
+    });
+    expect(screen.getByTestId('chat-cancelled')).toBeTruthy();
+  });
+
+  it('offers the provider settings when no model is configured', async () => {
+    const client = fakeClient({ providers: [], models: [] });
+    const { onOpenSettings } = renderChat(client);
+    await loadChat();
+    expect(screen.getByTestId('chat-no-models')).toBeTruthy();
+    expect((screen.getByTestId('cmp-model') as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByTestId('cmp-send') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByTestId('chat-open-settings'));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a failed history load honestly', async () => {
+    const client = fakeClient({ failMessages: true });
+    renderChat(client);
+    await waitFor(() => {
+      expect(screen.getByTestId('chat-load-error')).toBeTruthy();
+    });
+    expect(screen.getByTestId('chat-load-error').textContent).toContain('db offline');
+  });
+
+  it('notifies the parent when the model selection changes', async () => {
+    const client = fakeClient();
+    const { onModelRefChange } = renderChat(client);
+    await loadChat();
+    fireEvent.change(screen.getByTestId('cmp-model'), { target: { value: '0' } });
+    expect(onModelRefChange).toHaveBeenCalledWith(MODEL_REF);
+  });
+
+  it('keeps a restored selection unusable when its provider is disabled', async () => {
+    const client = fakeClient({ providers: [{ ...provider, enabled: false }] });
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    expect((screen.getByTestId('cmp-model') as HTMLSelectElement).value).toBe('-1');
+    fireEvent.change(screen.getByTestId('cmp-input'), { target: { value: 'hola' } });
+    expect((screen.getByTestId('cmp-send') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('keeps a restored selection unusable when its model was removed', async () => {
+    const client = fakeClient({ models: [] });
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    expect((screen.getByTestId('cmp-model') as HTMLSelectElement).value).toBe('-1');
+    fireEvent.change(screen.getByTestId('cmp-input'), { target: { value: 'hola' } });
+    expect((screen.getByTestId('cmp-send') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('sends the draft with the selected model and clears the input', async () => {
+    const client = fakeClient();
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    expect((screen.getByTestId('cmp-send') as HTMLButtonElement).disabled).toBe(true);
+    await sendDraft(client, 'primer mensaje');
+    const send = client.requests.find((entry) => entry.method === 'chat.send');
+    expect(send?.params).toEqual({
+      threadId: THREAD_ID,
+      text: 'primer mensaje',
+      modelRef: MODEL_REF,
+    });
+    await waitFor(() => {
+      expect((screen.getByTestId('cmp-input') as HTMLTextAreaElement).value).toBe('');
+    });
+  });
+
+  it('Enter sends and Shift+Enter does not', async () => {
+    const client = fakeClient();
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    const input = screen.getByTestId('cmp-input');
+    fireEvent.change(input, { target: { value: 'hola' } });
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    expect(client.requests.some((entry) => entry.method === 'chat.send')).toBe(false);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => {
+      expect(client.requests.some((entry) => entry.method === 'chat.send')).toBe(true);
+    });
+  });
+
+  it('applies the chat width preference to the root element', async () => {
+    const client = fakeClient();
+    const { container } = renderChat(client, { chatWidth: 'wide' });
+    await loadChat();
+    expect(container.querySelector('.chat')?.classList.contains('chat-w-wide')).toBe(true);
+  });
+
+  it('shows the interrupted-run banner and resumes the run into the live bubble', async () => {
+    const client = fakeClient({
+      messages: [message()],
+      interruptedRuns: [interruptedRun()],
+    });
+    renderChat(client);
+    await loadChat();
+    expect(screen.getByTestId('chat-interrupted')).toBeTruthy();
+    expect(screen.getByTestId(`interrupted-run-${RUN_ID}`)).toBeTruthy();
+    fireEvent.click(screen.getByTestId(`resume-run-${RUN_ID}`));
+    await waitFor(() => {
+      expect(client.requests.some((entry) => entry.method === 'run.resume')).toBe(true);
+    });
+    expect(client.requests.find((entry) => entry.method === 'run.resume')?.params).toEqual({
+      runId: RUN_ID,
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('chat-interrupted')).toBeNull();
+    });
+    // The resumed run streams under its original id: deltas land in the bubble.
+    expect(screen.getByTestId('chat-streaming')).toBeTruthy();
+    client.emit('run.delta', { runId: RUN_ID, threadId: THREAD_ID, part: 'text', text: 'reanudado' });
+    expect(screen.getByTestId('chat-streaming').textContent).toContain('reanudado');
+    client.emit('run.completed', {
+      runId: RUN_ID,
+      threadId: THREAD_ID,
+      status: 'completed',
+      assistantMessageId: MSG_ASSISTANT,
+      usage: null,
+      durationMs: 12,
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('chat-streaming')).toBeNull();
+    });
+  });
+
+  it('discards the interrupted run without resuming it', async () => {
+    const client = fakeClient({
+      messages: [message()],
+      interruptedRuns: [interruptedRun()],
+    });
+    renderChat(client);
+    await loadChat();
+    fireEvent.click(screen.getByTestId(`discard-run-${RUN_ID}`));
+    await waitFor(() => {
+      expect(client.requests.some((entry) => entry.method === 'run.discard')).toBe(true);
+    });
+    expect(client.requests.find((entry) => entry.method === 'run.discard')?.params).toEqual({
+      runId: RUN_ID,
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('chat-interrupted')).toBeNull();
+    });
+    expect(client.requests.some((entry) => entry.method === 'run.resume')).toBe(false);
+    expect(screen.queryByTestId('chat-streaming')).toBeNull();
+  });
+
+  it('adopts a run that re-enters the active set via run.state (no run.created)', async () => {
+    const client = fakeClient({ messages: [message()] });
+    renderChat(client);
+    await loadChat();
+    client.emit('run.state', { runId: RUN_ID, threadId: THREAD_ID, status: 'streaming', at: TS });
+    await waitFor(() => {
+      expect(screen.getByTestId('chat-streaming')).toBeTruthy();
+    });
+    client.emit('run.delta', { runId: RUN_ID, threadId: THREAD_ID, part: 'text', text: 'vivo' });
+    expect(screen.getByTestId('chat-streaming').textContent).toContain('vivo');
+    // Terminal statuses do not re-adopt the run.
+    client.emit('run.state', { runId: OTHER_RUN_ID, threadId: THREAD_ID, status: 'completed', at: TS });
+    expect(screen.getByTestId('chat-streaming').textContent).toContain('vivo');
+  });
+
+  it('ignores run.state events from other threads', async () => {
+    const client = fakeClient({ messages: [message()] });
+    renderChat(client);
+    await loadChat();
+    client.emit('run.state', { runId: RUN_ID, threadId: OTHER_THREAD_ID, status: 'streaming', at: TS });
+    expect(screen.queryByTestId('chat-streaming')).toBeNull();
+  });
+
+  it('offers the provider settings for auth failures', async () => {
+    const client = fakeClient({ messages: [message()] });
+    const { onOpenSettings } = renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    await startStreaming(client);
+    client.emit('run.failed', {
+      runId: RUN_ID,
+      threadId: THREAD_ID,
+      error: { code: 'AUTH_INVALID', message: 'clave invalida', retryable: false },
+    });
+    const settingsButton = screen.getByTestId('chat-error-settings');
+    expect(settingsButton.textContent).toContain('Configurar proveedores');
+    expect(screen.queryByTestId('chat-error-retry')).toBeNull();
+    fireEvent.click(settingsButton);
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers a retry that resends the last user message for transient failures', async () => {
+    const client = fakeClient({ messages: [message({ text: 'mensaje original' })] });
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    await startStreaming(client);
+    client.emit('run.failed', {
+      runId: RUN_ID,
+      threadId: THREAD_ID,
+      error: { code: 'CONNECTIVITY', message: 'sin conexión', retryable: true },
+    });
+    const retryButton = screen.getByTestId('chat-error-retry');
+    expect(retryButton.textContent).toContain('Reintentar');
+    expect(screen.queryByTestId('chat-error-settings')).toBeNull();
+    fireEvent.click(retryButton);
+    await waitFor(() => {
+      expect(client.requests.filter((entry) => entry.method === 'chat.send')).toHaveLength(2);
+    });
+    // The retry is the last chat.send: it resends the persisted user message.
+    const sends = client.requests.filter((entry) => entry.method === 'chat.send');
+    expect(sends[sends.length - 1]?.params).toEqual({
+      threadId: THREAD_ID,
+      text: 'mensaje original',
+      modelRef: MODEL_REF,
+    });
+  });
+
+  it('hints at a new conversation for context overflow without retry or settings', async () => {
+    const client = fakeClient({ messages: [message()] });
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    await startStreaming(client);
+    client.emit('run.failed', {
+      runId: RUN_ID,
+      threadId: THREAD_ID,
+      error: { code: 'CONTEXT_OVERFLOW', message: 'demasiado contexto', retryable: false },
+    });
+    expect(screen.getByTestId('chat-error').textContent).toContain('ventana del modelo');
+    expect(screen.queryByTestId('chat-error-retry')).toBeNull();
+    expect(screen.queryByTestId('chat-error-settings')).toBeNull();
+  });
+
+  it('hides the recovery banner when the thread has no interrupted runs', async () => {
+    const client = fakeClient({ messages: [message()] });
+    renderChat(client);
+    await loadChat();
+    expect(screen.queryByTestId('chat-interrupted')).toBeNull();
+    const listCalls = client.requests.filter((entry) => entry.method === 'runs.list');
+    expect(listCalls).toHaveLength(1);
+    expect(listCalls[0]?.params).toEqual({ threadId: THREAD_ID, status: 'interrupted' });
+  });
+});
+describe('R1-UX.1 A.2 conversation recovery', () => {
+  it('reconciles an unconfirmed storage outcome without sending another request to the model', async () => {
+    const client = fakeClient({ active: { runId: RUN_ID, ref: MODEL_REF, text: '', reasoning: '', needsReconciliation: true } });
+    renderChat(client, { modelRef: MODEL_REF });
+    fireEvent.click(await screen.findByTestId('chat-reconcile-run'));
+    await waitFor(() => expect(screen.queryByTestId('chat-reconcile-run')).toBeNull());
+    expect(client.requests.filter((call) => call.method === 'run.cancel')).toEqual([{ method: 'run.cancel', params: { runId: RUN_ID } }]);
+    expect(client.requests.some((call) => call.method === 'chat.send' || call.method === 'run.resume')).toBe(false);
+  });
+
+  it('can stop a live run recovered from a snapshot on a new client', async () => {
+    const client = fakeClient({ active: { runId: RUN_ID, ref: MODEL_REF, text: 'Texto recuperado', reasoning: '', needsReconciliation: false } });
+    renderChat(client);
+    expect(await screen.findByText('Texto recuperado')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('cmp-stop'));
+    expect(client.requests.some((call) => call.method === 'run.cancel')).toBe(true);
+  });
+
+  it('hydrates a cancelled run marker from the triggering message without creating an assistant message', async () => {
+    const client = fakeClient({ messages: [message({ id: MSG_USER, role: 'user', text: 'hola' })], cancellations: [{ runId: RUN_ID, triggerMessageId: MSG_USER }] });
+    renderChat(client);
+    const marker = await screen.findByTestId('stopped-run-' + RUN_ID);
+    expect(screen.getByTestId('msg-' + MSG_USER).contains(marker)).toBe(true);
+    expect(screen.queryByTestId('msg-' + MSG_ASSISTANT)).toBeNull();
+  });
+});

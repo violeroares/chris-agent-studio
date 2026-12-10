@@ -1,0 +1,12 @@
+{
+  "name": "@cas/core",
+  "version": "0.0.1",
+  "private": true,
+  "license": "UNLICENSED",
+  "description": "Core runtime: conversation runtime (runs, streaming, cancellation, recovery), event bus and context budget. Domain logic only — no Node I/O, no electron; everything arrives through ports.",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "dependencies": {
+    "@cas/protocol": "workspace:*"
+  }
+}

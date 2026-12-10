@@ -12,10 +12,18 @@ describe('settingsCategories (R0-UX.3)', () => {
 
   it('lists only the categories with real content', () => {
     const visible = visibleSettingsCategories();
-    expect(visible.map((category) => category.id)).toEqual(['appearance']);
+    expect(visible.map((category) => category.id)).toEqual(['appearance', 'providers']);
     for (const category of visible) {
       expect(category.hasContent).toBe(true);
     }
+  });
+
+  it('registers the providers category with real R1 content', () => {
+    const providers = SETTINGS_CATEGORIES.find((category) => category.id === 'providers');
+    expect(providers).toBeDefined();
+    expect(providers?.hasContent).toBe(true);
+    expect(providers?.labelKey).toBe('providersAndModels');
+    expect(providers?.icon).toBe('plug');
   });
 
   it('filters out any entry flagged without real content', () => {

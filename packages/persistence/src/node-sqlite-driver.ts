@@ -9,6 +9,14 @@ export class NodeSqliteDriver implements SqlDriver {
 
   constructor(path: string) {
     this.db = new DatabaseSync(path);
+    // Connection guarantees equivalent to the better-sqlite3 backend
+    // (independent review H05): foreign keys ON (R1 relies on ON DELETE
+    // CASCADE: threads→messages/runs, runs→run_steps; node:sqlite defaults
+    // them OFF per connection), WAL journal mode and a busy wait matching
+    // better-sqlite3's 5000 ms default handler.
+    this.db.exec('PRAGMA foreign_keys = ON');
+    this.db.exec('PRAGMA journal_mode = WAL');
+    this.db.exec('PRAGMA busy_timeout = 5000');
   }
 
   exec(sql: string): void {

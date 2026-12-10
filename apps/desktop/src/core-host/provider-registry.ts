@@ -1,0 +1,249 @@
+import type {
+  LoggerPort,
+  ProviderDefaults,
+  ProviderRegistryPort,
+  ResolvedProvider,
+  SecretResolverPort,
+} from '@cas/core';
+import {
+  CREDENTIAL_TRANSPORT_MESSAGE,
+  DomainError,
+  isSecureEndpoint,
+  type HealthResult,
+  type ModelInfo,
+  type ModelProvider,
+  type ModelRef,
+  type ProviderDTO,
+  type ProviderKind,
+  type ProviderLocation,
+  type ProviderModel,
+} from '@cas/protocol';
+import type { ModelRepository, ProviderRepository, ProviderSettings } from '@cas/persistence';
+import { AnthropicProvider, OpenAICompatibleProvider, OpenAIProvider } from '@cas/providers';
+
+/**
+ * Provider registry (Core Host): resolves a ModelRef into a live
+ * ModelProvider for the conversation runtime (ProviderRegistryPort), and
+ * powers the Settings connectivity probe. Configuration comes from SQLite
+ * (ProviderRepository/ModelRepository); the API key is decrypted in main
+ * through the SecretResolverPort (R1-D7) and only ever handed to the adapter
+ * constructor — never logged, never returned across IPC.
+ *
+ * Resolved providers are cached per providerId with a configuration
+ * fingerprint (updatedAt + kind + location + baseUrl + credentialId +
+ * enabled + settings), so a config change rebuilds the adapter and a new
+ * credential triggers a fresh decryption.
+ */
+
+export interface ProviderFactoryOptions {
+  readonly providerId: string;
+  readonly kind: ProviderKind;
+  readonly location: ProviderLocation;
+  readonly baseUrl: string;
+  readonly apiKey?: string | undefined;
+}
+
+/**
+ * Test seam (R1-D14): apps/desktop injects FakeProvider-backed factories in
+ * integration tests. Production uses OpenAICompatibleProvider + nodeFetch.
+ */
+export type ProviderFactory = (options: ProviderFactoryOptions) => ModelProvider;
+
+export interface ProviderRegistryDeps {
+  readonly providers: ProviderRepository;
+  readonly models: ModelRepository;
+  readonly resolveSecret: SecretResolverPort;
+  readonly logger?: LoggerPort;
+  readonly providerFactory?: ProviderFactory;
+}
+
+export interface ProviderRegistry extends ProviderRegistryPort {
+  /** Builds the configured adapter for a provider (discovery, health probe). */
+  adapter(providerId: string): Promise<ModelProvider>;
+  invalidate(providerId: string): void;
+  /** Connectivity probe for the Settings UI ("Probar conexión"). */
+  healthCheck(providerId: string, signal: AbortSignal): Promise<HealthResult>;
+}
+
+interface CacheEntry {
+  readonly fingerprint: string;
+  /** Everything except modelInfo: that depends on the requested ModelRef. */
+  readonly resolved: Omit<ResolvedProvider, 'modelInfo'>;
+}
+
+/** Kinds wired in this build (block 2b); ollama/llamacpp arrive in a later stage. */
+const IMPLEMENTED_KINDS: readonly ProviderKind[] = ['openai-compatible', 'anthropic', 'openai'];
+
+function defaultProviderFactory(options: ProviderFactoryOptions): ModelProvider {
+  const shared = {
+    baseUrl: options.baseUrl,
+    ...(options.apiKey !== undefined ? { apiKey: options.apiKey } : {}),
+    id: options.providerId,
+    kind: options.kind,
+    location: options.location,
+  };
+  switch (options.kind) {
+    case 'anthropic':
+      return new AnthropicProvider(shared);
+    case 'openai':
+      return new OpenAIProvider(shared);
+    default:
+      return new OpenAICompatibleProvider(shared);
+  }
+}
+
+function fingerprintOf(provider: ProviderDTO, settings: ProviderSettings | null): string {
+  return [
+    provider.updatedAt,
+    provider.kind,
+    provider.location,
+    provider.baseUrl,
+    provider.credentialId ?? '',
+    provider.enabled ? '1' : '0',
+    JSON.stringify(settings ?? null),
+  ].join('|');
+}
+
+function toDefaults(settings: ProviderSettings | null): ProviderDefaults | null {
+  if (settings === null) {
+    return null;
+  }
+  return {
+    ...(settings.maxOutputTokens !== undefined ? { maxOutputTokens: settings.maxOutputTokens } : {}),
+    ...(settings.temperature !== undefined ? { temperature: settings.temperature } : {}),
+    ...(settings.reasoningBudgetTokens !== undefined
+      ? { reasoningBudgetTokens: settings.reasoningBudgetTokens }
+      : {}),
+  };
+}
+
+/** User overrides take precedence over provider-reported limits (R1-D10). */
+function buildModelInfo(stored: ProviderModel | null): ModelInfo | null {
+  if (stored === null) {
+    return null;
+  }
+  return {
+    id: stored.id,
+    displayName: stored.displayName,
+    contextWindow: stored.contextWindowOverride ?? stored.contextWindow,
+    maxOutputTokens: stored.maxOutputTokensOverride ?? stored.maxOutputTokens,
+    capabilities: stored.capabilities,
+    source: stored.source,
+  };
+}
+
+export function createProviderRegistry(deps: ProviderRegistryDeps): ProviderRegistry {
+  const cache = new Map<string, CacheEntry>();
+
+  /**
+   * R1-UX.1 audit P1 (defense in depth): a linked credential may only be
+   * decrypted for an endpoint allowed to carry it (HTTPS anywhere, plaintext
+   * HTTP loopback only). Checked BEFORE decryption so a disallowed binding
+   * never touches the secret channel, whatever the row history is.
+   */
+  function assertCredentialBinding(provider: ProviderDTO): void {
+    if (provider.credentialId !== null && !isSecureEndpoint(provider.baseUrl)) {
+      throw new DomainError('PERMISSION_DENIED', CREDENTIAL_TRANSPORT_MESSAGE, {
+        retryable: false,
+      });
+    }
+  }
+
+  function buildProvider(provider: ProviderDTO, apiKey: string | undefined): ModelProvider {
+    if (!IMPLEMENTED_KINDS.includes(provider.kind)) {
+      // Honest failure, never a simulated provider: the kind is not wired yet.
+      throw new DomainError('INVALID_REQUEST', `provider kind "${provider.kind}" is not implemented yet`);
+    }
+    // R1-UX.1 audit P1 (defense in depth): never hand a decrypted key to an
+    // adapter pointed at a plaintext non-loopback endpoint, whatever factory
+    // built it. Production adapters also guard at construction.
+    if (apiKey !== undefined && apiKey.length > 0 && !isSecureEndpoint(provider.baseUrl)) {
+      throw new DomainError('PERMISSION_DENIED', CREDENTIAL_TRANSPORT_MESSAGE, {
+        retryable: false,
+      });
+    }
+    const factory = deps.providerFactory ?? defaultProviderFactory;
+    return factory({
+      providerId: provider.id,
+      kind: provider.kind,
+      location: provider.location,
+      baseUrl: provider.baseUrl,
+      ...(apiKey !== undefined ? { apiKey } : {}),
+    });
+  }
+
+  async function loadApiKey(credentialId: string | null): Promise<string | undefined> {
+    if (credentialId === null) {
+      return undefined;
+    }
+    return deps.resolveSecret.resolveSecret(credentialId);
+  }
+
+  function ensureCurrent(provider: ProviderDTO): void {
+    const current = deps.providers.get(provider.id);
+    if (current === null || current.updatedAt !== provider.updatedAt) {
+      throw new DomainError('INVALID_REQUEST', 'Provider configuration changed');
+    }
+  }
+
+  async function resolve(modelRef: ModelRef): Promise<ResolvedProvider> {
+    const provider = deps.providers.get(modelRef.providerId);
+    if (provider === null) {
+      throw new DomainError('VALIDATION', `provider "${modelRef.providerId}" not found`);
+    }
+    if (!provider.enabled) {
+      throw new DomainError('INVALID_REQUEST', `provider "${provider.id}" is disabled`);
+    }
+    assertCredentialBinding(provider);
+    const settings = deps.providers.getSettings(provider.id);
+    const fingerprint = fingerprintOf(provider, settings);
+    let cached = cache.get(provider.id);
+    if (cached === undefined || cached.fingerprint !== fingerprint) {
+      const apiKey = await loadApiKey(provider.credentialId);
+      ensureCurrent(provider);
+      cached = {
+        fingerprint,
+        resolved: {
+          assertCurrent: () => ensureCurrent(provider),
+          providerId: provider.id,
+          kind: provider.kind,
+          location: provider.location,
+          provider: buildProvider(provider, apiKey),
+          settings: toDefaults(settings),
+        },
+      };
+      cache.set(provider.id, cached);
+    }
+    const resolved: ResolvedProvider = {
+      ...cached.resolved,
+      modelInfo: buildModelInfo(deps.models.get(provider.id, modelRef.modelId)),
+    };
+    deps.logger?.log('debug', 'provider resolved', { providerId: provider.id, modelId: modelRef.modelId });
+    return resolved;
+  }
+
+  async function adapter(providerId: string): Promise<ModelProvider> {
+    const provider = deps.providers.get(providerId);
+    if (provider === null) {
+      throw new DomainError('VALIDATION', `provider "${providerId}" not found`);
+    }
+    if (!provider.enabled) {
+      throw new DomainError('INVALID_REQUEST', `provider "${provider.id}" is disabled`);
+    }
+    assertCredentialBinding(provider);
+    const apiKey = await loadApiKey(provider.credentialId);
+    ensureCurrent(provider);
+    return buildProvider(provider, apiKey);
+  }
+
+  async function healthCheck(providerId: string, signal: AbortSignal): Promise<HealthResult> {
+    const provider = deps.providers.get(providerId);
+    const built = await adapter(providerId);
+    if (provider !== null) {
+      ensureCurrent(provider);
+    }
+    return built.healthCheck(signal);
+  }
+
+  return { resolve, adapter, healthCheck, invalidate: (providerId) => { cache.delete(providerId); } };
+}

@@ -45,9 +45,9 @@ Fuera de alcance: atacante administrador local; compromiso de proveedores cloud.
 ## 4. Endurecimiento de Electron
 
 - `contextIsolation`, `sandbox`, `nodeIntegration: false`, `webSecurity`, sin `<webview>`, sin contenido inseguro.
-- Preload: solo `casBridge.connect()`, `platform`, `appVersion`.
+- Preload (superficie mínima; sin `ipcRenderer` ni Node en el renderer): `casBridge` proxyado — `connect()`, `send()`, `onMessage()`, `onDisconnected()` (R1/H03), `close()` (ADR-037) — y `casWindow` con solo `setTheme()` y `setZoom()` (ADR-038/ADR-039). El `MessagePort` crudo vive en el isolated world del preload. Todo límite IPC valida la ventana, el marco principal y la URL autorizada del documento emisor (ADR-040); el Renderer empaquetado queda fijado a `app://local` y el servidor Vite solo se honra en desarrollo.
 - Interfaz desde protocolo propio `app://`; CSP estricta; `setWindowOpenHandler`/`will-navigate` deniegan por defecto; `shell.openExternal` solo `https:` validado.
-- `setPermissionRequestHandler` deniega todo por defecto.
+- `setPermissionRequestHandler` deniega todo por defecto. Única excepción: `clipboard-sanitized-write` (la acción «Copiar» de los mensajes, R1 — ADR-041). La lectura del portapapeles (`clipboard-read`) y el resto de permisos siguen denegados.
 - **Fuses**: `RunAsNode=false`, `EnableNodeOptionsEnvironmentVariable=false`, `EnableNodeCliInspectArguments=false`, `EnableEmbeddedAsarIntegrityValidation=true`, `OnlyLoadAppFromAsar=true`, `EnableCookieEncryption=true` (**[PENDIENTE]** nombres exactos en Electron 45, R0).
 - Electron dentro de las tres majors soportadas. **[VERIFICADO]** Electron 45 tiene fin de soporte el 2027-04-27 (https://endoflife.date/electron).
 
@@ -117,7 +117,7 @@ Procedimiento obligatorio de `PathGuard` para toda operación N1:
 
 - Cifrado y descifrado solo en `main` (`safeStorage` es exclusivo del proceso main; se usa la API asíncrona porque la síncrona se retira en Electron 46). El Core Host pide el descifrado por un canal privado (SecretBroker), usa el valor y lo descarta. Ver PROVEEDORES-Y-MOTORES.md §7.
 - Procesos N2 con entorno filtrado: sin variables de la app con secretos; solo las que el usuario asignó a ese proceso.
-- Redacción automática en logs, auditoría y diagnóstico.
+- Redacción automática en logs, auditoría y diagnóstico. En el transporte de inferencia, el mensaje y la causa de una excepción arbitraria se descartan en favor de un mensaje de CAS. Los errores de escritura registran la operación y los identificadores sin incluir detalles crudos.
 
 ## 13. Riesgos aceptables por fase
 

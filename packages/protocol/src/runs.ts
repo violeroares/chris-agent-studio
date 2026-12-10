@@ -1,0 +1,115 @@
+import { z } from 'zod';
+import { domainErrorDtoSchema } from './domain-errors';
+import { entityIdSchema } from './ids';
+import { modelRefSchema } from './threads';
+
+/**
+ * Run contracts (MODELO-DATOS.md §3 "Ejecuciones", §5; CONTRATOS-TECNICOS
+ * §9/§13). A Run is one model execution over one thread: user message →
+ * streamed assistant reply. R1 keeps the placement/usage/error shapes so
+ * later stages (agents R2, tools R3) extend without migrations of payloads.
+ */
+
+export const RUN_STATUSES = [
+  'queued',
+  'streaming',
+  'completed',
+  'cancelled',
+  'failed',
+  'interrupted',
+  'discarded',
+] as const;
+export type RunStatus = (typeof RUN_STATUSES)[number];
+export const runStatusSchema = z.enum(RUN_STATUSES);
+
+/** Statuses that are in flight when the app dies (→ interrupted, §5). */
+export const ACTIVE_RUN_STATUSES: readonly RunStatus[] = ['queued', 'streaming'];
+
+export const INFERENCE_LOCATIONS = ['local-engine', 'cloud', 'remote-engine'] as const;
+export type InferenceLocation = (typeof INFERENCE_LOCATIONS)[number];
+
+/** RunPlacement (CONTRATOS §13), R1 subset: model inference only. */
+export const runPlacementSchema = z.object({
+  runtime: z.object({
+    location: z.enum(['local', 'remote-server']),
+  }),
+  inference: z.object({
+    kind: z.literal('model'),
+    location: z.enum(INFERENCE_LOCATIONS),
+    providerId: z.string().min(1).max(64),
+    modelId: z.string().min(1).max(200),
+  }),
+});
+export type RunPlacement = z.infer<typeof runPlacementSchema>;
+
+/**
+ * Usage metrics: `exact` marks provider-reported counts; `estimatedInputTokens`
+ * carries the runtime heuristic when no exact count is available (R1-D10:
+ * exact and estimated metrics clearly differentiated, never mixed).
+ */
+export const runUsageSchema = z.object({
+  inputTokens: z.number().int().nonnegative().nullable(),
+  outputTokens: z.number().int().nonnegative().nullable(),
+  cachedInputTokens: z.number().int().nonnegative().nullable(),
+  exact: z.boolean(),
+  estimatedInputTokens: z.number().int().nonnegative().nullable(),
+});
+export type RunUsage = z.infer<typeof runUsageSchema>;
+
+export const runDtoSchema = z.object({
+  id: entityIdSchema,
+  threadId: entityIdSchema,
+  triggerMessageId: entityIdSchema,
+  modelRef: modelRefSchema,
+  placement: runPlacementSchema,
+  status: runStatusSchema,
+  startedAt: z.string().datetime().nullable(),
+  endedAt: z.string().datetime().nullable(),
+  error: domainErrorDtoSchema.nullable(),
+  usage: runUsageSchema.nullable(),
+  durationMs: z.number().int().nonnegative().nullable(),
+});
+export type RunDTO = z.infer<typeof runDtoSchema>;
+
+export const chatSendParamsSchema = z
+  .object({
+    threadId: entityIdSchema,
+    text: z.string().min(1).max(20_000),
+    modelRef: modelRefSchema,
+  })
+  .strict();
+
+export const chatSendResultSchema = z.object({
+  threadId: entityIdSchema,
+  runId: entityIdSchema,
+  userMessageId: entityIdSchema,
+});
+export type ChatSendResult = z.infer<typeof chatSendResultSchema>;
+
+export const runCancelParamsSchema = z.object({ runId: entityIdSchema }).strict();
+export const runCancelResultSchema = z.object({
+  runId: entityIdSchema,
+  status: runStatusSchema,
+});
+
+export const runResumeParamsSchema = z.object({ runId: entityIdSchema }).strict();
+export const runResumeResultSchema = z.object({ runId: entityIdSchema, status: runStatusSchema });
+
+export const runDiscardParamsSchema = z.object({ runId: entityIdSchema }).strict();
+
+/**
+ * Run discovery (R1 block 6): the UI needs to find runs by thread/status —
+ * above all `interrupted` runs after a crash, to offer resume/discard
+ * (MODELO-DATOS §5). Newest-first ordering; `discarded` rows are returned
+ * only when explicitly requested by status.
+ */
+export const runsListParamsSchema = z
+  .object({
+    threadId: entityIdSchema.optional(),
+    status: runStatusSchema.optional(),
+    limit: z.number().int().positive().max(200).optional(),
+  })
+  .strict();
+
+export const runsListResultSchema = z.object({ runs: z.array(runDtoSchema) });
+export type RunsListResult = z.infer<typeof runsListResultSchema>;

@@ -1,0 +1,469 @@
+import type { ClockPort, LoggerPort, UnitOfWorkPort } from '@cas/core';
+import { ConversationRuntime, StudioEventBus } from '@cas/core';
+import {
+  APP_INFO_METHOD,
+  CHAT_SEND_METHOD,
+  CREDENTIAL_TRANSPORT_MESSAGE,
+  DomainError,
+  ENVELOPE_VERSION,
+  MESSAGES_LIST_METHOD,
+  MODELS_LIST_METHOD,
+  MODELS_REFRESH_METHOD,
+  newEntityId,
+  PROVIDERS_DELETE_METHOD,
+  PROVIDERS_LIST_METHOD,
+  PROVIDERS_REMOVE_CREDENTIAL_METHOD,
+  PROVIDERS_SET_CREDENTIAL_METHOD,
+  PROVIDERS_TEST_METHOD,
+  PROVIDERS_UPSERT_METHOD,
+  RUN_CANCEL_METHOD,
+  RUN_DISCARD_METHOD,
+  RUN_RESUME_METHOD,
+  RUNS_LIST_METHOD,
+  SETTINGS_GET_METHOD,
+  SETTINGS_SET_METHOD,
+  THREADS_CREATE_METHOD,
+  THREADS_DELETE_METHOD,
+  THREADS_GET_METHOD,
+  THREADS_LIST_METHOD,
+  THREADS_RENAME_METHOD,
+  THREADS_SEARCH_METHOD,
+  chatSendParamsSchema,
+  isSecureEndpoint,
+  messagesListParamsSchema,
+  modelsListParamsSchema,
+  modelsRefreshParamsSchema,
+  parseHttpUrl,
+  providersDeleteParamsSchema,
+  providersRemoveCredentialParamsSchema,
+  providersSetCredentialParamsSchema,
+  providersTestParamsSchema,
+  providersUpsertParamsSchema,
+  runCancelParamsSchema,
+  runDiscardParamsSchema,
+  runResumeParamsSchema,
+  runsListParamsSchema,
+  settingsGetParamsSchema,
+  settingsSetParamsSchema,
+  threadsCreateParamsSchema,
+  threadsDeleteParamsSchema,
+  threadsGetParamsSchema,
+  threadsListParamsSchema,
+  threadsRenameParamsSchema,
+  threadsSearchParamsSchema,
+  type EventEnvelope,
+} from '@cas/protocol';
+import {
+  CredentialRepository,
+  MessageRepository,
+  ModelRepository,
+  ProviderRepository,
+  RunRepository,
+  RunStepRepository,
+  SecretRepository,
+  SettingsRepository,
+  ThreadRepository,
+  withTransaction,
+  type SqlDriver,
+} from '@cas/persistence';
+import type { SecretChannel } from '../shared/secrets';
+import { createProviderRegistry, type ProviderFactory } from './provider-registry';
+import { createSecretResolver } from './secrets';
+
+/**
+ * Core Host composition (pure: no electron, no process globals). Builds the
+ * repositories over the SQLite driver, the event bus, the conversation
+ * runtime and the R1 request handlers; the thin `index.ts` script wires the
+ * ports (bridge, secret channel) and the process lifecycle around it.
+ *
+ * Every handler validates its params with the protocol Zod schema before
+ * touching the runtime; failures surface as typed errors (CasError/DomainError)
+ * mapped by the script's `toCasErrorPayload`.
+ */
+
+export type RequestHandler = (params: unknown) => unknown | Promise<unknown>;
+
+/**
+ * Resolves a request method against the handler registry with an own-property
+ * check (independent review H04): the registry is a plain object literal, so
+ * inherited Object.prototype properties (`constructor`, `toString`,
+ * `__proto__`, ...) must never be reachable as handlers. Unknown and inherited
+ * methods resolve to `undefined`; the caller rejects them with
+ * E_METHOD_NOT_FOUND.
+ */
+export function resolveHandler(
+  handlers: Record<string, RequestHandler>,
+  method: string,
+): RequestHandler | undefined {
+  return Object.hasOwn(handlers, method) ? handlers[method] : undefined;
+}
+
+/**
+ * True when two provider base URLs share the same transport origin (scheme +
+ * host + port). Backs the providers.upsert credential-relink guard
+ * (R1-UX.1 audit P1): a destination change must never reuse the stored
+ * credential. Unparseable URLs are never considered equal.
+ */
+export function sameOrigin(a: string, b: string): boolean {
+  const urlA = parseHttpUrl(a);
+  const urlB = parseHttpUrl(b);
+  if (urlA === null || urlB === null) {
+    return false;
+  }
+  return urlA.origin === urlB.origin;
+}
+
+/** Upper bound for provider calls driven by IPC handlers (discovery/test). */
+export const PROVIDER_CALL_TIMEOUT_MS = 15_000;
+
+export interface CoreHostServicesOptions {
+  readonly driver: SqlDriver;
+  /** Private main↔Core Host secret channel (R1-D7). */
+  readonly secretChannel: SecretChannel;
+  readonly appName?: string;
+  readonly appVersion?: string;
+  readonly logger?: LoggerPort;
+  readonly clock?: ClockPort;
+  /** Aborting it cancels every in-flight run (app shutdown). */
+  readonly shutdownSignal?: AbortSignal;
+  /** Test seam (R1-D14); production builds OpenAI-compatible adapters. */
+  readonly providerFactory?: ProviderFactory;
+}
+
+export interface CoreHostServices {
+  readonly bus: StudioEventBus;
+  readonly runtime: ConversationRuntime;
+  readonly handlers: Record<string, RequestHandler>;
+  readonly dispose: () => void;
+}
+
+/**
+ * Forwards bus events to the bridge as Studio Protocol event envelopes with
+ * their per-topic `seq` (R1-D2). Returns the unsubscribe function.
+ */
+export function forwardBusEvents(
+  bus: StudioEventBus,
+  post: (envelope: EventEnvelope) => void,
+): () => void {
+  return bus.onAny((event) => {
+    const envelope: EventEnvelope = {
+      v: ENVELOPE_VERSION,
+      kind: 'event',
+      event: event.topic,
+      seq: event.seq,
+      payload: event.payload,
+    };
+    post(envelope);
+  });
+}
+
+export function createCoreHostServices(options: CoreHostServicesOptions): CoreHostServices {
+  const { driver } = options;
+  const appName = options.appName ?? 'Chris Agent Studio';
+  const appVersion = options.appVersion ?? '0.0.1';
+
+  const settingsRepo = new SettingsRepository(driver);
+  const threadsRepo = new ThreadRepository(driver);
+  const messagesRepo = new MessageRepository(driver);
+  const runsRepo = new RunRepository(driver);
+  const runStepsRepo = new RunStepRepository(driver);
+  const providersRepo = new ProviderRepository(driver);
+  const modelsRepo = new ModelRepository(driver);
+  const credentialsRepo = new CredentialRepository(driver);
+  const secretsRepo = new SecretRepository(driver);
+
+  const bus = new StudioEventBus(
+    options.logger !== undefined ? { logger: options.logger } : {},
+  );
+  const registry = createProviderRegistry({
+    providers: providersRepo,
+    models: modelsRepo,
+    resolveSecret: createSecretResolver(options.secretChannel, credentialsRepo, secretsRepo),
+    ...(options.logger !== undefined ? { logger: options.logger } : {}),
+    ...(options.providerFactory !== undefined ? { providerFactory: options.providerFactory } : {}),
+  });
+  const uow: UnitOfWorkPort = {
+    transaction: <T>(work: () => T): T => withTransaction(driver, work),
+  };
+  const runtime = new ConversationRuntime({
+    threads: threadsRepo,
+    messages: messagesRepo,
+    runs: runsRepo,
+    runSteps: runStepsRepo,
+    providers: registry,
+    uow,
+    bus,
+    ...(options.logger !== undefined ? { logger: options.logger } : {}),
+    ...(options.clock !== undefined ? { clock: options.clock } : {}),
+    ...(options.shutdownSignal !== undefined ? { shutdownSignal: options.shutdownSignal } : {}),
+  });
+
+  async function discoverModels(providerId: string) {
+    const provider = providersRepo.get(providerId);
+    if (provider === null) {
+      throw new DomainError('VALIDATION', `provider "${providerId}" not found`);
+    }
+    const adapter = await registry.adapter(providerId);
+    const assertCurrent = (): void => {
+      if (providersRepo.get(providerId)?.updatedAt !== provider.updatedAt) {
+        throw new DomainError('INVALID_REQUEST', 'Provider configuration changed during discovery');
+      }
+    };
+    assertCurrent();
+    const discovered = await adapter.listModels(AbortSignal.timeout(PROVIDER_CALL_TIMEOUT_MS));
+    withTransaction(driver, () => {
+      assertCurrent();
+      for (const info of discovered) {
+        modelsRepo.upsert({ providerId, model: info });
+      }
+      modelsRepo.deleteStale(
+        providerId,
+        discovered.map((model) => model.id),
+      );
+    });
+    return modelsRepo.list(providerId);
+  }
+
+  const handlers: Record<string, RequestHandler> = {
+    [APP_INFO_METHOD]: () => ({
+      name: appName,
+      version: appVersion,
+      protocol: ENVELOPE_VERSION,
+    }),
+    [SETTINGS_GET_METHOD]: (params) => {
+      const parsed = settingsGetParamsSchema.parse(params ?? {});
+      return { key: parsed.key, value: settingsRepo.get(parsed.key) };
+    },
+    [SETTINGS_SET_METHOD]: (params) => {
+      const parsed = settingsSetParamsSchema.parse(params ?? {});
+      settingsRepo.set(parsed.key, parsed.value);
+      return { ok: true };
+    },
+
+    [THREADS_CREATE_METHOD]: (params) => {
+      const parsed = threadsCreateParamsSchema.parse(params ?? {});
+      const thread = runtime.createThread({
+        ...(parsed.title !== undefined ? { title: parsed.title } : {}),
+        ...(parsed.mode !== undefined ? { mode: parsed.mode } : {}),
+      });
+      return { thread };
+    },
+    [THREADS_LIST_METHOD]: (params) => {
+      const parsed = threadsListParamsSchema.parse(params ?? {});
+      return {
+        threads: runtime.listThreads(
+          parsed.limit !== undefined ? { limit: parsed.limit } : {},
+        ),
+      };
+    },
+    [THREADS_SEARCH_METHOD]: (params) => {
+      const parsed = threadsSearchParamsSchema.parse(params ?? {});
+      return {
+        threads: runtime.searchThreads(
+          parsed.limit !== undefined ? { query: parsed.query, limit: parsed.limit } : { query: parsed.query },
+        ),
+      };
+    },
+    [THREADS_GET_METHOD]: (params) => {
+      const parsed = threadsGetParamsSchema.parse(params ?? {});
+      const thread = runtime.getThread(parsed.threadId);
+      if (thread === null) {
+        throw new DomainError('VALIDATION', `thread "${parsed.threadId}" not found`);
+      }
+      return { thread };
+    },
+    [THREADS_RENAME_METHOD]: (params) => {
+      const parsed = threadsRenameParamsSchema.parse(params ?? {});
+      runtime.renameThread(parsed.threadId, parsed.title);
+      return { ok: true };
+    },
+    [THREADS_DELETE_METHOD]: (params) => {
+      const parsed = threadsDeleteParamsSchema.parse(params ?? {});
+      runtime.deleteThread(parsed.threadId);
+      return { ok: true };
+    },
+    [MESSAGES_LIST_METHOD]: (params) => {
+      const parsed = messagesListParamsSchema.parse(params ?? {});
+      return runtime.readConversation(
+        parsed.threadId,
+        parsed.limit !== undefined ? { limit: parsed.limit } : {},
+      );
+    },
+
+    [CHAT_SEND_METHOD]: async (params) => {
+      const parsed = chatSendParamsSchema.parse(params ?? {});
+      return runtime.sendChat(parsed);
+    },
+    [RUN_CANCEL_METHOD]: (params) => {
+      const parsed = runCancelParamsSchema.parse(params ?? {});
+      const run = runtime.cancelRun(parsed.runId);
+      return { runId: run.id, status: run.status };
+    },
+    [RUN_RESUME_METHOD]: async (params) => {
+      const parsed = runResumeParamsSchema.parse(params ?? {});
+      const run = await runtime.resumeRun(parsed.runId);
+      return { runId: run.id, status: run.status };
+    },
+    [RUN_DISCARD_METHOD]: (params) => {
+      const parsed = runDiscardParamsSchema.parse(params ?? {});
+      runtime.discardRun(parsed.runId);
+      return { ok: true };
+    },
+    // Read-only discovery (R1 block 6): the recovery UI finds interrupted
+    // runs per thread; the repository enforces the filter bounds.
+    [RUNS_LIST_METHOD]: (params) => {
+      const parsed = runsListParamsSchema.parse(params ?? {});
+      return {
+        runs: runsRepo.list({
+          ...(parsed.threadId !== undefined ? { threadId: parsed.threadId } : {}),
+          ...(parsed.status !== undefined ? { status: parsed.status } : {}),
+          ...(parsed.limit !== undefined ? { limit: parsed.limit } : {}),
+        }),
+      };
+    },
+
+    [PROVIDERS_LIST_METHOD]: () => ({ providers: providersRepo.list() }),
+    [PROVIDERS_UPSERT_METHOD]: (params) => {
+      const parsed = providersUpsertParamsSchema.parse(params ?? {});
+      const fields = {
+        kind: parsed.kind,
+        name: parsed.name,
+        location: parsed.location,
+        baseUrl: parsed.baseUrl,
+        ...(parsed.settings !== undefined ? { settings: parsed.settings } : {}),
+        ...(parsed.enabled !== undefined ? { enabled: parsed.enabled } : {}),
+      };
+      if (parsed.id !== undefined) {
+        const providerId = parsed.id;
+        const provider = withTransaction(driver, () => {
+          const existing = providersRepo.get(providerId);
+          if (existing === null) {
+            throw new DomainError('VALIDATION', 'Provider no longer exists');
+          }
+          const destinationChanged = parsed.kind !== existing.kind || !sameOrigin(parsed.baseUrl, existing.baseUrl);
+          if (destinationChanged && existing.credentialId !== null) {
+            const updated = providersRepo.update(providerId, { ...fields, credentialId: null });
+            credentialsRepo.delete(existing.credentialId);
+            return updated;
+          }
+          return providersRepo.update(providerId, fields);
+        });
+        registry.invalidate(providerId);
+        return { provider };
+      }
+      return { provider: providersRepo.create(fields) };
+    },
+    [PROVIDERS_DELETE_METHOD]: (params) => {
+      const parsed = providersDeleteParamsSchema.parse(params ?? {});
+      withTransaction(driver, () => {
+        const provider = providersRepo.get(parsed.providerId);
+        if (provider === null) {
+          throw new DomainError('VALIDATION', 'Provider no longer exists');
+        }
+        const credentialId = provider.credentialId;
+        providersRepo.delete(parsed.providerId);
+        // The API links one credential per provider (setCredential replaces),
+        // so removing the provider also removes its stored key + blob.
+        if (credentialId !== null) {
+          credentialsRepo.delete(credentialId);
+        }
+      });
+      registry.invalidate(parsed.providerId);
+      return { ok: true };
+    },
+    [PROVIDERS_SET_CREDENTIAL_METHOD]: async (params) => {
+      const parsed = providersSetCredentialParamsSchema.parse(params ?? {});
+      const provider = providersRepo.get(parsed.providerId);
+      if (provider === null) {
+        throw new DomainError('VALIDATION', `provider "${parsed.providerId}" not found`);
+      }
+      // R1-UX.1 audit P1: a credential may only be stored for an endpoint
+      // that is allowed to carry it — HTTPS anywhere, plaintext HTTP on
+      // loopback only (local engines such as Basalt). The guard runs before
+      // encryption: no key is ever persisted for a disallowed destination.
+      if (!isSecureEndpoint(provider.baseUrl)) {
+        throw new DomainError('PERMISSION_DENIED', CREDENTIAL_TRANSPORT_MESSAGE, {
+          retryable: false,
+        });
+      }
+      // Encrypt in main first; the plaintext never enters SQLite or logs.
+      const ciphertext = await options.secretChannel.encrypt(parsed.apiKey);
+      const hint = parsed.apiKey.length > 4 ? parsed.apiKey.slice(-4) : '••••';
+      const record = withTransaction(driver, () => {
+        const current = providersRepo.get(provider.id);
+        if (current === null || current.updatedAt !== provider.updatedAt) {
+          throw new DomainError('INVALID_REQUEST', 'Provider changed while linking the credential');
+        }
+        if (current.credentialId !== null) {
+          credentialsRepo.delete(current.credentialId);
+        }
+        const secretRef = newEntityId('sec');
+        const created = credentialsRepo.create({
+          kind: 'api_key',
+          providerKind: provider.kind,
+          ...(parsed.label !== undefined ? { label: parsed.label } : {}),
+          hint,
+          secretRef,
+        });
+        secretsRepo.put(secretRef, ciphertext);
+        providersRepo.update(provider.id, { credentialId: created.id });
+        return created;
+      });
+      registry.invalidate(provider.id);
+      return { credentialId: record.id, hint: record.hint };
+    },
+    [PROVIDERS_REMOVE_CREDENTIAL_METHOD]: (params) => {
+      const parsed = providersRemoveCredentialParamsSchema.parse(params ?? {});
+      withTransaction(driver, () => {
+        const provider = providersRepo.get(parsed.providerId);
+        if (provider === null) {
+          throw new DomainError('VALIDATION', 'Provider no longer exists');
+        }
+        if (provider.credentialId === null) {
+          throw new DomainError('INVALID_REQUEST', 'Provider has no credential');
+        }
+        credentialsRepo.delete(provider.credentialId);
+        providersRepo.update(provider.id, { credentialId: null });
+      });
+      registry.invalidate(parsed.providerId);
+      return { ok: true };
+    },
+    [PROVIDERS_TEST_METHOD]: async (params) => {
+      const parsed = providersTestParamsSchema.parse(params ?? {});
+      const signal = AbortSignal.timeout(PROVIDER_CALL_TIMEOUT_MS);
+      try {
+        return await registry.healthCheck(parsed.providerId, signal);
+      } catch (error) {
+        if (error instanceof DomainError && error.code === 'CANCELLED' && signal.aborted) {
+          return { ok: false, detail: 'connection test timed out' };
+        }
+        throw error;
+      }
+    },
+
+    [MODELS_LIST_METHOD]: async (params) => {
+      const parsed = modelsListParamsSchema.parse(params ?? {});
+      if (parsed.refresh === true) {
+        if (parsed.providerId === undefined) {
+          throw new DomainError('INVALID_REQUEST', 'models.list with refresh requires providerId');
+        }
+        return { models: await discoverModels(parsed.providerId) };
+      }
+      return { models: modelsRepo.list(parsed.providerId) };
+    },
+    [MODELS_REFRESH_METHOD]: async (params) => {
+      const parsed = modelsRefreshParamsSchema.parse(params ?? {});
+      return { models: await discoverModels(parsed.providerId) };
+    },
+  };
+
+  return {
+    bus,
+    runtime,
+    handlers,
+    dispose: () => {
+      runtime.dispose();
+      bus.clear();
+    },
+  };
+}

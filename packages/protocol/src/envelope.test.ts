@@ -64,8 +64,27 @@ describe('envelope schemas', () => {
     expect(parsed.event).toBe('app.ready');
   });
 
+  it('parses event envelopes with an optional per-topic seq (R1)', () => {
+    const withSeq = eventEnvelopeSchema.parse({ v: 1, kind: 'event', event: 'run.delta', seq: 42 });
+    expect(withSeq.seq).toBe(42);
+    const withoutSeq = eventEnvelopeSchema.parse({ v: 1, kind: 'event', event: 'run.delta' });
+    expect(withoutSeq.seq).toBeUndefined();
+    expect(eventEnvelopeSchema.safeParse({ v: 1, kind: 'event', event: 'run.delta', seq: -1 }).success).toBe(false);
+    expect(eventEnvelopeSchema.safeParse({ v: 1, kind: 'event', event: 'run.delta', seq: 1.5 }).success).toBe(false);
+  });
+
   it('dispatches through parseEnvelope', () => {
     expect(parseEnvelope({ v: 1, kind: 'event', event: 'app.ready' }).kind).toBe('event');
     expect(() => parseEnvelope({ v: 1, kind: 'nonsense' })).toThrow();
   });
+});
+
+// A.2: arbitrary exceptions, including internal typed storage errors, are private.
+it('publishes fixed RPC text for internal transport and storage exceptions', async () => {
+  const { CasError, toCasErrorPayload } = await import('./index');
+  const marker = 'CAS_FAKE_RPC_EXCEPTION';
+  for (const error of [new Error(marker), new CasError('E_INTERNAL', marker, { marker })]) {
+    const payload = toCasErrorPayload(error);
+    expect(payload).toEqual({ code: 'E_INTERNAL', message: 'Internal operation failed' });
+  }
 });

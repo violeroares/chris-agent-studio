@@ -1,0 +1,94 @@
+import { describe, expect, it } from 'vitest';
+import { newEntityId } from '@cas/protocol';
+import { applyLiveRunEvent, type LiveRunState } from './live-runs';
+
+const THREAD_ID = newEntityId('thr');
+const RUN_ID = newEntityId('run');
+const OTHER_RUN_ID = newEntityId('run');
+
+function createdPayload(): Record<string, unknown> {
+  return {
+    runId: RUN_ID,
+    threadId: THREAD_ID,
+    modelRef: { providerId: newEntityId('prv'), modelId: 'qwen4' },
+    placement: {
+      runtime: { location: 'local' },
+      inference: {
+        kind: 'model',
+        location: 'local-engine',
+        providerId: newEntityId('prv'),
+        modelId: 'qwen4',
+      },
+    },
+    at: '2026-12-10T12:00:00.000Z',
+  };
+}
+
+describe('applyLiveRunEvent (R1-UX1-D9)', () => {
+  it('tracks a created run and accumulates deltas per part', () => {
+    const live = new Map<string, LiveRunState>();
+    applyLiveRunEvent(live, 'run.created', createdPayload());
+    expect(live.get(THREAD_ID)?.text).toBe('');
+    applyLiveRunEvent(live, 'run.delta', {
+      runId: RUN_ID,
+      threadId: THREAD_ID,
+      part: 'text',
+      text: 'par',
+    });
+    applyLiveRunEvent(live, 'run.delta', {
+      runId: RUN_ID,
+      threadId: THREAD_ID,
+      part: 'reasoning',
+      text: 'pen',
+    });
+    applyLiveRunEvent(live, 'run.delta', {
+      runId: RUN_ID,
+      threadId: THREAD_ID,
+      part: 'text',
+      text: 'cial',
+    });
+    expect(live.get(THREAD_ID)?.text).toBe('parcial');
+    expect(live.get(THREAD_ID)?.reasoning).toBe('pen');
+  });
+
+  it('evicts on terminal events and never resurrects from late deltas', () => {
+    const live = new Map<string, LiveRunState>();
+    applyLiveRunEvent(live, 'run.created', createdPayload());
+    applyLiveRunEvent(live, 'run.completed', {
+      runId: RUN_ID,
+      threadId: THREAD_ID,
+      status: 'cancelled',
+      assistantMessageId: null,
+      usage: null,
+      durationMs: 5,
+    });
+    expect(live.size).toBe(0);
+    applyLiveRunEvent(live, 'run.delta', {
+      runId: RUN_ID,
+      threadId: THREAD_ID,
+      part: 'text',
+      text: 'late',
+    });
+    expect(live.size).toBe(0);
+  });
+
+  it('ignores foreign runs and invalid payloads', () => {
+    const live = new Map<string, LiveRunState>();
+    applyLiveRunEvent(live, 'run.created', createdPayload());
+    applyLiveRunEvent(live, 'run.delta', {
+      runId: OTHER_RUN_ID,
+      threadId: THREAD_ID,
+      part: 'text',
+      text: 'x',
+    });
+    expect(live.get(THREAD_ID)?.text).toBe('');
+    applyLiveRunEvent(live, 'run.failed', {
+      runId: RUN_ID,
+      threadId: THREAD_ID,
+      error: { code: 'TIMEOUT', message: 'm', retryable: true },
+    });
+    expect(live.size).toBe(0);
+    applyLiveRunEvent(live, 'run.created', { nonsense: true });
+    expect(live.size).toBe(0);
+  });
+});

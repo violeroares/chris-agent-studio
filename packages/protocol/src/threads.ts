@@ -1,0 +1,117 @@
+import { z } from 'zod';
+import { entityIdSchema } from './ids';
+
+/**
+ * Conversation data contracts (MODELO-DATOS.md §3 "Conversaciones", R1
+ * subset). Threads and messages are persisted in SQLite; these schemas
+ * describe the serializable payloads that cross IPC to the renderer.
+ *
+ * R1 exclusions (ROADMAP): projects, conversation branches, attachments and
+ * compaction. Branch columns (parent_message_id, active_leaf_message_id)
+ * exist in the schema for forward compatibility but R1 writes null.
+ */
+
+export const modelRefSchema = z.object({
+  providerId: z.string().min(1).max(64),
+  modelId: z.string().min(1).max(200),
+});
+export type ModelRef = z.infer<typeof modelRefSchema>;
+
+export const THREAD_MODES = ['chat', 'work', 'code'] as const;
+export type ThreadMode = (typeof THREAD_MODES)[number];
+export const threadModeSchema = z.enum(THREAD_MODES);
+
+export const THREAD_STATUSES = ['active', 'archived'] as const;
+export type ThreadStatus = (typeof THREAD_STATUSES)[number];
+export const threadStatusSchema = z.enum(THREAD_STATUSES);
+
+export const threadSummarySchema = z.object({
+  id: entityIdSchema,
+  title: z.string().min(1).max(200),
+  mode: threadModeSchema,
+  status: threadStatusSchema,
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+  lastMessageAt: z.string().datetime().nullable(),
+});
+export type ThreadSummary = z.infer<typeof threadSummarySchema>;
+
+export const MESSAGE_ROLES = ['user', 'assistant', 'system'] as const;
+export type MessageRole = (typeof MESSAGE_ROLES)[number];
+export const messageRoleSchema = z.enum(MESSAGE_ROLES);
+
+/**
+ * Message completion state (R1-UX.1 audit: stopped generations must stay in
+ * the visual history). `cancelled` marks the partial reply of a stopped run:
+ * it is rendered with the "Generación detenida" state and — per R1-D6 — is
+ * excluded from the inference context, never presented as a full answer.
+ */
+export const MESSAGE_STATUSES = ['complete', 'cancelled'] as const;
+export type MessageStatus = (typeof MESSAGE_STATUSES)[number];
+export const messageStatusSchema = z.enum(MESSAGE_STATUSES);
+
+export const TOKEN_COUNT_KINDS = ['exact', 'estimate'] as const;
+export type TokenCountKind = (typeof TOKEN_COUNT_KINDS)[number];
+export const tokenCountKindSchema = z.enum(TOKEN_COUNT_KINDS);
+
+/**
+ * Persisted assistant content: `content_json` holds
+ * `{ schemaVersion, text, reasoning }`. Reasoning is kept separate so the
+ * UI can render it differently when the provider exposes it (R1 goal).
+ */
+export const messageContentSchema = z.object({
+  schemaVersion: z.literal(1),
+  text: z.string(),
+  reasoning: z.string().nullable(),
+});
+export type MessageContent = z.infer<typeof messageContentSchema>;
+
+export const messageDtoSchema = z.object({
+  id: entityIdSchema,
+  threadId: entityIdSchema,
+  role: messageRoleSchema,
+  text: z.string(),
+  reasoning: z.string().nullable(),
+  modelRef: modelRefSchema.nullable(),
+  runId: entityIdSchema.nullable(),
+  tokenCount: z.number().int().nonnegative().nullable(),
+  tokenCountKind: tokenCountKindSchema.nullable(),
+  status: messageStatusSchema,
+  createdAt: z.string().datetime(),
+});
+export type MessageDTO = z.infer<typeof messageDtoSchema>;
+
+export const threadsCreateParamsSchema = z
+  .object({
+    title: z.string().min(1).max(200).optional(),
+    mode: threadModeSchema.optional(),
+  })
+  .strict();
+
+export const threadsListParamsSchema = z
+  .object({
+    limit: z.number().int().min(1).max(200).optional(),
+  })
+  .strict();
+
+export const threadsSearchParamsSchema = z
+  .object({
+    query: z.string().min(1).max(200),
+    limit: z.number().int().min(1).max(100).optional(),
+  })
+  .strict();
+
+export const threadsGetParamsSchema = z.object({ threadId: entityIdSchema }).strict();
+export const threadsRenameParamsSchema = z
+  .object({ threadId: entityIdSchema, title: z.string().min(1).max(200) })
+  .strict();
+export const threadsDeleteParamsSchema = z.object({ threadId: entityIdSchema }).strict();
+
+export const messagesListParamsSchema = z
+  .object({
+    threadId: entityIdSchema,
+    limit: z.number().int().min(1).max(500).optional(),
+  })
+  .strict();
+
+export const okResultSchema = z.object({ ok: z.literal(true) });

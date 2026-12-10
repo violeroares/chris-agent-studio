@@ -247,3 +247,52 @@ test('R0-UX.3: the settings modal opens from Chat, Work and Code, preserves the 
   // Restore the tidy profile.
   await page.getByTestId('mode-chat').click();
 });
+
+test('R1 block 6: the layout stays valid and adaptive at the minimum window width (500 px)', async () => {
+  await waitForReady();
+  await page.setViewportSize({ width: 500, height: 700 });
+
+  // The adaptive sidebar takes the narrow treatment (hidden, overlay on demand).
+  await expect
+    .poll(() => page.getByTestId('sidebar').getAttribute('data-state'), { timeout: 5000 })
+    .toMatch(/hidden|over/);
+  // No horizontal overflow in the shell.
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+  ).toBeLessThanOrEqual(0);
+  // The header fold control is reachable and opens the floating sidebar.
+  await expect(page.getByTestId('sb-toggle-header')).toBeVisible();
+  await page.getByTestId('sb-toggle-header').click();
+  await expect(page.getByTestId('sidebar')).toHaveAttribute('data-state', 'over');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('sidebar')).toHaveAttribute('data-state', 'hidden');
+
+  // A real conversation stays usable at the minimum width: composer visible,
+  // message bubbles and composer bar without horizontal overflow. The narrow
+  // sidebar is inert while hidden, so the overlay is reopened to pick the
+  // thread; opening the conversation closes the overlay again.
+  const created = (await callViaBridge('threads.create', {
+    title: 'Ventana estrecha',
+    mode: 'chat',
+  })) as { thread: { id: string } };
+  await page.getByTestId('sb-toggle-header').click();
+  await expect(page.getByTestId('sidebar')).toHaveAttribute('data-state', 'over');
+  await page.getByTestId(`thread-${created.thread.id}`).click();
+  await expect(page.getByTestId('sidebar')).toHaveAttribute('data-state', 'hidden');
+  await expect(page.getByTestId('cmp-input')).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+  ).toBeLessThanOrEqual(0);
+  const chatOverflow = await page.evaluate(() => {
+    const col = document.querySelector('.chat-col');
+    return col === null ? -1 : col.scrollWidth - col.clientWidth;
+  });
+  expect(chatOverflow).toBeLessThanOrEqual(0);
+  await callViaBridge('threads.delete', { threadId: created.thread.id });
+
+  // Restore the default size for a tidy profile.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect
+    .poll(() => page.getByTestId('sidebar').getAttribute('data-state'), { timeout: 5000 })
+    .toMatch(/open|rail/);
+});

@@ -19,7 +19,10 @@
     "baseUrl": ".",
     "paths": {
       "@cas/protocol": ["packages/protocol/src/index.ts"],
+      "@cas/core": ["packages/core/src/index.ts"],
       "@cas/persistence": ["packages/persistence/src/index.ts"],
+      "@cas/providers": ["packages/providers/src/index.ts"],
+      "@cas/testing": ["packages/testing/src/index.ts"],
       "@cas/ui": ["packages/ui/src/index.ts"]
     }
   },

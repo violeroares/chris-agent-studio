@@ -94,12 +94,18 @@ describe('SettingsRepository', () => {
       const first = await openRepo(file);
       first.repo.set('mode', 'chat');
       first.repo.set('theme', 'light');
+      first.repo.set('selectedModel', { providerId: 'prv_local', modelId: 'qwen4' });
       first.driver.close();
 
       const second = await openRepo(file);
       try {
         expect(second.repo.get('mode')).toBe('chat');
         expect(second.repo.get('theme')).toBe('light');
+        // R1-UX1-D8: the selected model survives the restart untouched.
+        expect(second.repo.get('selectedModel')).toEqual({
+          providerId: 'prv_local',
+          modelId: 'qwen4',
+        });
       } finally {
         second.driver.close();
       }

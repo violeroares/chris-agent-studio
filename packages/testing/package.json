@@ -1,0 +1,15 @@
+{
+  "name": "@cas/testing",
+  "version": "0.0.1",
+  "private": true,
+  "license": "UNLICENSED",
+  "description": "Test doubles and contract suites: FakeProvider (adapted from the experimental core's SimulatedAdapter) and the ModelProvider contract (AGENTS.md: new adapters must pass it).",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "dependencies": {
+    "@cas/protocol": "workspace:*"
+  },
+  "peerDependencies": {
+    "vitest": ">=3"
+  }
+}

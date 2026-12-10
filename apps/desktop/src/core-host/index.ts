@@ -1,21 +1,34 @@
-import { createSqlDriver, migrate, SettingsRepository, type SqlDriver } from '@cas/persistence';
+import { createSqlDriver, migrate, type SqlDriver } from '@cas/persistence';
 import {
-  APP_INFO_METHOD,
   APP_READY_EVENT,
   CasError,
   ENVELOPE_VERSION,
   safeParseEnvelope,
-  SETTINGS_GET_METHOD,
-  SETTINGS_SET_METHOD,
-  settingsGetParamsSchema,
-  settingsSetParamsSchema,
-  toCasError,
+  toCasErrorPayload,
 } from '@cas/protocol';
 import {
   CORE_HOST_ATTACH_TYPE,
+  CORE_HOST_PING_TYPE,
+  CORE_HOST_PONG_TYPE,
   CORE_HOST_REPLAY_READY_TYPE,
   type CoreHostControlMessage,
 } from '../shared/ports';
+import { createSecretChannel } from './secrets';
+import {
+  createCoreHostServices,
+  forwardBusEvents,
+  resolveHandler,
+  type CoreHostServices,
+  type RequestHandler,
+} from './composition';
+
+/**
+ * Core Host entry point (utilityProcess): a thin script around the pure
+ * composition. It owns the process lifecycle (parentPort, attach message with
+ * the bridge port + the private secret port, exit on fatal errors) and wires
+ * the Studio Protocol bridge: requests → composition handlers, bus events →
+ * event envelopes with their per-topic `seq` (R1-D2).
+ */
 
 const APP_NAME = 'Chris Agent Studio';
 const APP_VERSION = '0.0.1';
@@ -25,36 +38,18 @@ interface ChildPort {
   start(): void;
   close(): void;
   on(event: 'message', listener: (event: { data: unknown; ports?: unknown[] }) => void): void;
+  off(event: 'message', listener: (event: { data: unknown; ports?: unknown[] }) => void): void;
 }
 
 interface ParentPort {
   on(event: 'message', listener: (event: { data: unknown; ports?: unknown[] }) => void): void;
+  postMessage(message: unknown): void;
 }
-
-type RequestHandler = (params: unknown) => unknown;
 
 let bridgePort: ChildPort | null = null;
 let driver: SqlDriver | null = null;
+let services: CoreHostServices | null = null;
 let handlers: Record<string, RequestHandler> = {};
-
-function buildHandlers(repository: SettingsRepository): Record<string, RequestHandler> {
-  return {
-    [APP_INFO_METHOD]: () => ({
-      name: APP_NAME,
-      version: APP_VERSION,
-      protocol: ENVELOPE_VERSION,
-    }),
-    [SETTINGS_GET_METHOD]: (params) => {
-      const parsed = settingsGetParamsSchema.parse(params ?? {});
-      return { key: parsed.key, value: repository.get(parsed.key) };
-    },
-    [SETTINGS_SET_METHOD]: (params) => {
-      const parsed = settingsSetParamsSchema.parse(params ?? {});
-      repository.set(parsed.key, parsed.value);
-      return { ok: true };
-    },
-  };
-}
 
 function emitReady(): void {
   bridgePort?.postMessage({
@@ -81,7 +76,7 @@ function respondError(id: string, error: unknown): void {
     kind: 'response',
     id,
     ok: false,
-    error: toCasError(error).toJSON(),
+    error: toCasErrorPayload(error),
   });
 }
 
@@ -90,16 +85,54 @@ function handleRequest(data: unknown): void {
   if (envelope === null || envelope.kind !== 'request') {
     return;
   }
-  const handler = handlers[envelope.method];
+  // H04: own-property dispatch only — inherited Object.prototype properties
+  // never resolve to handlers; everything undeclared is rejected.
+  const handler = resolveHandler(handlers, envelope.method);
   if (handler === undefined) {
     respondError(envelope.id, new CasError('E_METHOD_NOT_FOUND', `unknown method: ${envelope.method}`));
     return;
   }
-  try {
-    respondOk(envelope.id, handler(envelope.params));
-  } catch (error) {
-    respondError(envelope.id, error);
+  void Promise.resolve()
+    .then(() => handler(envelope.params))
+    .then((result) => respondOk(envelope.id, result))
+    .catch((error: unknown) => respondError(envelope.id, error));
+}
+
+/**
+ * Support/verification seam (H05 audit): `CAS_SQL_BACKEND` forces the SQLite
+ * backend ('better-sqlite3' | 'node-sqlite'). It exists to verify node:sqlite
+ * inside the packaged Electron, where 'auto' would otherwise always prefer
+ * the native addon. Absent or invalid values keep the documented 'auto'
+ * behavior (ADR-003). The child inherits main's environment.
+ */
+function resolveBackend(): 'better-sqlite3' | 'node-sqlite' | 'auto' {
+  const raw = process.env['CAS_SQL_BACKEND'];
+  if (raw === 'better-sqlite3' || raw === 'node-sqlite') {
+    return raw;
   }
+  return 'auto';
+}
+
+async function initialize(dbPath: string, bridge: ChildPort, secretsPort: ChildPort): Promise<void> {
+  driver = await createSqlDriver({ path: dbPath, backend: resolveBackend() });
+  migrate(driver);
+  const secretChannel = createSecretChannel(secretsPort);
+  services = createCoreHostServices({
+    driver,
+    secretChannel,
+    appName: APP_NAME,
+    appVersion: APP_VERSION,
+  });
+  handlers = services.handlers;
+  // Process-lifetime subscription: the utility process is killed by main, so
+  // there is no graceful unsubscribe path (in-flight runs are recovered as
+  // `interrupted` on the next start, MODELO-DATOS §5).
+  forwardBusEvents(services.bus, (envelope) => {
+    bridge.postMessage(envelope);
+  });
+  // MODELO-DATOS §5: runs left in flight by a previous shutdown become
+  // interrupted so the UI can offer resume/discard.
+  services.runtime.recoverInterruptedRuns();
 }
 
 function start(): void {
@@ -124,19 +157,25 @@ function start(): void {
         return;
       }
       const port = event.ports?.[0] as ChildPort | undefined;
+      const secretsPort = event.ports?.[1] as ChildPort | undefined;
       if (port === undefined) {
         console.error('[core-host] attach message without port');
+        process.exit(1);
+        return;
+      }
+      if (secretsPort === undefined) {
+        // R1-D7: main always attaches the private secret port alongside the
+        // bridge port; without it the credential path cannot work.
+        console.error('[core-host] attach message without the secret port');
         process.exit(1);
         return;
       }
       bridgePort = port;
       bridgePort.start();
       try {
-        driver = await createSqlDriver({ path: data.dbPath });
-        migrate(driver);
-        handlers = buildHandlers(new SettingsRepository(driver));
-      } catch (error) {
-        console.error('[core-host] SQLite initialization failed:', toCasError(error));
+        await initialize(data.dbPath, port, secretsPort);
+      } catch {
+        console.error('[core-host] initialization failed');
         process.exit(1);
         return;
       }
@@ -147,6 +186,11 @@ function start(): void {
       emitReady();
     } else if (data.type === CORE_HOST_REPLAY_READY_TYPE) {
       emitReady();
+    } else if (data.type === CORE_HOST_PING_TYPE) {
+      // H03 liveness probe: answer on the control channel (never on the
+      // bridge). A blocked event loop cannot answer; main then restarts this
+      // owned process during the next reconnect.
+      parentPort.postMessage({ type: CORE_HOST_PONG_TYPE, attempt: data.attempt });
     }
   });
 }

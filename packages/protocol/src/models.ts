@@ -1,0 +1,157 @@
+import { z } from 'zod';
+
+/**
+ * Model provider port (CONTRATOS-TECNICOS.md §3), reimplemented from the
+ * experimental core's `InferenceAdapter` (audit §6: "reimplementar como
+ * ModelProvider — requiere streaming y herramientas; se conserva el contrato
+ * de cancelación"). R1 scope: text streaming, reasoning visibility and usage
+ * metrics; tools arrive in R3 (the contract leaves room for them).
+ *
+ * The interface itself is an in-process port (Core Host ↔ adapters); the
+ * Zod schemas below cover the serializable subsets that cross IPC or
+ * persistence boundaries.
+ */
+
+export const PROVIDER_KINDS = ['openai', 'openai-compatible', 'anthropic', 'ollama', 'llamacpp'] as const;
+export type ProviderKind = (typeof PROVIDER_KINDS)[number];
+export const providerKindSchema = z.enum(PROVIDER_KINDS);
+
+export const PROVIDER_LOCATIONS = ['local', 'cloud', 'remote-server'] as const;
+export type ProviderLocation = (typeof PROVIDER_LOCATIONS)[number];
+export const providerLocationSchema = z.enum(PROVIDER_LOCATIONS);
+
+export const CAPABILITIES = [
+  'tools',
+  'vision',
+  'json_schema',
+  'reasoning',
+  'prompt_cache',
+  'exact_token_count',
+  'streaming',
+] as const;
+export type Capability = (typeof CAPABILITIES)[number];
+export const capabilitySchema = z.enum(CAPABILITIES);
+
+export const MODEL_INFO_SOURCES = ['provider_api', 'catalog', 'user_override'] as const;
+export type ModelInfoSource = (typeof MODEL_INFO_SOURCES)[number];
+
+export const modelInfoSchema = z.object({
+  id: z.string().min(1).max(200),
+  displayName: z.string().min(1).max(200),
+  /** null = unknown → conservative policy (CONTRATOS §3, PROVEEDORES §6). */
+  contextWindow: z.number().int().positive().nullable(),
+  maxOutputTokens: z.number().int().positive().nullable(),
+  capabilities: z.array(capabilitySchema),
+  source: z.enum(MODEL_INFO_SOURCES),
+});
+export type ModelInfo = z.infer<typeof modelInfoSchema>;
+
+/** Model message roles R1 can produce (tools extend this in R3). */
+export const MODEL_MESSAGE_ROLES = ['system', 'user', 'assistant'] as const;
+export type ModelMessageRole = (typeof MODEL_MESSAGE_ROLES)[number];
+
+/**
+ * Message parts: R1 sends text only. The discriminated union is shaped so
+ * image/tool parts can be added without a breaking change.
+ */
+export const modelMessagePartSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('text'), text: z.string() }),
+]);
+export type ModelMessagePart = z.infer<typeof modelMessagePartSchema>;
+
+export const modelMessageSchema = z.object({
+  role: z.enum(MODEL_MESSAGE_ROLES),
+  parts: z.array(modelMessagePartSchema).min(1),
+});
+export type ModelMessage = z.infer<typeof modelMessageSchema>;
+
+export const modelRequestSchema = z.object({
+  model: z.string().min(1).max(200),
+  messages: z.array(modelMessageSchema).min(1),
+  /** Effective output reservation computed by the runtime (CONTEXTO §3). */
+  maxOutputTokens: z.number().int().positive().optional(),
+  temperature: z.number().min(0).max(2).optional(),
+  /** Reasoning budget when the model exposes reasoning (R1: display only). */
+  reasoning: z
+    .object({
+      budgetTokens: z.number().int().positive().optional(),
+    })
+    .optional(),
+});
+export type ModelRequest = z.infer<typeof modelRequestSchema>;
+
+export const STOP_REASONS = ['end_turn', 'max_tokens', 'tool_use', 'content_filter', 'other'] as const;
+export type StopReason = (typeof STOP_REASONS)[number];
+
+/**
+ * Streaming events emitted by providers. `usage.exact` distinguishes
+ * provider-reported (exact) metrics from heuristic estimates (R1-D10);
+ * `tool_call` is deliberately absent until R3.
+ */
+export const modelEventSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('text_delta'), text: z.string() }),
+  z.object({ type: z.literal('reasoning_delta'), text: z.string() }),
+  z.object({
+    type: z.literal('usage'),
+    inputTokens: z.number().int().nonnegative(),
+    outputTokens: z.number().int().nonnegative(),
+    cachedInputTokens: z.number().int().nonnegative().optional(),
+    exact: z.boolean(),
+  }),
+  z.object({ type: z.literal('stop'), reason: z.enum(STOP_REASONS) }),
+]);
+export type ModelEvent = z.infer<typeof modelEventSchema>;
+
+export const tokenCountSchema = z.object({
+  tokens: z.number().int().nonnegative(),
+  /** true only when the provider exposes an exact counting endpoint. */
+  exact: z.boolean(),
+  method: z.string().max(100).optional(),
+});
+export type TokenCount = z.infer<typeof tokenCountSchema>;
+
+export const healthResultSchema = z.object({
+  ok: z.boolean(),
+  latencyMs: z.number().nonnegative().optional(),
+  detail: z.string().max(500).optional(),
+  modelsFound: z.number().int().nonnegative().optional(),
+});
+export type HealthResult = z.infer<typeof healthResultSchema>;
+
+/**
+ * Provider port. Implementations must honor the cancellation contract
+ * preserved from the core (adapters/inference-adapter.ts): cooperate with
+ * the AbortSignal, reject promptly when aborted, release resources and
+ * never emit partial external side effects after cancellation.
+ */
+export interface ModelProvider {
+  readonly id: string;
+  readonly kind: ProviderKind;
+  readonly location: ProviderLocation;
+  listModels(signal: AbortSignal): Promise<ModelInfo[]>;
+  stream(request: ModelRequest, signal: AbortSignal): AsyncIterable<ModelEvent>;
+  /** Only when the provider exposes exact token counting. */
+  countTokens?(request: ModelRequest, signal: AbortSignal): Promise<TokenCount>;
+  healthCheck(signal: AbortSignal): Promise<HealthResult>;
+}
+
+/** Ported from the core's `isAbortError` (adapters/inference-adapter.ts). */
+export function isAbortError(error: unknown): boolean {
+  if (error instanceof Error) {
+    return error.name === 'AbortError' || error.name === 'CancellationError';
+  }
+  return false;
+}
+
+/** Returns true when the signal is already aborted (core utils.isAborted). */
+export function isAborted(signal?: AbortSignal): boolean {
+  return signal?.aborted ?? false;
+}
+
+/** Extracts the plain text of a ModelRequest message ("" when no text part). */
+export function messageText(message: ModelMessage): string {
+  return message.parts
+    .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
+    .map((part) => part.text)
+    .join('');
+}

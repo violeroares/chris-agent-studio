@@ -14,8 +14,10 @@
     "package": "node ../../tools/scripts/package-win.mjs"
   },
   "dependencies": {
+    "@cas/core": "workspace:*",
     "@cas/persistence": "workspace:*",
     "@cas/protocol": "workspace:*",
+    "@cas/providers": "workspace:*",
     "@cas/ui": "workspace:*",
     "better-sqlite3": "^13.2.0",
     "i18next": "^27.2.11",
@@ -24,6 +26,7 @@
     "react-i18next": "^18.0.3"
   },
   "devDependencies": {
+    "@cas/testing": "workspace:*",
     "@electron/fuses": "^2.1.3",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",

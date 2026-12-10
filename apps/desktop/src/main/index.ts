@@ -7,27 +7,38 @@ import {
   MessageChannelMain,
   nativeTheme,
   protocol,
+  safeStorage,
   session,
   utilityProcess,
 } from 'electron';
-import { settingsValueSchemas } from '@cas/protocol';
+import { bridgeAttemptSchema, settingsValueSchemas } from '@cas/protocol';
 import {
   BRIDGE_ATTACH_CHANNEL,
+  BRIDGE_DETACH_CHANNEL,
+  BRIDGE_DISCONNECT_CHANNEL,
   BRIDGE_PORT_CHANNEL,
   CORE_HOST_ATTACH_TYPE,
   CORE_HOST_NAME,
+  CORE_HOST_PING_TYPE,
+  CORE_HOST_PONG_TYPE,
   CORE_HOST_REPLAY_READY_TYPE,
   WINDOW_SET_CHROME_CHANNEL,
   WINDOW_SET_ZOOM_CHANNEL,
 } from '../shared/ports';
 import { CSP_DEV, CSP_PROD, mimeForPath, resolveRendererAsset } from './security';
+import { APP_HOST, APP_SCHEME, DEV_ORIGIN_PREFIXES, validateIpcSender } from './ipc-auth';
 import { CHROME_OVERLAY_HEIGHT, resolveChrome, type ThemePreference } from './chrome';
 import { resolveZoomFactor } from './zoom';
+import { createSecretBroker, type SecretCrypto } from './secrets';
+import {
+  beginAttach,
+  beginSession,
+  createTransportSessionState,
+  detachMatchesSession,
+  isLatestAttach,
+} from './transport-session';
 
 const APP_NAME = 'Chris Agent Studio';
-const APP_SCHEME = 'app';
-const APP_HOST = 'local';
-const DEV_ORIGIN_PREFIXES = ['http://127.0.0.1:', 'http://localhost:'];
 
 app.setName(APP_NAME);
 
@@ -65,16 +76,64 @@ interface UtilityChild {
   postMessage(message: unknown, transfer?: object[]): void;
   kill(): void;
   on(event: 'exit', listener: (code: number) => void): void;
+  // The child answers control messages with process.parentPort.postMessage();
+  // the listener receives the message itself (Electron UtilityProcess API).
+  on(event: 'message', listener: (message: unknown) => void): void;
+  off(event: 'exit', listener: (code: number) => void): void;
+  off(event: 'message', listener: (message: unknown) => void): void;
   pid: number | undefined;
 }
 
+/**
+ * H03 liveness probe bound: a reattach pings a surviving Core Host before
+ * reusing it; no pong within this window means the child is blocked and main
+ * restarts the process it owns. Kept well under the preload attach timeout
+ * (15 s) so every reconnect resolves inside the handshake.
+ */
+const CORE_HOST_PROBE_TIMEOUT_MS = 5_000;
+
 let mainWindow: BrowserWindow | null = null;
 let coreHost: UtilityChild | null = null;
+let coreHostExitListener: ((code: number) => void) | null = null;
 let coreHostPort: MainPort | null = null;
 let coreHostPortListener: ((event: { data: unknown; ports?: object[] }) => void) | null = null;
 let rendererPort: MainPort | null = null;
 let rendererPortListener: ((event: { data: unknown; ports?: object[] }) => void) | null = null;
+let secretBrokerPort: MainPort | null = null;
+let disposeSecretBrokerFn: (() => void) | null = null;
+const transportSession = createTransportSessionState();
 let chromeThemePreference: ThemePreference = 'light';
+
+// R1-D7 / ADR-019: the SecretBroker is the only consumer of safeStorage, and
+// only through the async API (the sync methods are deprecated, removed in
+// Electron 46). Ciphertext is stored as base64 TEXT in SQLite.
+function createSafeStorageCrypto(): SecretCrypto {
+  return {
+    async encrypt(plaintext: string): Promise<string> {
+      if (!(await safeStorage.isAsyncEncryptionAvailable())) {
+        throw new Error('encryption is not available on this system');
+      }
+      const encrypted = await safeStorage.encryptStringAsync(plaintext);
+      return encrypted.toString('base64');
+    },
+    async decrypt(ciphertext: string): Promise<string> {
+      const decrypted = await safeStorage.decryptStringAsync(Buffer.from(ciphertext, 'base64'));
+      if (decrypted.shouldReEncrypt) {
+        // Key rotation: the stored blob should be re-encrypted, which needs
+        // the plaintext. Reported without values; the user re-enters the key.
+        console.warn('[secrets] credential key rotation detected; re-enter the API key to re-encrypt');
+      }
+      return decrypted.result;
+    },
+  };
+}
+
+function disposeSecretBroker(): void {
+  disposeSecretBrokerFn?.();
+  disposeSecretBrokerFn = null;
+  secretBrokerPort?.close();
+  secretBrokerPort = null;
+}
 
 // DESIGN-SYSTEM.md §14: frameless window with native Windows controls via
 // titleBarOverlay; the renderer keeps the header draggable around them and
@@ -92,7 +151,13 @@ function applyChrome(): void {
   mainWindow.setBackgroundColor(chrome.backgroundColor);
 }
 
-ipcMain.handle(WINDOW_SET_CHROME_CHANNEL, (_event, preference: unknown) => {
+// H01: every IPC boundary validates the sender against the current main
+// window (webContents identity, main frame, authorized document URL).
+ipcMain.handle(WINDOW_SET_CHROME_CHANNEL, (event, preference: unknown) => {
+  if (!validateIpcSender(event, mainWindow, app.isPackaged)) {
+    console.warn('[main] rejected cas:window-set-chrome from an unauthorized sender');
+    return;
+  }
   const parsed = settingsValueSchemas.theme.safeParse(preference);
   if (!parsed.success) {
     return;
@@ -105,9 +170,13 @@ ipcMain.handle(WINDOW_SET_CHROME_CHANNEL, (_event, preference: unknown) => {
 // percent; main re-validates and applies the Chromium page zoom to the whole
 // webContents (text, icons, controls and spacing scale together; the native
 // titleBarOverlay controls are drawn by Windows and stay unaffected).
-ipcMain.handle(WINDOW_SET_ZOOM_CHANNEL, (_event, percent: unknown) => {
+ipcMain.handle(WINDOW_SET_ZOOM_CHANNEL, (event, percent: unknown) => {
   const factor = resolveZoomFactor(percent);
   if (factor === null || mainWindow === null || mainWindow.isDestroyed()) {
+    return;
+  }
+  if (!validateIpcSender(event, mainWindow, app.isPackaged)) {
+    console.warn('[main] rejected cas:window-set-zoom from an unauthorized sender');
     return;
   }
   mainWindow.webContents.setZoomFactor(factor);
@@ -129,6 +198,15 @@ function databasePath(): string {
 }
 
 function coreHostEntry(): string {
+  // Dev-only E2E seam (H03 audit): automated tests can point the fork at a
+  // fixture script (e.g. a live-but-unresponsive child to exercise the
+  // restart-on-reconnect path). Never honored in a packaged app.
+  if (!app.isPackaged) {
+    const override = process.env['CAS_CORE_HOST_ENTRY'];
+    if (override !== undefined && override !== '') {
+      return override;
+    }
+  }
   return join(__dirname, 'core-host.js');
 }
 
@@ -187,8 +265,24 @@ function startCoreHost(): void {
     rendererPort?.postMessage(event.data);
   };
   coreHostPort.on('message', coreHostPortListener);
-  coreHost.postMessage({ type: CORE_HOST_ATTACH_TYPE, dbPath: databasePath() }, [channel.port2]);
-  forked.on('exit', (code) => {
+  // R1-D7: private main↔Core Host secret channel — a second MessagePort sent
+  // in the attach message, never relayed to the renderer.
+  const secretsChannel = new MessageChannelMain();
+  secretBrokerPort = asMainPort(secretsChannel.port1);
+  secretBrokerPort.start();
+  disposeSecretBrokerFn = createSecretBroker(secretBrokerPort, createSafeStorageCrypto(), {
+    audit: (entry) => {
+      console.log(`[secrets] ${entry.op} ${entry.ok ? 'ok' : 'failed'} (${entry.durationMs}ms)`);
+    },
+  });
+  coreHost.postMessage({ type: CORE_HOST_ATTACH_TYPE, dbPath: databasePath() }, [
+    channel.port2,
+    secretsChannel.port2,
+  ]);
+  coreHostExitListener = (code) => {
+    if (coreHost !== forked) {
+      return;
+    }
     console.error(`[main] core host exited with code ${code}`);
     coreHost = null;
     if (coreHostPort !== null && coreHostPortListener !== null) {
@@ -196,10 +290,36 @@ function startCoreHost(): void {
     }
     coreHostPort = null;
     coreHostPortListener = null;
-  });
+    // H03: propagate the disconnect. The renderer-side bridge is revoked and
+    // the preload invalidates the session (pending handshakes/requests are
+    // rejected there); the UI shows a recoverable error with an explicit
+    // reconnect. Reconnection never replays writes of unknown result.
+    const sessionId = rendererPort === null ? null : transportSession.sessionId;
+    disposeRendererPort();
+    disposeSecretBroker();
+    const reason = `core host exited (code ${code})`;
+    if (sessionId !== null && mainWindow !== null && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(BRIDGE_DISCONNECT_CHANNEL, { sessionId, reason });
+    }
+  };
+  forked.on('exit', coreHostExitListener);
 }
 
-function stopCoreHost(): void {
+function detachCoreHostExitListener(): void {
+  if (coreHost !== null && coreHostExitListener !== null) {
+    coreHost.off('exit', coreHostExitListener);
+  }
+  coreHostExitListener = null;
+}
+
+/**
+ * Tears down the Core Host this app owns. The exit listener is detached
+ * first: a planned teardown (restart during recovery, window close, quit)
+ * must never announce a disconnect to the renderer — only an unexpected
+ * death does.
+ */
+function killCoreHost(): void {
+  detachCoreHostExitListener();
   const child = coreHost;
   coreHost = null;
   if (coreHostPort !== null && coreHostPortListener !== null) {
@@ -208,35 +328,127 @@ function stopCoreHost(): void {
   coreHostPort = null;
   coreHostPortListener = null;
   disposeRendererPort();
+  disposeSecretBroker();
   child?.kill();
 }
 
 function disposeRendererPort(): void {
-  if (rendererPort !== null && rendererPortListener !== null) {
-    rendererPort.off('message', rendererPortListener);
+  if (rendererPort !== null) {
+    if (rendererPortListener !== null) {
+      rendererPort.off('message', rendererPortListener);
+    }
+    // H03: close the main-side end explicitly. Leaving it open made a stale
+    // session look occupied forever: the next attach had nothing to replace
+    // and the handshake timed out against a port nobody would ever use.
+    rendererPort.close();
   }
   rendererPort = null;
   rendererPortListener = null;
 }
 
-function attachRendererPort(event: Electron.IpcMainInvokeEvent): void {
-  if (rendererPort !== null) {
-    return;
+/**
+ * H03 liveness probe: pings the surviving Core Host over the control channel
+ * and waits for the pong. Resolves false on timeout or on child exit; the
+ * temporary listeners are always removed, and a death observed here is
+ * handled by the reattach flow (the exit listener sees `reattachInFlight`
+ * and skips the disconnect notice).
+ */
+function probeCoreHost(attempt: number): Promise<boolean> {
+  const child = coreHost;
+  if (child === null) {
+    return Promise.resolve(false);
+  }
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (result: boolean): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      child.off('message', onMessage);
+      child.off('exit', onExit);
+      resolve(result);
+    };
+    const onMessage = (message: unknown): void => {
+      const data = message as { type?: unknown; attempt?: unknown } | null;
+      if (data !== null && typeof data === 'object' && data.type === CORE_HOST_PONG_TYPE && data.attempt === attempt) {
+        finish(true);
+      }
+    };
+    const onExit = (): void => {
+      finish(false);
+    };
+    const timer = setTimeout(() => {
+      finish(false);
+    }, CORE_HOST_PROBE_TIMEOUT_MS);
+    child.on('message', onMessage);
+    child.on('exit', onExit);
+    child.postMessage({ type: CORE_HOST_PING_TYPE, attempt });
+  });
+}
+
+async function attachRendererPort(event: Electron.IpcMainInvokeEvent, attempt: number): Promise<void> {
+  const generation = beginAttach(transportSession);
+  const senderFrame = event.senderFrame;
+  const isCurrent = (): boolean =>
+    isLatestAttach(transportSession, generation) &&
+    event.senderFrame === senderFrame &&
+    validateIpcSender(event, mainWindow, app.isPackaged);
+  disposeRendererPort();
+  const child = coreHost;
+  if (child !== null) {
+    const healthy = await probeCoreHost(generation);
+    if (!isCurrent()) {
+      throw new Error('bridge attach superseded');
+    }
+    if (!healthy && coreHost === child) {
+      killCoreHost();
+    }
+  }
+  if (!isCurrent()) {
+    throw new Error('bridge attach superseded');
   }
   startCoreHost();
+  const sessionId = beginSession(transportSession);
   const channel = new MessageChannelMain();
   rendererPort = asMainPort(channel.port2);
-  rendererPort.start();
   rendererPortListener = (messageEvent) => {
-    coreHostPort?.postMessage(messageEvent.data);
+    if (transportSession.sessionId === sessionId) {
+      coreHostPort?.postMessage(messageEvent.data);
+    }
   };
   rendererPort.on('message', rendererPortListener);
-  event.sender.postMessage(BRIDGE_PORT_CHANNEL, null, [channel.port1]);
+  rendererPort.start();
+  senderFrame?.postMessage(BRIDGE_PORT_CHANNEL, { attempt, sessionId }, [channel.port1]);
   coreHost?.postMessage({ type: CORE_HOST_REPLAY_READY_TYPE });
 }
 
-ipcMain.handle(BRIDGE_ATTACH_CHANNEL, (event) => {
-  attachRendererPort(event);
+ipcMain.handle(BRIDGE_ATTACH_CHANNEL, async (event, rawAttempt: unknown) => {
+  // H01: only the authorized main-window document may attach the bridge;
+  // the rejection travels back as an invoke error (preload rejects connect).
+  if (!validateIpcSender(event, mainWindow, app.isPackaged)) {
+    console.warn('[main] rejected bridge attach from an unauthorized sender');
+    throw new Error('bridge attach rejected: unauthorized sender');
+  }
+  await attachRendererPort(event, bridgeAttemptSchema.parse(rawAttempt));
+});
+
+// H03: the preload announces that its end of the session closed (explicit
+// close or invalidation). Main releases the session slot only when the
+// carried token identifies the current session, so a stale or forged notice
+// can never dispose a newer one. The Core Host itself is NOT killed here:
+// it keeps serving until its own lifecycle decides otherwise (a healthy
+// child must survive a renderer-side close for a fast reconnect).
+ipcMain.on(BRIDGE_DETACH_CHANNEL, (event, token: unknown) => {
+  if (!validateIpcSender(event, mainWindow, app.isPackaged)) {
+    console.warn('[main] rejected bridge detach from an unauthorized sender');
+    return;
+  }
+  if (!detachMatchesSession(transportSession, token)) {
+    return; // stale token: the session it refers to is already gone/replaced
+  }
+  disposeRendererPort();
 });
 
 function createWindow(): void {
@@ -273,18 +485,28 @@ function createWindow(): void {
   mainWindow.webContents.on('will-navigate', (event) => {
     event.preventDefault();
   });
-  const rendererUrl = process.env['ELECTRON_RENDERER_URL'];
-  if (rendererUrl !== undefined && rendererUrl !== '') {
-    void mainWindow.loadURL(rendererUrl);
+  // H01: the packaged renderer is pinned to the authorized app://local origin;
+  // the Vite dev-server URL is honored exclusively in development.
+  const devRendererUrl = app.isPackaged ? undefined : process.env['ELECTRON_RENDERER_URL'];
+  if (devRendererUrl !== undefined && devRendererUrl !== '') {
+    void mainWindow.loadURL(devRendererUrl);
   } else {
     void mainWindow.loadURL(`${APP_SCHEME}://${APP_HOST}/index.html`);
   }
+  // H01 lifecycle revocation: the bridge channel is dropped whenever the
+  // authorized document goes away (navigation/reload or renderer death), so a
+  // stale document can never keep using a revoked port.
   mainWindow.webContents.on('did-start-loading', () => {
+    beginAttach(transportSession);
+    disposeRendererPort();
+  });
+  mainWindow.webContents.on('render-process-gone', () => {
+    beginAttach(transportSession);
     disposeRendererPort();
   });
   mainWindow.on('closed', () => {
     mainWindow = null;
-    stopCoreHost();
+    killCoreHost();
   });
 }
 
@@ -305,9 +527,11 @@ void app.whenReady().then(() => {
       },
     });
   });
-  // SEGURIDAD.md §4: deny every permission request by default.
-  session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
-    callback(false);
+  // SEGURIDAD.md §4 / ADR-041: deny every permission request by default. The
+  // only exception is clipboard WRITE (the approved message "copy" action);
+  // clipboard read and every other permission stay denied.
+  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+    callback(permission === 'clipboard-sanitized-write');
   });
   session.defaultSession.setPermissionCheckHandler(() => false);
   createWindow();
@@ -323,5 +547,5 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
-  stopCoreHost();
+  killCoreHost();
 });

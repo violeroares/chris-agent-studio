@@ -1,0 +1,12 @@
+{
+  "name": "@cas/providers",
+  "version": "0.0.1",
+  "private": true,
+  "license": "UNLICENSED",
+  "description": "Model providers (OpenAI-compatible, Anthropic Messages, OpenAI Responses): SSE streaming, model discovery, health checks and typed error classification.",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "dependencies": {
+    "@cas/protocol": "workspace:*"
+  }
+}

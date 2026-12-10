@@ -30,7 +30,7 @@ Aplicación Windows Desktop (Electron + React + Vite + TypeScript + Node + SQLit
 
 ## Seguridad (no negociable)
 
-- `contextIsolation`, `sandbox`, sin `nodeIntegration`; el preload solo expone `casBridge`.
+- `contextIsolation`, `sandbox`, sin `nodeIntegration`; el preload solo expone las superficies mínimas `casBridge` (`connect/send/onMessage/onDisconnected/close`, ADR-037 + H03) y `casWindow.setTheme/setZoom` (ADR-038/ADR-039); todo límite IPC valida el documento emisor (ADR-040).
 - Los permisos se aplican en `PolicyEngine`, nunca mediante instrucciones al modelo.
 - Rutas siempre canonizadas y validadas contra las carpetas concedidas.
 - Secretos solo por `SecretStore`/`SecretBroker` (main, `safeStorage` asíncrono); nunca en logs, eventos ni renderer.

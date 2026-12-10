@@ -1,0 +1,466 @@
+import { DomainError, isAborted, isAbortError, messageText } from '@cas/protocol';
+import type {
+  HealthResult,
+  ModelEvent,
+  ModelInfo,
+  ModelProvider,
+  ModelRequest,
+  ProviderKind,
+  ProviderLocation,
+  StopReason,
+} from '@cas/protocol';
+import {
+  classifyHttpStatus,
+  httpStatusError,
+  httpStatusMessage,
+  mapProtocolError,
+  parseRetryAfterMs,
+  safeText,
+  transportError,
+} from './errors';
+import {
+  nodeFetch,
+  selectResponseFormat,
+  type ProviderFetch,
+  type ProviderHttpResponse,
+} from './http';
+import { assertCredentialTransport } from './security';
+import { parseSse, type SseMessage } from './sse';
+import {
+  createStreamWatchdog,
+  MAX_GENERATED_CHARS,
+  resolveTimeouts,
+  type StreamWatchdog,
+  type TransportTimeouts,
+} from './timeouts';
+
+export interface OpenAICompatibleOptions {
+  readonly baseUrl: string;
+  readonly apiKey?: string;
+  readonly fetchImpl?: ProviderFetch;
+  readonly extraHeaders?: Readonly<Record<string, string>>;
+  /** Provider instance id used in logs/events; defaults to the kind. */
+  readonly id?: string;
+  readonly kind?: ProviderKind;
+  readonly location?: ProviderLocation;
+  /**
+   * Transport deadlines for inference calls (R1-UX.1 audit P2); invalid or
+   * missing values fall back to the generous defaults (local prefill).
+   */
+  readonly maxOutputChars?: number;
+  readonly timeouts?: Partial<TransportTimeouts>;
+}
+
+interface ChatMessage {
+  readonly role: string;
+  readonly content: string;
+}
+
+/**
+ * Fixes audit defect A-01: only roles the ModelMessage type allows
+ * (system|user|assistant) reach the wire; the core forwarded `message.role`
+ * verbatim, letting internal roles leak into provider requests.
+ */
+function toChatMessages(request: ModelRequest): ChatMessage[] {
+  return request.messages.map((message) => ({
+    role: message.role,
+    content: messageText(message),
+  }));
+}
+
+function mapFinishReason(reason: string): StopReason {
+  if (reason === 'stop') return 'end_turn';
+  if (reason === 'length') return 'max_tokens';
+  if (reason === 'content_filter') return 'content_filter';
+  if (reason === 'tool_calls' || reason === 'function_call') return 'tool_use';
+  return 'other';
+}
+
+function cancelled(message: string): DomainError {
+  return new DomainError('CANCELLED', message, { retryable: false });
+}
+
+/**
+ * OpenAI-compatible Chat Completions provider, reimplemented for R1 (audit
+ * §6: "reimplementar, no copiar"). Differences from the core adapter:
+ * streaming SSE instead of a single JSON call, typed DomainError instead of
+ * InferenceError/CancellationError (R1-D1), cooperative cancellation honored
+ * during stream iteration, and model discovery via GET /models.
+ */
+export class OpenAICompatibleProvider implements ModelProvider {
+  readonly id: string;
+  readonly kind: ProviderKind;
+  readonly location: ProviderLocation;
+  private readonly baseUrl: string;
+  private readonly apiKey: string | undefined;
+  private readonly fetchImpl: ProviderFetch;
+  private readonly extraHeaders: Readonly<Record<string, string>>;
+  private readonly maxOutputChars: number;
+  private readonly timeouts: TransportTimeouts;
+
+  constructor(options: OpenAICompatibleOptions) {
+    this.baseUrl = options.baseUrl.replace(/\/+$/, '');
+    this.apiKey = options.apiKey;
+    // R1-UX.1 audit P1: an API key may never travel over plaintext HTTP to a
+    // non-loopback endpoint; fail fast at construction with a typed error.
+    assertCredentialTransport(this.baseUrl, this.hasKey);
+    this.fetchImpl = options.fetchImpl ?? nodeFetch;
+    this.extraHeaders = options.extraHeaders ?? {};
+    this.timeouts = resolveTimeouts(options.timeouts);
+    this.maxOutputChars = options.maxOutputChars ?? MAX_GENERATED_CHARS;
+    this.kind = options.kind ?? 'openai-compatible';
+    this.id = options.id ?? this.kind;
+    this.location = options.location ?? 'local';
+  }
+
+  private get hasKey(): boolean {
+    return this.apiKey !== undefined && this.apiKey.length > 0;
+  }
+
+  private headers(): Record<string, string> {
+    const headers: Record<string, string> = {
+      'content-type': 'application/json',
+      ...this.extraHeaders,
+    };
+    if (this.apiKey !== undefined && this.apiKey.length > 0) {
+      headers['authorization'] = `Bearer ${this.apiKey}`;
+    }
+    return headers;
+  }
+
+  private async send(
+    path: string,
+    init: { method: string; body?: string; signal?: AbortSignal; accept?: string },
+    watchdog?: StreamWatchdog,
+  ): Promise<ProviderHttpResponse> {
+    const headers = this.headers();
+    if (init.accept !== undefined) {
+      headers['accept'] = init.accept;
+    }
+    const transportSignal = watchdog?.signal ?? init.signal;
+    try {
+      return await this.fetchImpl(`${this.baseUrl}${path}`, {
+        method: init.method,
+        headers,
+        ...(init.body !== undefined ? { body: init.body } : {}),
+        ...(transportSignal !== undefined ? { signal: transportSignal } : {}),
+        // R1-UX.1 audit P1: the authenticated transport blocks redirects so a
+        // 3xx response can never carry the credential header to another origin.
+        ...(this.hasKey ? { redirect: 'error' as const } : {}),
+      });
+    } catch (error) {
+      // R1-UX.1 audit P2: a fired deadline is a TIMEOUT, never a cancellation;
+      // the caller's abort always wins the classification.
+      if (watchdog !== undefined && watchdog.timedOut && !isAborted(init.signal)) {
+        throw watchdog.timeoutError();
+      }
+      if (isAbortError(error) || isAborted(init.signal)) {
+        throw cancelled('Request cancelled');
+      }
+      throw transportError(error);
+    }
+  }
+
+  private async throwIfFailed(response: ProviderHttpResponse): Promise<void> {
+    if (response.ok) {
+      return;
+    }
+    const detail = await safeText(response);
+    throw httpStatusError(
+      response.status,
+      detail,
+      parseRetryAfterMs(response.headers?.['retry-after']),
+    );
+  }
+
+  async listModels(signal: AbortSignal): Promise<ModelInfo[]> {
+    if (isAborted(signal)) {
+      throw cancelled('Model listing cancelled before start');
+    }
+    const response = await this.send('/models', { method: 'GET', signal });
+    await this.throwIfFailed(response);
+    let parsed: unknown;
+    try {
+      parsed = await response.json();
+    } catch (error) {
+      // A typed failure (e.g. the bounded-body cap) passes through verbatim.
+      if (error instanceof DomainError) {
+        throw error;
+      }
+      throw new DomainError('INTERNAL', 'Model listing response is not valid JSON');
+    }
+    const data = (parsed as { data?: unknown }).data;
+    if (!Array.isArray(data)) {
+      throw new DomainError('INTERNAL', 'Model listing response has no data array');
+    }
+    const models: ModelInfo[] = [];
+    for (const entry of data) {
+      const id = (entry as { id?: unknown }).id;
+      if (typeof id === 'string' && id.length > 0) {
+        models.push({
+          id,
+          displayName: id,
+          contextWindow: null,
+          maxOutputTokens: null,
+          capabilities: ['streaming'],
+          source: 'provider_api',
+        });
+      }
+    }
+    return models;
+  }
+
+  async *stream(request: ModelRequest, signal: AbortSignal): AsyncGenerator<ModelEvent> {
+    if (isAborted(signal)) {
+      throw cancelled('Run cancelled before start');
+    }
+    const body = JSON.stringify({
+      model: request.model,
+      messages: toChatMessages(request),
+      stream: true,
+      stream_options: { include_usage: true },
+      ...(request.maxOutputTokens !== undefined ? { max_tokens: request.maxOutputTokens } : {}),
+      ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+    });
+    // R1-UX.1 audit P2: connect/first-byte/inactivity deadlines bound a server
+    // that leaves the connection open; the watchdog aborts the transport and
+    // the stream releases the reader on every exit path (no busy thread).
+    const watchdog = createStreamWatchdog(signal, this.timeouts);
+    let generatedChars = 0;
+    let stopSeen = false;
+    try {
+      const response = await this.send(
+        '/chat/completions',
+        { method: 'POST', body, signal, accept: 'text/event-stream' },
+        watchdog,
+      );
+      if (!response.ok) {
+        const detail = await safeText(response);
+        throw httpStatusError(
+          response.status,
+          detail,
+          parseRetryAfterMs(response.headers?.['retry-after']),
+        );
+      }
+      watchdog.armFirstByte();
+      // R1-UX.1 audit P2: dispatch by Content-Type — a normal HTTP JSON
+      // response has a body and must NOT end up in the SSE parser.
+      const format = selectResponseFormat(response);
+      if (format === 'unexpected') {
+        throw new DomainError(
+          'PROVIDER_UNAVAILABLE',
+          'response content type is not supported for completions',
+          { retryable: false },
+        );
+      }
+      if (format === 'json' || response.body === null) {
+        yield* this.emitJsonCompletion(response, signal);
+        return;
+      }
+      let done = false;
+      for await (const message of parseSse(response.body, watchdog.signal)) {
+        if (isAborted(signal)) {
+          throw cancelled('Run cancelled during stream');
+        }
+        if (message.data === '[DONE]') {
+          done = true;
+          break;
+        }
+        // Some compatible servers emit usage after finish_reason, so the stop
+        // event is not necessarily the last one; keep consuming until [DONE].
+        for (const event of decodeChunk(message)) {
+          if (event.type === 'stop') {
+            if (!stopSeen) {
+              watchdog.armTerminal();
+            }
+            stopSeen = true;
+          }
+          if (event.type === 'text_delta' || event.type === 'reasoning_delta') {
+            generatedChars += event.text.length;
+            if (generatedChars > this.maxOutputChars) {
+              throw new DomainError('PROVIDER_UNAVAILABLE', 'Generated output exceeds the size limit', { retryable: false });
+            }
+            if (!stopSeen) {
+              watchdog.armIdle();
+            }
+          }
+          yield event;
+        }
+      }
+      if (!stopSeen && (!done || generatedChars === 0) && !isAborted(signal)) {
+        throw new DomainError('PROVIDER_UNAVAILABLE', 'Stream ended before completion');
+      }
+      // Servers that signal completion only with [DONE] (no finish_reason) must
+      // still terminate the event sequence with a stop event (contract).
+      if (!stopSeen && done && !isAborted(signal)) {
+        yield { type: 'stop', reason: 'end_turn' };
+      }
+    } catch (error) {
+      // A fired deadline is a TIMEOUT (the run fails, never succeeds); the
+      // caller's cancellation always wins.
+      if (stopSeen && watchdog.terminalGraceElapsed && !isAborted(signal)) {
+        return;
+      }
+      if (watchdog.timedOut && !isAborted(signal)) {
+        throw watchdog.timeoutError();
+      }
+      if (isAbortError(error) || isAborted(signal)) {
+        throw cancelled('Run cancelled during stream');
+      }
+      throw error;
+    } finally {
+      watchdog.dispose();
+    }
+  }
+
+  private async *emitJsonCompletion(
+    response: ProviderHttpResponse,
+    signal: AbortSignal,
+  ): AsyncGenerator<ModelEvent> {
+    let parsed: unknown;
+    try {
+      parsed = await response.json();
+    } catch (error) {
+      // A typed failure (e.g. the bounded-body cap) passes through verbatim.
+      if (error instanceof DomainError) {
+        throw error;
+      }
+      throw new DomainError('INTERNAL', 'Completion response is not valid JSON');
+    }
+    if (isAborted(signal)) {
+      throw cancelled('Run cancelled');
+    }
+    if (parsed === null || typeof parsed !== 'object') {
+      throw new DomainError('PROVIDER_UNAVAILABLE', 'Invalid completion response');
+    }
+    const payload = parsed as { choices?: readonly { message?: { content?: unknown } }[]; error?: unknown };
+    if (payload.error !== undefined && payload.error !== null) {
+      const error = typeof payload.error === 'object' ? payload.error as Record<string, unknown> : {};
+      throw mapProtocolError(error['code'], error['type'], 'response');
+    }
+    const choice = payload.choices?.[0];
+    const content = choice?.message?.content;
+    if (typeof content !== 'string') {
+      throw new DomainError('INTERNAL', 'Response without usable message content');
+    }
+    if (content !== '') {
+      yield { type: 'text_delta', text: content };
+    }
+    const usage = (parsed as { usage?: Record<string, unknown> }).usage;
+    const usageEvent = toUsageEvent(usage);
+    if (usageEvent !== null) {
+      yield usageEvent;
+    }
+    yield { type: 'stop', reason: 'end_turn' };
+  }
+
+  async healthCheck(signal: AbortSignal): Promise<HealthResult> {
+    const startedAt = Date.now();
+    if (isAborted(signal)) {
+      throw cancelled('Health check cancelled before start');
+    }
+    try {
+      const response = await this.send('/models', { method: 'GET', signal });
+      const latencyMs = Date.now() - startedAt;
+      if (!response.ok) {
+        // R1-UX.1 audit P1: remote bodies are never published by the probe;
+        // the detail is a CAS-generated, classification-derived message.
+        const detail = await safeText(response);
+        const kind = classifyHttpStatus(response.status, detail);
+        return { ok: false, latencyMs, detail: httpStatusMessage(response.status, kind) };
+      }
+      const parsed = (await response.json()) as { data?: unknown };
+      const count = Array.isArray(parsed.data) ? parsed.data.length : 0;
+      return { ok: true, latencyMs, modelsFound: count };
+    } catch (error) {
+      if (error instanceof DomainError && error.code === 'CANCELLED') {
+        throw error;
+      }
+      // transportError messages are sanitized and bounded (<= 200 chars).
+      const domain = transportError(error);
+      return { ok: false, latencyMs: Date.now() - startedAt, detail: domain.message };
+    }
+  }
+}
+
+interface StreamDelta {
+  readonly content?: unknown;
+  readonly reasoning_content?: unknown;
+  readonly reasoning?: unknown;
+  readonly finish_reason?: unknown;
+}
+
+function* decodeChunk(message: SseMessage): Generator<ModelEvent> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(message.data);
+  } catch {
+    throw new DomainError('INTERNAL', 'Malformed server-sent event payload');
+  }
+  // R1-UX.1 audit P2: a compatible SSE error object (no `choices`/`usage`)
+  // used to be ignored; with a trailing [DONE] the stream could end in an
+  // empty success. Classify by protocol code/type only — the remote message
+  // text is never published (audit P1).
+  const errorField = (parsed as { error?: unknown }).error;
+  if (errorField !== undefined && errorField !== null) {
+    const errorRecord =
+      typeof errorField === 'object' ? (errorField as Record<string, unknown>) : undefined;
+    throw mapProtocolError(errorRecord?.['code'], errorRecord?.['type'], 'stream');
+  }
+  const delta = (parsed as { choices?: readonly { delta?: StreamDelta; finish_reason?: unknown }[] }).choices?.[0];
+  const streamDelta = delta?.delta;
+  if (streamDelta !== undefined) {
+    if (typeof streamDelta.content === 'string' && streamDelta.content !== '') {
+      yield { type: 'text_delta', text: streamDelta.content };
+    }
+    const reasoning =
+      typeof streamDelta.reasoning_content === 'string'
+        ? streamDelta.reasoning_content
+        : typeof streamDelta.reasoning === 'string'
+          ? streamDelta.reasoning
+          : undefined;
+    if (reasoning !== undefined && reasoning !== '') {
+      yield { type: 'reasoning_delta', text: reasoning };
+    }
+  }
+  const finish = delta?.finish_reason;
+  if (typeof finish === 'string') {
+    yield { type: 'stop', reason: mapFinishReason(finish) };
+  }
+  const usageEvent = toUsageEvent((parsed as { usage?: unknown }).usage);
+  if (usageEvent !== null) {
+    yield usageEvent;
+  }
+}
+
+function toUsageEvent(usage: unknown): ModelEvent | null {
+  if (usage === null || typeof usage !== 'object') {
+    return null;
+  }
+  const record = usage as Record<string, unknown>;
+  const prompt = record['prompt_tokens'];
+  const completion = record['completion_tokens'];
+  if (typeof prompt !== 'number' || typeof completion !== 'number') {
+    return null;
+  }
+  const event: {
+    type: 'usage';
+    inputTokens: number;
+    outputTokens: number;
+    cachedInputTokens?: number;
+    exact: boolean;
+  } = {
+    type: 'usage',
+    inputTokens: prompt,
+    outputTokens: completion,
+    exact: true,
+  };
+  const details = record['prompt_tokens_details'];
+  if (details !== null && typeof details === 'object') {
+    const cached = (details as Record<string, unknown>)['cached_tokens'];
+    if (typeof cached === 'number') {
+      event.cachedInputTokens = cached;
+    }
+  }
+  return event;
+}

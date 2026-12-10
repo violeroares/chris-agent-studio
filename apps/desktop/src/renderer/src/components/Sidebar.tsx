@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { ThreadSummary } from '@cas/protocol';
 import { NAV_MAIN, NAV_MORE, type Mode, type Route } from '../routes';
 import type { SidebarState } from '../sidebarState';
 import { Icon } from './icons';
@@ -14,6 +15,16 @@ interface SidebarProps {
   readonly onNavigate: (route: Route) => void;
   /** Opens the settings modal (R0-UX.3); settings is not a navigation route. */
   readonly onOpenSettings: () => void;
+  /** Conversation list to display (R1); null while the first load is in flight. */
+  readonly threads: ThreadSummary[] | null;
+  readonly activeThreadId: string | null;
+  readonly onOpenThread: (threadId: string) => void;
+  readonly onCreateThread: () => void;
+  /** Inline search box state (R1 basic search over titles and content). */
+  readonly searchOpen: boolean;
+  readonly searchQuery: string;
+  readonly onToggleSearch: () => void;
+  readonly onSearchQueryChange: (query: string) => void;
 }
 
 /**
@@ -22,8 +33,9 @@ interface SidebarProps {
  * projects/conversations list and profile footer. Four effective states
  * (DESIGN-SYSTEM.md §12): open, rail (collapsed), hidden (narrow window,
  * inert) and overlay (narrow window, floating above the content).
- * Back/forward and Crear/Buscar are rendered disabled in R0 (no history,
- * no conversations yet); they are honest affordances, not simulations.
+ * R1: Crear and Buscar are functional (real conversations, inline search);
+ * back/forward stay disabled because the app has no navigation history yet
+ * (honest affordances, not simulations).
  */
 export function Sidebar({
   route,
@@ -33,6 +45,14 @@ export function Sidebar({
   onToggleCollapsed,
   onNavigate,
   onOpenSettings,
+  threads,
+  activeThreadId,
+  onOpenThread,
+  onCreateThread,
+  searchOpen,
+  searchQuery,
+  onToggleSearch,
+  onSearchQueryChange,
 }: SidebarProps) {
   const { t } = useTranslation();
   const [moreOpen, setMoreOpen] = useState(false);
@@ -94,11 +114,25 @@ export function Sidebar({
         {expanded && <ModeSelector mode={mode} onModeChange={onModeChange} variant="sb" />}
       </div>
       <div className="nav">
-        <button type="button" className="ni" disabled {...tip('create')} data-testid="nav-create">
+        <button
+          type="button"
+          className="ni"
+          data-testid="nav-create"
+          title={t('newChat')}
+          aria-keyshortcuts="Control+N"
+          onClick={onCreateThread}
+        >
           <Icon name="plus" />
           <span>{t('create')}</span>
         </button>
-        <button type="button" className="ni" disabled {...tip('search')} data-testid="nav-search">
+        <button
+          type="button"
+          className="ni"
+          data-testid="nav-search"
+          aria-expanded={searchOpen}
+          {...tip('search')}
+          onClick={onToggleSearch}
+        >
           <Icon name="search" />
           <span>{t('search')}</span>
         </button>
@@ -161,7 +195,38 @@ export function Sidebar({
       </div>
       <div className="sb-scroll" aria-label={t('projectsAndConversations')}>
         <div className="sb-sec">{t('projectsAndConversations')}</div>
-        <p className="sb-empty muted">{t('noConversations')}</p>
+        {searchOpen && (
+          <div className="sb-search">
+            <input
+              type="search"
+              className="txt sb-search-input"
+              data-testid="sb-search-input"
+              aria-label={t('searchConversations')}
+              placeholder={t('searchConversationsPlaceholder')}
+              value={searchQuery}
+              onChange={(event) => onSearchQueryChange(event.target.value)}
+            />
+          </div>
+        )}
+        {threads !== null && threads.length === 0 && (
+          <p className="sb-empty muted">
+            {searchQuery !== '' ? t('noThreadsFound') : t('noConversations')}
+          </p>
+        )}
+        {(threads ?? []).map((thread) => (
+          <button
+            key={thread.id}
+            type="button"
+            className={`cv-item${thread.id === activeThreadId ? ' act' : ''}`}
+            data-testid={`thread-${thread.id}`}
+            aria-current={thread.id === activeThreadId ? 'true' : undefined}
+            title={thread.title}
+            onClick={() => onOpenThread(thread.id)}
+          >
+            <Icon name="chat" size="sm" />
+            <span className="cv-title">{thread.title}</span>
+          </button>
+        ))}
       </div>
       <div className="me">
         <span className="who" aria-label={t('profile')}>

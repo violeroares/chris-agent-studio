@@ -114,5 +114,24 @@ describe('method schemas', () => {
       expect(settingsGetResultSchema.parse({ key: 'zoom', value: null }).value).toBeNull();
       expect(settingsGetResultSchema.parse({ key: 'sidebarWidth', value: 264 }).value).toBe(264);
     });
+
+    it('round-trips the selected model reference (R1-UX.1)', () => {
+      const ref = { providerId: 'prv_local', modelId: 'qwen4' };
+      const parsed = settingsSetParamsSchema.parse({ key: 'selectedModel', value: ref });
+      expect(parsed.value).toEqual(ref);
+      expect(settingsGetResultSchema.parse({ key: 'selectedModel', value: ref }).value).toEqual(
+        ref,
+      );
+      // Incomplete or wrong-typed refs are rejected for this key...
+      expect(
+        settingsSetParamsSchema.safeParse({ key: 'selectedModel', value: { modelId: 'qwen4' } })
+          .success,
+      ).toBe(false);
+      expect(settingsSetParamsSchema.safeParse({ key: 'selectedModel', value: 'dark' }).success).toBe(
+        false,
+      );
+      // ...and a model ref is never accepted for appearance keys.
+      expect(settingsSetParamsSchema.safeParse({ key: 'theme', value: ref }).success).toBe(false);
+    });
   });
 });

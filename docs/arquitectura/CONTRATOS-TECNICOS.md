@@ -23,7 +23,7 @@ type Envelope =
 ```
 
 - Cada `method` tiene `{ input: ZodSchema, output: ZodSchema, permission?: 'ui' | 'admin' }` en un registro único (`methods.ts`). El Core Host rechaza métodos o cargas inválidos con `ValidationError` y lo audita.
-- Eventos con `seq` monotónico por tópico: el cliente detecta huecos y re-sincroniza con `*.snapshot`.
+- Eventos con `seq` monotónico por tópico: el cliente detecta huecos y re-sincroniza con `*.snapshot`. En R1, `messages.list` devuelve también el snapshot del Run activo y las cancelaciones sin mensaje de asistente bajo el mismo hilo. `run.delta` incluye el offset del fragmento cuando lo emite el Core Host y `run.failed` puede señalar persistencia no confirmada.
 - Métodos iniciales (H1): `app.info`, `settings.get/set`, `projects.*`, `threads.*`, `messages.list`, `chat.send`, `run.cancel`, `run.resume`, `approvals.list/resolve`, `agents.*`, `providers.*`, `models.list`, `engines.*`, `memory.*`, `search.query`, `audit.list`, `backup.create/restore`, `diagnostics.export`.
 
 ## 3. Proveedores de modelos

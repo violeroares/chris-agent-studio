@@ -4,11 +4,14 @@ import type { IconName } from './components/icons';
  * Settings category registry (R0-UX.3). The modal lists only the categories
  * with real content: an entry joins this registry together with its content
  * in the stage where that content lands. Not implemented and not listed until
- * they have real content (Chris, R0-UX.3): General, Proveedores y modelos,
- * Agentes y motores, Contexto y memoria, Herramientas y permisos,
- * Notificaciones, Almacenamiento, Aplicación de escritorio, Acerca de.
+ * they have real content (Chris, R0-UX.3): General, Agentes y motores,
+ * Contexto y memoria, Herramientas y permisos, Notificaciones, Almacenamiento,
+ * Aplicación de escritorio, Acerca de.
+ *
+ * R1: "Proveedores y modelos" joins with real content (block 4) — provider
+ * CRUD, credentials (hint only), connectivity probe and model discovery.
  */
-export type SettingsCategoryId = 'appearance';
+export type SettingsCategoryId = 'appearance' | 'providers';
 
 export interface SettingsCategory {
   readonly id: SettingsCategoryId;
@@ -21,6 +24,7 @@ export interface SettingsCategory {
 
 export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
   { id: 'appearance', labelKey: 'appearance', icon: 'sliders', hasContent: true },
+  { id: 'providers', labelKey: 'providersAndModels', icon: 'plug', hasContent: true },
 ];
 
 /** Only categories with real content reach the modal navigation. */

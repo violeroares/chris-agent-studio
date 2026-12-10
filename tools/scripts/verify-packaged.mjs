@@ -12,7 +12,15 @@
  *  4. Start-up time and idle memory (tasklist + renderer heap).
  *  5. Process-tree termination: killing the main process (TerminateProcess,
  *     no /T) must take every child down with it.
- *  6. Artifact inspection: the asar header contains no caniuse-lite (R0-D7
+ *  6. node:sqlite inside the packaged Electron (H05 verification seam
+ *     `CAS_SQL_BACKEND=node-sqlite`): the app must reach ready and create
+ *     studio.db with the builtin driver — 'auto' would always prefer the
+ *     native addon, so the seam is the only way to prove this.
+ *  7. H01 release check (Codex audit): the packaged app ignores
+ *     ELECTRON_RENDERER_URL — launched with the variable set to a hostile
+ *     local origin, the renderer must stay pinned to app://local and the
+ *     hostile server must receive zero requests.
+ *  8. Artifact inspection: the asar header contains no caniuse-lite (R0-D7
  *     condition) and native .node files are unpacked (asarUnpack).
  *
  * Usage: node tools/scripts/verify-packaged.mjs [--keep]
@@ -20,6 +28,7 @@
  */
 import { execFileSync, spawn } from 'node:child_process';
 import { closeSync, existsSync, openSync, readSync, rmSync, statSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -140,11 +149,12 @@ async function waitForStatusReady(wsUrl, timeoutMs = 20000) {
   return last;
 }
 
-function launch(userDataDir) {
+function launch(userDataDir, extraEnv) {
   const started = Date.now();
   const spawned = spawn(exePath, [`--user-data-dir=${userDataDir}`, `--remote-debugging-port=${cdpPort}`], {
     cwd: repoRoot,
     stdio: ['ignore', 'pipe', 'pipe'],
+    env: extraEnv === undefined ? process.env : { ...process.env, ...extraEnv },
   });
   spawned.stdout.on('data', (chunk) => {
     childOutput += String(chunk);
@@ -190,6 +200,10 @@ function walkAsar(node, prefix, out) {
 }
 
 const userDataDir = join(tmpdir(), `cas-packaged-verify-${Date.now()}`);
+// Phase 6 (H05) uses an isolated data dir of its own; '' until the phase runs.
+let nodeSqliteUserDataDir = '';
+// Phase 7 (H01) uses an isolated data dir of its own; '' until the phase runs.
+let h01UserDataDir = '';
 
 async function run() {
   // --- Launch 1: shell ready, theme round-trip, SQLite ----------------------
@@ -279,6 +293,84 @@ async function run() {
   );
   child = null;
 
+  // --- node:sqlite inside the packaged Electron (H05) --------------------------
+  // The verification seam forces the builtin driver in an isolated data dir:
+  // the app must reach ready and create studio.db with node:sqlite. Without
+  // the seam, 'auto' would always prefer the native addon and this could
+  // never be proven on a packaged run.
+  nodeSqliteUserDataDir = join(tmpdir(), `cas-packaged-verify-nodesqlite-${Date.now()}`);
+  ({ spawned } = launch(nodeSqliteUserDataDir, { CAS_SQL_BACKEND: 'node-sqlite' }));
+  page = await waitForCdpPage(60000);
+  const nodeSqliteStatus = await waitForStatusReady(page.webSocketDebuggerUrl);
+  record(
+    'node:sqlite backend reaches ready in packaged Electron',
+    nodeSqliteStatus !== null && nodeSqliteStatus.state === 'ready',
+    nodeSqliteStatus === null ? 'no status element' : `${nodeSqliteStatus.state}: "${nodeSqliteStatus.text}"`,
+  );
+  await sleep(1000); // the Core Host attaches (and creates studio.db) during boot
+  const nodeDbPath = join(nodeSqliteUserDataDir, 'studio.db');
+  const nodeDbOk = existsSync(nodeDbPath) && statSync(nodeDbPath).size > 0;
+  record(
+    'studio.db created by the node:sqlite backend',
+    nodeDbOk,
+    nodeDbOk ? `${statSync(nodeDbPath).size} bytes at ${nodeDbPath}` : 'studio.db missing/empty',
+  );
+  spawned.kill();
+  await sleep(2500);
+  child = null;
+
+  // --- H01 release check: packaged app ignores ELECTRON_RENDERER_URL ----------
+  // Codex audit (H01): "queda como comprobación de liberación probar el
+  // instalador con la variable de entorno establecida". The packaged main pins
+  // the renderer to app://local (app.isPackaged ignores the variable); a
+  // hostile local origin proves it at runtime.
+  let hostileHits = 0;
+  const hostileServer = createServer((_req, res) => {
+    hostileHits += 1;
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end('<!doctype html><title>CAS-H01-HOSTILE</title>');
+  });
+  await new Promise((resolveListen) => hostileServer.listen(0, '127.0.0.1', resolveListen));
+  const hostileAddress = hostileServer.address();
+  const hostilePort = hostileAddress === null || typeof hostileAddress === 'string' ? 0 : hostileAddress.port;
+  h01UserDataDir = join(tmpdir(), `cas-packaged-verify-h01-${Date.now()}`);
+  ({ spawned } = launch(h01UserDataDir, {
+    ELECTRON_RENDERER_URL: `http://127.0.0.1:${String(hostilePort)}/`,
+  }));
+  // Wait for ANY page target (the pinned one may take a moment), then assert
+  // where the renderer actually landed.
+  let h01Page = null;
+  const h01Deadline = Date.now() + 30000;
+  while (Date.now() < h01Deadline && h01Page === null) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+      const targets = await response.json();
+      h01Page = targets.find((target) => target.type === 'page') ?? null;
+    } catch {
+      // CDP not up yet
+    }
+    if (h01Page === null) {
+      await sleep(250);
+    }
+  }
+  const h01Status =
+    h01Page === null ? null : await waitForStatusReady(h01Page.webSocketDebuggerUrl, 20000);
+  record(
+    'H01: packaged renderer ignores ELECTRON_RENDERER_URL',
+    h01Page !== null &&
+      String(h01Page.url).startsWith('app://') &&
+      hostileHits === 0 &&
+      h01Status !== null &&
+      h01Status.state === 'ready',
+    h01Page === null
+      ? 'no page target within 30 s'
+      : `loaded="${h01Page.url}", hostile hits=${String(hostileHits)}, status=${h01Status === null ? 'none' : h01Status.state}`,
+  );
+  spawned.kill();
+  await sleep(2500);
+  child = null;
+  await new Promise((resolveClose) => hostileServer.close(resolveClose));
+
   // --- Artifact inspection ----------------------------------------------------
   const header = readAsarHeader(asarPath);
   const paths = [];
@@ -331,8 +423,20 @@ try {
   }
   if (!keep) {
     rmSync(userDataDir, { recursive: true, force: true });
+    if (nodeSqliteUserDataDir !== '') {
+      rmSync(nodeSqliteUserDataDir, { recursive: true, force: true });
+    }
+    if (h01UserDataDir !== '') {
+      rmSync(h01UserDataDir, { recursive: true, force: true });
+    }
   } else {
     console.log(`[verify-packaged] kept user data: ${userDataDir}`);
+    if (nodeSqliteUserDataDir !== '') {
+      console.log(`[verify-packaged] kept user data: ${nodeSqliteUserDataDir}`);
+    }
+    if (h01UserDataDir !== '') {
+      console.log(`[verify-packaged] kept user data: ${h01UserDataDir}`);
+    }
   }
 }
 

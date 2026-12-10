@@ -2,7 +2,10 @@ import { defineConfig } from 'vitest/config';
 
 const alias = {
   '@cas/protocol': '/packages/protocol/src/index.ts',
+  '@cas/core': '/packages/core/src/index.ts',
   '@cas/persistence': '/packages/persistence/src/index.ts',
+  '@cas/providers': '/packages/providers/src/index.ts',
+  '@cas/testing': '/packages/testing/src/index.ts',
   '@cas/ui': '/packages/ui/src/index.ts',
 };
 
@@ -18,6 +21,9 @@ export default defineConfig({
           environment: 'node',
           include: [
             'packages/protocol/src/**/*.test.ts',
+            'packages/core/src/**/*.test.ts',
+            'packages/providers/src/**/*.test.ts',
+            'packages/testing/src/**/*.test.ts',
             'packages/ui/src/**/*.test.ts',
             'tools/scripts/**/*.test.mjs',
           ],

@@ -12,6 +12,7 @@ import type { AppearancePrefs } from '../appearance';
 import { visibleSettingsCategories, type SettingsCategoryId } from '../settingsCategories';
 import type { ThemePreference } from '../theme';
 import { Icon } from './icons';
+import { ProvidersCategory, type ProvidersClient } from './ProvidersCategory';
 
 const THEME_OPTIONS: readonly {
   value: ThemePreference;
@@ -352,6 +353,8 @@ interface SettingsModalProps {
   readonly onAppearanceChange: (patch: Partial<AppearancePrefs>) => void;
   readonly onResetAppearance: () => void;
   readonly onClose: () => void;
+  /** Core host bridge for the providers category (R1 block 4); null = no client. */
+  readonly client: ProvidersClient | null;
 }
 
 /**
@@ -387,6 +390,7 @@ export function SettingsModal({
   onAppearanceChange,
   onResetAppearance,
   onClose,
+  client,
 }: SettingsModalProps) {
   const { t } = useTranslation();
   const categories = visibleSettingsCategories();
@@ -549,13 +553,17 @@ export function SettingsModal({
               tabIndex={0}
               data-testid="settings-panel"
             >
-              <AppearanceCategory
-                themePreference={themePreference}
-                onThemeChange={onThemeChange}
-                appearance={appearance}
-                onAppearanceChange={onAppearanceChange}
-                onResetAppearance={onResetAppearance}
-              />
+              {categoryId === 'providers' ? (
+                <ProvidersCategory client={client} />
+              ) : (
+                <AppearanceCategory
+                  themePreference={themePreference}
+                  onThemeChange={onThemeChange}
+                  appearance={appearance}
+                  onAppearanceChange={onAppearanceChange}
+                  onResetAppearance={onResetAppearance}
+                />
+              )}
             </div>
           </div>
         </div>

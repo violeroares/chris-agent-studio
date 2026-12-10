@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -12,27 +13,43 @@ import {
   APP_INFO_METHOD,
   SETTINGS_GET_METHOD,
   SETTINGS_SET_METHOD,
+  THREADS_CREATE_METHOD,
+  THREADS_DELETE_METHOD,
+  THREADS_LIST_METHOD,
+  THREADS_RENAME_METHOD,
+  THREADS_SEARCH_METHOD,
   appInfoResultSchema,
   settingsGetResultSchema,
   settingsValueSchemas,
+  threadUpdatedPayloadSchema,
+  threadsCreateResultSchema,
+  threadsDeleteResultSchema,
+  threadsListResultSchema,
+  threadsRenameResultSchema,
+  type ModelRef,
   type SettingsKey,
   type SettingsValue,
   type StudioClient,
+  type ThreadSummary,
   type ZoomLevel,
 } from '@cas/protocol';
 import { APPEARANCE_DEFAULTS, LAYOUT, i18n, initI18n } from '@cas/ui';
 import { APPEARANCE_PREFS_DEFAULTS, applyAppearance, stepZoom, type AppearancePrefs } from './appearance';
 import { connectBridge } from './bridge';
+import { ChatView } from './components/ChatView';
+import { ConnectionError } from './components/ConnectionError';
 import { Home } from './components/Home';
+import { Icon } from './components/icons';
 import { PlaceholderPage } from './components/PlaceholderPage';
 import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
+import { applyLiveRunEvent, type LiveRunState } from './live-runs';
 import type { Mode, Route } from './routes';
 import { clampSbw, computeNarrow, resolveSidebarState, SBW_MAX, SBW_MIN } from './sidebarState';
 import { watchSystemTheme, type ThemePreference } from './theme';
 
-type Status = 'connecting' | 'ready' | 'error';
+type Status = 'connecting' | 'ready' | 'error' | 'disconnected';
 type LangPreference = 'es' | 'en' | 'auto';
 
 interface InfoState {
@@ -52,6 +69,8 @@ const MODE_SHORTCUTS: ReadonlyMap<string, Mode> = new Map([
 const SBW_DEFAULT = APPEARANCE_DEFAULTS.sidebarWidth;
 // Dragging the handle left of this x collapses to the rail (prototype rule).
 const SBW_COLLAPSE_X = 140;
+// Bus topics feeding the live-run cache (R1-UX1-D9).
+const LIVE_RUN_TOPICS = ['run.created', 'run.state', 'run.delta', 'run.completed', 'run.failed'] as const;
 
 /**
  * Every persisted setting loaded at boot and written on change (R0-UX.2).
@@ -72,6 +91,7 @@ const SETTING_KEYS: readonly SettingsKey[] = [
   'codeFontSize',
   'sidebarWidth',
   'sidebarCollapsed',
+  'selectedModel',
 ];
 
 export function App() {
@@ -95,7 +115,40 @@ export function App() {
   // Settings is a modal over the current screen since R0-UX.3 (no dedicated
   // route): the open screen, mode and state stay untouched underneath.
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // The core-host bridge lives in state (not a ref) so the settings modal can
+  // read it during render for its providers category (react-hooks/refs).
+  const [client, setClient] = useState<StudioClient | null>(null);
+  // Mirror of `client` for event handlers that must not capture a stale
+  // closure: the disconnect notice (H03) disposes the live client.
   const clientRef = useRef<StudioClient | null>(null);
+  useEffect(() => {
+    clientRef.current = client;
+  }, [client]);
+  // Bumping this re-runs the boot effect for an explicit reconnect (H03).
+  const [bootNonce, setBootNonce] = useState(0);
+  // R1 conversation state. `threads` stays null until the first list resolves
+  // (the sidebar renders nothing while loading, never a fake empty list).
+  // `modelRef` persists across restarts through the `selectedModel` setting
+  // key (R1-UX.1 audit, R1-UX1-D8): the composer re-validates it against
+  // enabled providers and listed models before any send.
+  const [threads, setThreads] = useState<ThreadSummary[] | null>(null);
+  // Identity of the active conversation (R1-UX1-D9 / audit §5): the full
+  // list, never search-filtered. The sidebar shows `threads` (search results
+  // while searching) while `activeThread` derives from this list, so an open
+  // conversation survives opening the search and stays mounted while a run
+  // streams in another thread.
+  const [allThreads, setAllThreads] = useState<ThreadSummary[] | null>(null);
+  // Live-run cache across thread switches (R1-UX1-D9): partial text of runs
+  // still streaming; ChatView adopts it on mount. A ref, not state: reads
+  // happen inside event handlers and mount effects, never during render.
+  const liveRunsRef = useRef(new Map<string, LiveRunState>());
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [modelRef, setModelRef] = useState<ModelRef | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [renaming, setRenaming] = useState(false);
+  const [renameValue, setRenameValue] = useState('');
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Language preference drives i18n (default: auto, follows Windows).
   useEffect(() => {
@@ -121,17 +174,17 @@ export function App() {
 
     void (async () => {
       try {
-        const client = await connectBridge();
+        const bridge = await connectBridge();
         if (cancelled) {
           return;
         }
-        clientRef.current = client;
-        const infoResult = await client.request(APP_INFO_METHOD, {});
+        setClient(bridge);
+        const infoResult = await bridge.request(APP_INFO_METHOD, {});
         const infoParsed = appInfoResultSchema.parse(infoResult);
         const values = new Map<SettingsKey, SettingsValue | null>();
         await Promise.all(
           SETTING_KEYS.map(async (key) => {
-            const result = await client.request(SETTINGS_GET_METHOD, { key });
+            const result = await bridge.request(SETTINGS_GET_METHOD, { key });
             values.set(key, settingsGetResultSchema.parse(result).value);
           }),
         );
@@ -183,6 +236,14 @@ export function App() {
         if (sidebarCollapsedParsed.success) {
           setSidebarCollapsed(sidebarCollapsedParsed.data);
         }
+        // R1-UX1-D8: restore the last globally valid model selection; an
+        // invalid/missing value simply leaves the composer unselected.
+        const selectedModelParsed = settingsValueSchemas.selectedModel.safeParse(
+          values.get('selectedModel'),
+        );
+        if (selectedModelParsed.success) {
+          setModelRef(selectedModelParsed.data);
+        }
         setStatus('ready');
       } catch (cause) {
         if (!cancelled) {
@@ -194,8 +255,33 @@ export function App() {
 
     return () => {
       cancelled = true;
-      clientRef.current = null;
     };
+    // H03: bootNonce re-runs the boot for an explicit reconnect. The effect
+    // only performs reads (app.info, settings.get): writes whose result was
+    // unknown when the session died are never replayed automatically.
+  }, [bootNonce]);
+
+  // H03: a disconnect notice invalidates the live client (pending requests
+  // reject with the notice as reason), keeps the conversation state for
+  // inspection and shows the recoverable panel. Reconnection is explicit.
+  useEffect(() => {
+    return window.casBridge.onDisconnected((reason) => {
+      clientRef.current?.dispose(reason);
+      // Live runs died with the session: no adoption after a disconnect.
+      liveRunsRef.current.clear();
+      setClient(null);
+      setError(reason);
+      setStatus('disconnected');
+    });
+  }, []);
+
+  const reconnect = useCallback(() => {
+    clientRef.current?.dispose();
+    liveRunsRef.current.clear();
+    setClient(null);
+    setError(null);
+    setStatus('connecting');
+    setBootNonce((nonce) => nonce + 1);
   }, []);
 
   // Appearance application (R0-UX.2): applyAppearance is the single writer of
@@ -251,7 +337,6 @@ export function App() {
   // Settings bridge writer: every persisted key goes through here; failures
   // surface in the status region instead of breaking the interaction.
   const persist = useCallback((key: SettingsKey, value: SettingsValue) => {
-    const client = clientRef.current;
     if (client === null) {
       return;
     }
@@ -263,7 +348,242 @@ export function App() {
       .catch((cause: unknown) => {
         setPersistError(cause instanceof Error ? cause.message : String(cause));
       });
-  }, []);
+  }, [client]);
+
+  // R1-UX1-D8: every model selection is persisted; the composer re-validates
+  // the restored value (enabled provider + listed model), so no stale-ref
+  // cleanup is needed here.
+  const changeModelRef = useCallback(
+    (next: ModelRef): void => {
+      setModelRef(next);
+      persist('selectedModel', next);
+    },
+    [persist],
+  );
+
+  const changeMode = useCallback(
+    (next: Mode) => {
+      setMode(next);
+      persist('mode', next);
+    },
+    [persist],
+  );
+
+  // ---- R1 conversations (threads, search, rename, delete) ----
+
+  // Fetch-only helper (no setState), shared by the list effect and the
+  // refresh callback; the same result shape serves list and search (R1-D7).
+  const fetchThreads = useCallback(
+    async (activeClient: StudioClient, query: string): Promise<ThreadSummary[]> => {
+      const result =
+        query === ''
+          ? await activeClient.request(THREADS_LIST_METHOD, {})
+          : await activeClient.request(THREADS_SEARCH_METHOD, { query });
+      return threadsListResultSchema.parse(result).threads;
+    },
+    [],
+  );
+
+  // Conversation list: full list when search is closed or empty, debounced
+  // search results while typing. Runs the initial load too (client flips from
+  // null once the bridge connects). setState only happens after an await
+  // inside the async IIFE, with a cancellation guard (react-hooks rules).
+  useEffect(() => {
+    if (client === null) {
+      return undefined;
+    }
+    const query = searchOpen ? searchQuery : '';
+    let cancelled = false;
+    const apply = async (): Promise<void> => {
+      try {
+        const list = await fetchThreads(client, query);
+        if (!cancelled) {
+          setThreads(list);
+          if (query === '') {
+            setAllThreads(list);
+          }
+          setActionError(null);
+        }
+      } catch (cause) {
+        if (!cancelled) {
+          setActionError(cause instanceof Error ? cause.message : String(cause));
+        }
+      }
+    };
+    if (query === '') {
+      void apply();
+      return () => {
+        cancelled = true;
+      };
+    }
+    const timer = window.setTimeout(() => void apply(), 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [client, fetchThreads, searchOpen, searchQuery]);
+
+  // Refresh after mutations and bus events: reload the current view and drop
+  // the active thread when it no longer exists (deleted elsewhere).
+  const refreshThreads = useCallback(async (): Promise<void> => {
+    if (client === null) {
+      return;
+    }
+    const query = searchOpen ? searchQuery : '';
+    try {
+      // The full list always refreshes the identity source (R1-UX1-D9); the
+      // search view refreshes on top of it when a query is active.
+      const full = await fetchThreads(client, '');
+      setAllThreads(full);
+      setActiveThreadId((current) =>
+        current !== null && !full.some((thread) => thread.id === current) ? null : current,
+      );
+      if (query === '') {
+        setThreads(full);
+      } else {
+        setThreads(await fetchThreads(client, query));
+      }
+    } catch {
+      // Keep the current list; the next event or action refreshes again.
+    }
+  }, [client, fetchThreads, searchOpen, searchQuery]);
+
+  useEffect(() => {
+    if (client === null) {
+      return undefined;
+    }
+    // The handler runs asynchronously (bus event), never in the effect body.
+    return client.onEvent('thread.updated', (raw) => {
+      const parsed = threadUpdatedPayloadSchema.safeParse(raw);
+      if (!parsed.success) {
+        return;
+      }
+      void refreshThreads();
+    });
+  }, [client, refreshThreads]);
+
+  // Live-run cache subscription (R1-UX1-D9): global, one per client; the
+  // reducer is the pure module live-runs.ts, covered by its own tests.
+  useEffect(() => {
+    if (client === null) {
+      return undefined;
+    }
+    const offs = LIVE_RUN_TOPICS.map((topic) =>
+      client.onEvent(topic, (raw) => {
+        applyLiveRunEvent(liveRunsRef.current, topic, raw);
+      }),
+    );
+    return () => {
+      for (const off of offs) {
+        off();
+      }
+    };
+  }, [client]);
+
+  const getLiveRun = useCallback(
+    (threadId: string): LiveRunState | null => liveRunsRef.current.get(threadId) ?? null,
+    [],
+  );
+
+  // Identity comes from the full list, never from search results (R1-UX1-D9).
+  const activeThread = useMemo(
+    () => allThreads?.find((thread) => thread.id === activeThreadId) ?? null,
+    [allThreads, activeThreadId],
+  );
+
+  const createThread = useCallback(async (): Promise<void> => {
+    if (client === null) {
+      return;
+    }
+    try {
+      const result = threadsCreateResultSchema.parse(
+        await client.request(THREADS_CREATE_METHOD, { title: i18n.t('newChat'), mode }),
+      );
+      setActiveThreadId(result.thread.id);
+      setRoute('inicio');
+      setActionError(null);
+      await refreshThreads();
+    } catch (cause) {
+      setActionError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }, [client, mode, refreshThreads]);
+
+  const openThread = useCallback(
+    (threadId: string): void => {
+      const thread = threads?.find((candidate) => candidate.id === threadId);
+      setActiveThreadId(threadId);
+      setRoute('inicio');
+      if (overlayOpen) {
+        setOverlayOpen(false);
+      }
+      // The mode selector mirrors the open conversation (R1-B5 decision).
+      if (thread !== undefined && thread.mode !== mode) {
+        changeMode(thread.mode);
+      }
+    },
+    [changeMode, mode, overlayOpen, threads],
+  );
+
+  const toggleSearch = useCallback((): void => {
+    if (searchOpen) {
+      setSearchOpen(false);
+      setSearchQuery('');
+    } else {
+      setSearchOpen(true);
+    }
+  }, [searchOpen]);
+
+  const startRename = useCallback((): void => {
+    if (activeThread === null) {
+      return;
+    }
+    setRenameValue(activeThread.title);
+    setRenaming(true);
+  }, [activeThread]);
+
+  const submitRename = useCallback(async (): Promise<void> => {
+    if (client === null || activeThread === null) {
+      return;
+    }
+    const title = renameValue.trim();
+    setRenaming(false);
+    if (title === '' || title === activeThread.title) {
+      return;
+    }
+    try {
+      threadsRenameResultSchema.parse(
+        await client.request(THREADS_RENAME_METHOD, { threadId: activeThread.id, title }),
+      );
+      setActionError(null);
+    } catch (cause) {
+      setActionError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      await refreshThreads();
+    }
+  }, [activeThread, client, refreshThreads, renameValue]);
+
+  const deleteThread = useCallback(async (): Promise<void> => {
+    if (client === null || activeThread === null) {
+      return;
+    }
+    const confirmed = window.confirm(
+      i18n.t('confirmDeleteConversation', { title: activeThread.title }),
+    );
+    if (!confirmed) {
+      return;
+    }
+    try {
+      threadsDeleteResultSchema.parse(
+        await client.request(THREADS_DELETE_METHOD, { threadId: activeThread.id }),
+      );
+      setActiveThreadId(null);
+      setActionError(null);
+    } catch (cause) {
+      setActionError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      await refreshThreads();
+    }
+  }, [activeThread, client, refreshThreads]);
 
   const sidebarState = resolveSidebarState(narrow, overlayOpen, sidebarCollapsed);
 
@@ -325,14 +645,6 @@ export function App() {
     (next: ThemePreference) => {
       setThemePref(next);
       persist('theme', next);
-    },
-    [persist],
-  );
-
-  const changeMode = useCallback(
-    (next: Mode) => {
-      setMode(next);
-      persist('mode', next);
     },
     [persist],
   );
@@ -411,6 +723,12 @@ export function App() {
         changeZoom(100);
         return;
       }
+      // Ctrl+N starts a new conversation (NAVEGACION.md, R1).
+      if (event.key === 'n' || event.key === 'N') {
+        event.preventDefault();
+        void createThread();
+        return;
+      }
       if (!event.shiftKey) {
         const target = MODE_SHORTCUTS.get(event.key);
         if (target !== undefined) {
@@ -421,7 +739,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [appearance.zoom, changeMode, changeZoom, cycleTheme, settingsOpen, toggleSidebar]);
+  }, [appearance.zoom, changeMode, changeZoom, createThread, cycleTheme, settingsOpen, toggleSidebar]);
 
   // Sidebar resize handle (prototype rule): pointer drag between 200 and
   // 420 px, drag left of 140 px collapses to the rail, keyboard arrows step
@@ -510,11 +828,70 @@ export function App() {
   const statusText =
     status === 'ready' && info !== null
       ? `${info.name} v${info.version} · protocol ${info.protocol}`
-      : status === 'error'
+      : status === 'error' || status === 'disconnected'
         ? (error ?? '')
         : '';
 
   const appStyle = { '--sbw': `${sbWidth}px` } as CSSProperties;
+
+  // Conversation context for the top bar (R0-UX.2 §3): title with rename and
+  // delete actions while a thread is open on the home route.
+  const conversationContext =
+    activeThread !== null && route === 'inicio' ? (
+      <div className="tb-conv" data-testid="tb-conv">
+        {renaming ? (
+          <form
+            className="tb-rename"
+            data-testid="tb-rename"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void submitRename();
+            }}
+          >
+            <input
+              className="txt tb-rename-input"
+              data-testid="tb-rename-input"
+              aria-label={i18n.t('renameTitle')}
+              value={renameValue}
+              maxLength={200}
+              onChange={(event) => setRenameValue(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault();
+                  setRenaming(false);
+                }
+              }}
+            />
+          </form>
+        ) : (
+          <>
+            <span className="tb-conv-title" data-testid="tb-conv-title">
+              {activeThread.title}
+            </span>
+            <button
+              type="button"
+              className="ib sm"
+              data-testid="tb-rename-btn"
+              aria-label={i18n.t('renameConversation')}
+              title={i18n.t('renameConversation')}
+              onClick={startRename}
+            >
+              <Icon name="edit" size="sm" />
+            </button>
+            <button
+              type="button"
+              className="ib sm"
+              data-testid="tb-delete-btn"
+              aria-label={i18n.t('deleteConversation')}
+              title={i18n.t('deleteConversation')}
+              onClick={() => void deleteThread()}
+            >
+              <Icon name="trash" size="sm" />
+            </button>
+          </>
+        )}
+      </div>
+    ) : undefined;
 
   return (
     <I18nextProvider i18n={i18n}>
@@ -530,6 +907,14 @@ export function App() {
           onToggleCollapsed={toggleSidebar}
           onNavigate={navigate}
           onOpenSettings={openSettings}
+          threads={threads}
+          activeThreadId={activeThreadId}
+          onOpenThread={openThread}
+          onCreateThread={() => void createThread()}
+          searchOpen={searchOpen}
+          searchQuery={searchQuery}
+          onToggleSearch={toggleSearch}
+          onSearchQueryChange={setSearchQuery}
         />
         <div
           className={`rz rz-v${resizing ? ' drag' : ''}`}
@@ -552,11 +937,34 @@ export function App() {
             onModeChange={changeMode}
             sidebarState={sidebarState}
             onToggleSidebar={toggleSidebar}
+            context={conversationContext}
           />
           <div className="body">
             <div className="center">
               <main className="main" id="main" tabIndex={-1} data-testid="main">
-                {route === 'inicio' ? <Home mode={mode} /> : <PlaceholderPage route={route} />}
+                {status === 'error' || status === 'disconnected' ? (
+                  <ConnectionError
+                    kind={status === 'disconnected' ? 'disconnected' : 'error'}
+                    detail={error}
+                    onReconnect={reconnect}
+                  />
+                ) : route === 'inicio' && activeThread !== null ? (
+                  <ChatView
+                    key={activeThread.id}
+                    client={client}
+                    thread={activeThread}
+                    chatWidth={appearance.chatWidth}
+                    modelRef={modelRef}
+                    onModelRefChange={changeModelRef}
+                    getLiveRun={getLiveRun}
+                    onOpenSettings={openSettings}
+                    interactive={!settingsOpen && !overlayOpen}
+                  />
+                ) : route === 'inicio' ? (
+                  <Home mode={mode} />
+                ) : (
+                  <PlaceholderPage route={route} />
+                )}
               </main>
             </div>
           </div>
@@ -572,11 +980,13 @@ export function App() {
             onAppearanceChange={changeAppearance}
             onResetAppearance={resetAppearance}
             onClose={closeSettings}
+            client={client}
           />
         )}
         <p className="sr" role="status" data-testid="status" data-status={status}>
           {statusText}
           {persistError !== null ? ` · ${persistError}` : ''}
+          {actionError !== null ? ` · ${actionError}` : ''}
         </p>
       </div>
     </I18nextProvider>

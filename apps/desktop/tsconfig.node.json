@@ -8,7 +8,10 @@
     "baseUrl": ".",
     "paths": {
       "@cas/protocol": ["../../packages/protocol/src"],
+      "@cas/core": ["../../packages/core/src"],
       "@cas/persistence": ["../../packages/persistence/src"],
+      "@cas/providers": ["../../packages/providers/src"],
+      "@cas/testing": ["../../packages/testing/src"],
       "@cas/ui": ["../../packages/ui/src"]
     }
   },
