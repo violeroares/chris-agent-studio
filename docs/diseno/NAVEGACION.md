@@ -222,3 +222,11 @@ Chris aprobó V2.3 el 10 de diciembre de 2026 con estos ajustes de cierre. Esta 
 - El título siempre queda visible, recortado con puntos suspensivos.
 
 **Vista R0** (opción del menú de perfil): muestra solo lo implementado en la app real. La vista proyectada (predeterminada) conserva el producto completo.
+
+## 13. V2.4 — Navegación de R1 (buscador, proveedores, conversación)
+
+- **Buscar** (barra lateral) y **Ctrl+K** abren el buscador global como modal sobre la pantalla actual. Ya no hay búsqueda en línea en la barra lateral. Enter abre el resultado activo; Escape cierra y devuelve el foco. Las acciones rápidas llevan a Nueva conversación (Ctrl+N), Configuración (Ctrl+,), Configuración › Proveedores y modelos y Cambiar tema (Ctrl+Shift+L).
+- **Configuración › Proveedores y modelos**: lista → proveedor → modelo, y Agregar proveedor. Cada nivel tiene un enlace de vuelta; Escape sube un nivel y, en la lista, cierra Configuración. También se llega desde el selector de modelo del composer («Proveedores y modelos…») y desde los errores de una respuesta («Revisar proveedor»).
+- **Conversación**: el menú del título ofrece Renombrar y Eliminar (y Atrás/Adelante cuando el header está en estado Mínimo). En ventanas angostas el selector de modo se vuelve un botón con menú (`DESIGN-SYSTEM.md` §17.1). El selector de modelo cambia el modelo de la conversación actual. Escape detiene una generación en curso.
+- **Barra lateral en R1**: Nueva conversación, Buscar y la lista «Conversaciones». Las secciones de etapas posteriores conservan el comportamiento de la vista R0 de V2.3.
+- **Vista R1 / proyectada**: opción del menú de perfil (solo prototipo).

@@ -272,3 +272,18 @@ Chris aprobó V2.3 conceptualmente y pidió cuatro ajustes antes del cierre. Res
 - **Recorrido completo de V2.2** (46 pantallas, que incluyen todas las conversaciones): 0 errores.
 - **Botón secundario** en claro y oscuro, también en el modal.
 - **Logo** en 14 combinaciones de ancho y alto, coincidentes con las reglas de R0.
+
+## 16. V2.4 — Especificaciones para consolidar R1 (10 dic 2026)
+
+Prototipo nuevo `prototipos/claude-v2.4.html`, derivado de V2.3 (que queda intacto). Referencia de implementación: `HANDOFF-R1-UX.md`.
+
+1. **Vista R1** reemplaza a la Vista R0 y es la predeterminada: muestra solo lo que R1 implementa. La vista proyectada conserva el producto completo y marca la etapa de cada función.
+2. **Buscador global** (Buscar y Ctrl+K): modal con recientes, resultados dinámicos por título y contenido, categorías (R1: Todo y Conversaciones; proyectadas: Proyectos R2, Code R9, Artefactos R10, Tareas programadas R12), acciones rápidas, estados cargando/vacío/sin resultados/error y navegación completa con teclado.
+3. **Configuración › Proveedores y modelos** pasa a categoría implementada: lista con estado, alta con prueba obligatoria, detalle con parámetros del proveedor, descubrimiento y gestión de modelos, modelo predeterminado y parámetros por modelo. Se quita la categoría proyectada «Modelos y proveedores».
+4. **Conversación R1:** composer con selector de modelo y Razonar; razonamiento plegable; código resaltado con copiar; copiar y regenerar; generación en curso, detenida (parcial conservado) y con error (código y acciones); métricas de tokens, tok/s y duración; título con Renombrar y Eliminar.
+5. **Icon System 1.0.0** cargado en el prototipo (101 iconos vigentes y 12 ilustraciones); modos con `modeChat`/`modeWork`/`modeCode`, Tareas con `tasks` y Plugins con `plugins`. Ningún icono nuevo.
+6. **Foco** limitado a controles; sin contornos sobre regiones completas.
+7. **Header adaptativo de la conversación** (R1-UX.1): estados Amplio, Estrecho y Mínimo elegidos por medición, con menú del título y selector de modo compacto; foco sin contornos en contenedores (`DESIGN-SYSTEM.md` §17.1 y §17.2).
+8. Documentación: `DESIGN-SYSTEM.md` §17, `NAVEGACION.md` §13, `HANDOFF-R1-UX.md` y `VERIFICACION-V2.4.md`.
+
+Limitación: los textos nuevos del prototipo están solo en español; el handoff incluye los equivalentes en inglés.

@@ -2,6 +2,7 @@
 
 > Estado: **aprobado (10 dic 2026)**, con los ajustes finales V2.1 de cabecera y barra lateral. Implementado en `prototipos/claude-v2.html` con HTML, CSS y JavaScript sin dependencias. V1 (`prototipos/claude-v1.html`) se conserva como referencia; los cambios de V2 están marcados con **V2** y resumidos en `CHANGELOG-V2.md`.
 > Identidad, paletas y tipografía: ver `IDENTIDAD-VISUAL.md`.
+> **Recursos gráficos (10 dic 2026, aprobado por Chris):** el sistema gráfico oficial es el **Chris Agent Studio Icon System 1.0.0** (`recursos-graficos/`, reglas en `recursos-graficos/ICON-SYSTEM.md`). En iconos, ilustraciones, logo e icono de aplicación **prevalece sobre este documento y sobre los prototipos V1, V2.2 y V2.3**, que se conservan sin modificar. Resumen en la sección 16.
 > **Consolidación (10 dic 2026, autorizado por Chris en R0-UX.3):** las revisiones de diseño/usabilidad aplicadas a la app real después del prototipo V2.2 (R0-UX, R0-UX.2 y R0-UX.3) se documentan en la sección 15 de este archivo. Los prototipos históricos V1 y V2.2 se conservan sin modificar como referencia; `NAVEGACION.md` y `CHANGELOG-V2.md` describen el prototipo V2 (registro histórico) y no reflejan el estado vigente de la app.
 
 ## 1. Tokens
@@ -60,6 +61,8 @@ Solo dos niveles: plano (bordes de 1 px) y flotante (`--shadow`, para menús, di
 Por debajo de 1180 px el panel contextual flota sobre el contenido. **V2.1:** la navegación se oculta sola cuando el área principal quedaría por debajo de 680 px (ver sección 12). El contenido usa *container queries* sobre el área principal para adaptar filas y compositor sin depender del ancho de la ventana.
 
 ## 2. Iconos
+
+> **Vigente: Icon System 1.0.0 (sección 16).** La lista de abajo es el set del prototipo V2 (línea base 0.9.0) y se conserva como registro. Cambian, entre otros: `plug` → `plugins` para la sección Plugins, `clock` → `tasks` para la sección Tareas, `chat`/`work`/`code` → `modeChat`/`modeWork`/`modeCode` en el selector de modo, `puzzle` → `plugins` y `memory` → `ram` (alias obsoletos). La fuente única es `recursos-graficos/icons/` + `manifest.json`.
 
 Cuadrícula 24, trazo 1,6, redondeado. Clase `.ic` (18 px), `.sm` 15, `.xs` 13, `.lg` 22.
 
@@ -125,7 +128,7 @@ Regla: un icono por concepto, siempre el mismo en toda la app (por ejemplo `bulb
 | Completado | Check verde, texto secundario |
 | Detenido | Insignia neutra + “Reanudar” |
 | Error | Insignia y bloque en `--err`, siempre con acción (“Reintentar”, “Actualizar clave”) |
-| Vacío | Ilustración artesanal + acción principal |
+| Vacío | Ilustración del Icon System 1.0.0 (grilla 96, extremos redondeados; la artesanal de V2 es histórica) + acción principal |
 | Éxito | Toast breve; nunca modal |
 
 ## 5. Patrones de contenido
@@ -316,3 +319,55 @@ El prototipo `prototipos/claude-v2.3.html` refleja el estado vigente de §15.1�
 
   Las reglas de alto van después y, a igual especificidad, prevalecen. Con un área de 560 px o menos y un alto de 561 a 720 px, el logo mide 88 px.
 - **Configuración desde el perfil.** El acceso ⚙ del pie de perfil abre el modal de §15.3; Configuración no figura en la navegación ni en «Más».
+
+## 16. Sistema gráfico oficial: Chris Agent Studio Icon System 1.0.0 (10 dic 2026)
+
+Aprobado por Chris como versión oficial. Rige todos los recursos gráficos de la app desde R1-UX.1. Documentación: `recursos-graficos/ICON-SYSTEM.md` (reglas), `recursos-graficos/manifest.json` (registro), `recursos-graficos/catalogo.html` (catálogo visual), `recursos-graficos/CHANGELOG.md`, `INVENTARIO-GRAFICO.md` (análisis) y `HANDOFF-ICON-SYSTEM.md` (integración en la app).
+
+- **Prevalencia.** En iconos, ilustraciones, logo e icono de aplicación, el Icon System prevalece sobre las secciones 2, 4 («Vacío»), 13 y 15 de este documento y sobre los prototipos V1, V2.2 y V2.3. Los prototipos no se modifican: siguen siendo la referencia de la interfaz, no de los recursos gráficos.
+- **Fuente única.** `recursos-graficos/icons/`, `illustrations/` y `branding/` son la geometría; `manifest.json`, la metadata. El código de la app se genera desde ahí.
+- **Iconos.** Grilla 24, trazo 1,6, `currentColor`, extremos y uniones redondeados, mínimo 13 px; tamaños 13, 15, 16, 18, 20, 24 y 32. Un concepto, un icono (mapa semántico en el manifiesto). Los controles universales y los iconos de convención clara conservan su forma.
+- **Modos.** `modeChat`, `modeWork` y `modeCode` forman una familia (cuerpo redondeado de radio 4,5 y marca interior; Code con los chevrones del logo). `chat` queda para conversación y `code` para bloques y archivos de código.
+- **Secciones.** Tareas usa `tasks`; Plugins usa `plugins`; Conectores MCP sigue con `plug`; Memoria RAM del equipo usa `ram`.
+- **Alias obsoletos** (solo en el manifiesto, se eliminan en 2.0.0): `memory` → `ram`, `puzzle` → `plugins`, `work` → `modeWork`. **Reservado:** `inbox`.
+- **Estados.** Normal `--ink2`; hover `--hover` + `--ink`; seleccionado `--sel` + `--ink` (modo activo en `--acc`); deshabilitado 45 %; ejecución con punto salvia que pulsa (estático con movimiento reducido); error en `--err` con punto. El icono no cambia de forma con el estado.
+- **Ilustraciones.** 12 en grilla 96 con extremos redondeados y tokens `--ill-ink`, `--ill-fill`, `--acc`, `--on-acc`: projects, artifacts, agents, tasks, plugins, skills, engines, memory, security, search, conversations y connectors. Se usan a 96 px (80 px en contenedores ≤ 480 px).
+- **Marca.** Logo sin cambios (trazos 8/5); `logo-pequeno` (10/8) para 16–24 px. El logo de 20 px del encabezado sigue usando el logo principal salvo que la verificación visual de R1-UX.1 muestre que la variante pequeña mejora la lectura.
+- **Icono de aplicación (Windows).** Oficial: **salvia** (`branding/app/`), con variante pequeña hasta 32 px y derivados en `branding/app/dist/` (PNG 16–256 e `icono-app.ico`). Las baldosas clara y oscura quedan en `branding/alternativas/` como variantes de marca no oficiales.
+- **Accesibilidad.** Iconos decorativos con `aria-hidden`; botones de solo icono con `aria-label` y tooltip; el estado nunca se comunica solo con color.
+- **Producción.** `historico/`, `propuestas/`, `branding/alternativas/`, el catálogo y los `.md` no se empaquetan.
+
+## 17. Consolidación de R1: buscador, proveedores y modelos, conversación (V2.4, 10 dic 2026)
+
+Especificación detallada para la app real: `HANDOFF-R1-UX.md`. Prototipo: `prototipos/claude-v2.4.html` (vista R1 predeterminada). V1, V2.2 y V2.3 se conservan sin cambios. No se agregan tokens, colores ni iconos: todo usa los tokens de este documento y el Icon System 1.0.0 (§16).
+
+- **Buscador global.** Modal (`role="dialog"`) a 12vh del borde superior, ancho `min(680px,100%)`, radio 16, campo de 56 px con texto de 16 px, categorías en chips de 28 px, filas de 40 px con baldosa de 28 px, fila activa `--sel`, coincidencias en `--acc-soft`, pie de 36 px con atajos. ≤ 600 px: hoja casi completa sin pie. Combobox con `aria-activedescendant` y categorías como `tablist`. En R1: Todo y Conversaciones.
+- **Proveedores y modelos.** Categoría de Configuración con tres niveles (lista, proveedor, modelo) y alta guiada. Estado de conexión con punto de 8 px y texto. Parámetros del proveedor (sección «Conexión») y del modelo («Parámetros del modelo», separada de la «Información descubierta») nunca se mezclan. Sin logotipos de terceros: `laptop`, `cloud` y `server` indican la ubicación.
+- **Conversación.** Razonamiento plegable (borde izquierdo 2 px `--line`, alto máx. 320); código con los tokens `--tok-*`; métricas de 12 px con cifras tabulares y «≈» cuando no son exactas; nota de generación detenida en `--line2`; Razonar como pill con `aria-pressed`; selector de modelo agrupado por proveedor.
+- **Foco.** Anillo `:focus-visible` de 2 px `--acc` solo en controles; nunca en regiones completas (área principal, lista de mensajes, paneles). En listas con desplazamiento, `outline-offset: -2px`.
+- **Contraseñas y claves.** Mostrar/ocultar con `eye` y `aria-pressed`; el icono no cambia de forma (§16).
+
+### 17.1 Header adaptativo de la conversación (R1-UX.1)
+
+Reemplaza, para R1, la compactación por pasos de V2.3 (§13 y `NAVEGACION.md` §12, que siguen valiendo para la vista proyectada). Ancho mínimo de ventana: **500 px** (sin cambios).
+
+**Prioridad (nunca se ocultan):** título de la conversación (recortado con «…»), acceso a la barra lateral (`sidebar`, 36 px) y controles nativos de Windows (3 × 46 px, siempre en el borde derecho).
+
+| Estado | Contenido | Se elige cuando |
+|---|---|---|
+| **Amplio** | ← → (si la barra lateral está oculta o en riel) · selector Chat/Work/Code con icono y etiqueta · título ▾ · Renombrar (`edit`) y Eliminar (`trash`) a la vista · «Generando» | el título conserva al menos `min(ancho natural, 240 px)` |
+| **Estrecho** | selector solo con iconos (3 × 30 px) · Renombrar y Eliminar pasan al menú del título · insignias de prototipo ocultas | el título conserva al menos `min(natural, 160 px)` |
+| **Mínimo** | selector compacto: un botón con el icono del modo activo (`--acc`) + `chevD` que abre un menú (Chat, Work, Code con Ctrl+1/2/3) · ← → ocultos y disponibles en el menú del título (Alt+←/→) · «Generando» solo como punto con `aria-label` y tooltip | en cualquier otro caso |
+
+- El selector de modo está en el header solo cuando la barra lateral está oculta o en riel; con la barra abierta vive en la barra (V2.3).
+- **Menú del título** (siempre disponible, `aria-haspopup="menu"`): Renombrar, Eliminar y, en Mínimo con la barra oculta, Atrás y Adelante. Ninguna función queda sin acceso.
+- **Algoritmo:** con un `ResizeObserver` sobre el header se prueba Amplio → Estrecho → Mínimo y se elige el primero en el que el título cumple su mínimo y el bloque izquierdo no desborda. La medición se hace con «Generando» reducido a su punto, para que empezar o terminar una respuesta no cambie el estado; la etiqueta se muestra después solo si no le quita al título su mínimo.
+- **Mínimo extremo** (zoom alto en ventana chica, título < 96 px): se ocultan el estado de generación (sigue visible en el botón Detener y en la lista) y el `chevD` del selector compacto.
+- Sin superposiciones: el bloque izquierdo es `flex: 1 1 auto; min-width: 0; overflow: hidden`, el derecho `flex: none`; el título es `flex: 0 1 auto; min-width: 0` con elipsis.
+
+### 17.2 Foco sin contornos en contenedores
+
+- Nunca `:focus` ni `:focus-within` con anillo en contenedores. Los que reciben foco por programa (área principal, lista de mensajes, barra lateral, header, cuerpo y panel de Configuración, diálogos, panel del buscador) llevan `tabindex="-1"` y `outline: none`.
+- Controles: anillo `:focus-visible` de 2 px `--acc` (solo teclado). En filas dentro de listas con desplazamiento, `outline-offset: -2px`.
+- Regiones desplazables que Chromium hace enfocables (bloques de código): sin anillo con el mouse; con teclado, anillo de 2 px hacia adentro.
+- Las sombras de elevación de diálogos y paneles no son indicadores de foco y se mantienen.
