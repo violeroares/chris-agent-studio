@@ -1,0 +1,139 @@
+# Seguridad
+
+Estado: **[PROPUESTA]** — Revisión 2 (2026-12-09). Principio rector: **las instrucciones al modelo nunca sustituyen controles aplicados por el software**, y **los controles de aplicación no se presentan como aislamiento fuerte cuando no lo son**.
+
+## 1. Niveles de confianza de ejecución
+
+Toda acción con efectos se clasifica en uno de tres niveles. La interfaz muestra siempre el nivel real.
+
+| Nivel | Qué es | Garantía real | Ejemplos |
+|---|---|---|---|
+| **N1 — Herramienta controlada por la app** | El Core Host ejecuta la operación con código propio y conoce exactamente qué toca | Fuerte **dentro del alcance de la herramienta**: la app valida rutas, tamaños y efectos antes y después | `fs.read_file`, `fs.edit`, operaciones Git vía librería, `web.fetch` vía `HttpClient` |
+| **N2 — Ejecución confiable con permisos del usuario** | Se lanza un proceso (shell, script, servidor MCP, servidor de desarrollo, agente externo, plugin) que corre **con todos los permisos de la cuenta de Windows del usuario** | **Ninguna contención del SO.** La app solo controla *si* se lanza, con qué cwd, entorno, límites de tiempo y salida, y puede terminar el árbol de procesos. **El proceso puede leer y escribir cualquier archivo del usuario y acceder a la red** | `terminal.run`, `npm test`, MCP stdio, `codex app-server` |
+| **N3 — Ejecución aislada** | Proceso dentro de un límite del SO: AppContainer / *less-privileged AppContainer*, Windows Sandbox, contenedor o VM, WSL con montajes restringidos | Contención real de archivos y red según la tecnología | **No existe en MVP ni beta.** Investigación en V1 (D-14) |
+
+Consecuencias de diseño:
+- Un proceso separado, un cwd restringido y un entorno sin secretos **son higiene, no sandbox**. Se documentan como N2.
+- Aprobar un comando N2 equivale a darle los permisos del usuario. El diálogo de aprobación lo dice explícitamente.
+- Los permisos de carpetas (§5) se aplican plenamente a N1; para N2 solo determinan el cwd y la advertencia.
+
+## 2. Activos
+
+Credenciales; archivos del usuario; integridad de repositorios; base de datos (conversaciones, memoria); el sistema (ejecución de comandos); privacidad del contenido enviado a la nube; integridad de actualizaciones; recursos del equipo (VRAM, RAM, disco).
+
+## 3. Modelo de amenazas
+
+| # | Amenaza | Vector | Controles | Nivel de mitigación |
+|---|---|---|---|---|
+| T1 | Prompt injection indirecta | Web, archivos, issues, salida de MCP/hilos | Política por efectos, aprobaciones ligadas a la operación exacta (§6), marcado de datos no confiables, control de red N1, agentes sin capacidad de cambiar reglas | Medio: reduce, no elimina |
+| T2 | Exfiltración | `web.fetch`, MCP remoto, comandos N2 con red | N1: lista de hosts por proyecto/agente. N2: **sin control de red** (se advierte); N3 futuro | Alto en N1, **nulo en N2** |
+| T3 | Comando destructivo | Shell N2 | Aprobación por defecto en Code/Work, clasificador de comandos como ayuda, checkpoints antes de ejecutar en carpetas del proyecto, timeouts | Medio |
+| T4 | Escape de rutas | `..`, symlinks, *junctions*, *mount points*, hardlinks, UNC, `\\?\`, `\\.\`, ADS, nombres 8.3, mayúsculas, TOCTOU | §5 | Alto en N1; no aplica a N2 |
+| T5 | XSS en renderer → RCE | Markdown/HTML del modelo | Renderer sin Node, sandbox, CSP, Markdown sin HTML crudo, artefactos en origen aislado | Alto |
+| T6 | Abuso del puente IPC | Renderer comprometido | API mínima, validación Zod, métodos sensibles con confirmación nativa en `main` | Alto |
+| T7 | Extensión o MCP malicioso | Plugin, servidor MCP | Instalación con permisos visibles, procesos separados (N2), entorno sin secretos; **advertencia: corren con permisos del usuario** | Bajo-medio hasta N3 |
+| T8 | Robo de credenciales | Malware en la sesión | DPAPI vía `safeStorage` (main), nunca en logs; **riesgo residual: otra app de la misma sesión puede descifrar** | Medio |
+| T9 | Actualización falsificada | MITM / servidor | Firma de código y verificación por electron-updater, HTTPS, Fuses | Alto (requiere firma, D-08) |
+| T10 | Motor expuesto a la LAN | Motor en 0.0.0.0 | Administrados en 127.0.0.1; aviso para externos | Alto (administrados) |
+| T11 | Navegador integrado | Sitio malicioso | Partición propia, sin puente, permisos web denegados, sin `<webview>` | Alto |
+| T12 | Agotamiento de recursos | Comando o salida enorme, fuga de procesos, VRAM, disco | Límites §8, terminación del árbol §7, monitor de recursos, cuotas de almacenamiento | Medio-alto |
+| T13 | Agente externo con permisos propios | Codex/OpenCode/Claude con su sandbox o sin él | §11 | Depende del adaptador |
+| T14 | Repetición de operación no idempotente | Recuperación tras caída | Diario de operaciones §10 | Alto |
+
+Fuera de alcance: atacante administrador local; compromiso de proveedores cloud.
+
+## 4. Endurecimiento de Electron
+
+- `contextIsolation`, `sandbox`, `nodeIntegration: false`, `webSecurity`, sin `<webview>`, sin contenido inseguro.
+- Preload: solo `casBridge.connect()`, `platform`, `appVersion`.
+- Interfaz desde protocolo propio `app://`; CSP estricta; `setWindowOpenHandler`/`will-navigate` deniegan por defecto; `shell.openExternal` solo `https:` validado.
+- `setPermissionRequestHandler` deniega todo por defecto.
+- **Fuses**: `RunAsNode=false`, `EnableNodeOptionsEnvironmentVariable=false`, `EnableNodeCliInspectArguments=false`, `EnableEmbeddedAsarIntegrityValidation=true`, `OnlyLoadAppFromAsar=true`, `EnableCookieEncryption=true` (**[PENDIENTE]** nombres exactos en Electron 45, R0).
+- Electron dentro de las tres majors soportadas. **[VERIFICADO]** Electron 45 tiene fin de soporte el 2027-04-27 (https://endoflife.date/electron).
+
+## 5. Rutas y archivos (N1)
+
+Procedimiento obligatorio de `PathGuard` para toda operación N1:
+
+1. Rechazar rutas UNC (`\\server\`), de dispositivo (`\\?\`, `\\.\`), con ADS (`:` fuera de la unidad), nombres reservados (`CON`, `NUL`…) y caracteres de control.
+2. Normalizar y resolver a ruta absoluta; resolver la ruta **final** con `realpath` (sigue symlinks, junctions y mount points) y expandir nombres 8.3.
+3. Comparar, sin distinguir mayúsculas y con separador final, contra las raíces concedidas **también canonizadas**.
+4. Política de enlaces: por defecto **no seguir** reparse points (symlink/junction) que salgan de la raíz; al recorrer directorios, no descender a reparse points externos.
+5. Hardlinks: un archivo con más de un enlace (`nlink > 1`) dentro del proyecto se trata como sospechoso para escritura (puede compartir datos con un archivo externo); requiere aprobación.
+6. **TOCTOU**: abrir el archivo y **revalidar sobre el handle abierto** (ruta final del handle) antes de leer/escribir; escrituras atómicas a archivo temporal en el mismo directorio + `rename`; verificar `expectedSha256` cuando el agente edita algo que leyó antes. Limitación: Node no expone `GetFinalPathNameByHandle` ni apertura sin seguir reparse points; **[PENDIENTE]** módulo nativo pequeño. Ventana residual aceptable en el MVP interno; **debe cerrarse antes de la beta**.
+7. Lista de exclusión fija: `.ssh`, `.gnupg`, credenciales de otras apps (`.codex`, `.claude`, `AppData\Roaming\*\Credentials`…), `.env*` (lectura con aprobación), carpetas del sistema, y las ubicaciones internas de la app (base de datos, secretos).
+
+**Comandos autorizados (N2) pueden acceder a archivos fuera del proyecto.** La app no lo impide; lo advierte, registra cwd y comando, y crea checkpoint del proyecto antes de ejecutar comandos no clasificados como de solo lectura.
+
+## 6. Aprobaciones ligadas a la operación exacta
+
+- Cada solicitud genera un **`operationDigest`** = SHA-256 de la forma canónica de: herramienta + versión, argumentos normalizados (rutas canonizadas, comando exacto, cwd, variables de entorno añadidas, host y método para red) y, para ediciones, el hash del contenido a escribir.
+- `allow_once` vale **solo** para ese digest y ese Run, y caduca (por defecto 10 min). Si el agente cambia un carácter, se pide de nuevo. El ToolHost recalcula el digest justo antes de ejecutar y lo compara.
+- `allow_session` y `allow_always` se guardan como **reglas con patrón explícito** (p. ej. `npm test` con cwd `<carpeta>`), mostradas al usuario antes de confirmar; nunca "permitir todo lo de esta herramienta" sin advertencia.
+- El diálogo lo renderiza la app (no texto del modelo) y muestra nivel N1/N2/N3, efectos, destino y si los datos salen del equipo.
+- El coordinador y los agentes no pueden aprobar ni crear reglas.
+
+## 7. Procesos hijos
+
+- Todo proceso N2 se lanza mediante `ProcessSupervisor`, que lo asigna a un **Windows Job Object** con `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`: al cancelar o cerrar la app **se termina el árbol completo**, incluidos nietos. Respaldo: `taskkill /T /F /PID`. **[PENDIENTE]** implementación (módulo nativo pequeño vs. utilidad empaquetada) al implementar R3 (básico) y R14 (completo).
+- Cancelación: señal suave (Ctrl+Break / cierre de stdin) → espera configurable → terminación del Job.
+- Límites del Job: memoria máxima por árbol (opcional), número de procesos activos.
+- Procesos huérfanos de una sesión anterior se detectan por registro de PID + hora de inicio y se ofrecen para terminar; **nunca se termina un proceso que la app no lanzó**, incluidos motores externos.
+
+## 8. Límites de recursos y salida
+
+| Límite | Valor por defecto (configurable) |
+|---|---|
+| Timeout de comando | 10 min (Code), 2 min (Work) |
+| Salida capturada por comando | 1 MB en memoria; el resto a archivo temporal referenciado |
+| Salida enviada al modelo | resumida/truncada según presupuesto de contexto |
+| Tamaño de archivo leído por herramienta | 2 MB (más con aprobación) |
+| Procesos N2 simultáneos por proyecto | 4 |
+| Disco temporal por Run | 1 GB |
+| Espacio libre mínimo en la unidad de datos | 2 GB (bajo ese umbral se pausan escrituras grandes; ver ALMACENAMIENTO.md) |
+
+## 9. Red
+
+- **N1**: `HttpClient` único con lista de hosts por proyecto/agente, aprobación para hosts nuevos, registro de destinos, proxy del sistema.
+- **N2 (terminal, MCP stdio, plugins, agentes externos)**: **la app no controla su red**. Se informa en la configuración del servidor/plugin y en cada aprobación. Mitigación futura: N3 o reglas del Firewall de Windows por programa (**[PENDIENTE]** requiere privilegios; V1).
+- MCP remoto: conexión desde el Core Host (N1), con OAuth y credenciales por emisor.
+
+## 10. Operaciones no idempotentes y recuperación
+
+- **Diario de operaciones** (`operation_journal`): antes de ejecutar una herramienta con efectos se escribe `intent` (digest, argumentos, checkpoint asociado); después `outcome`. Ambos en transacción SQLite.
+- Tras una caída, `intent` sin `outcome` = **estado incierto**. N1: la app verifica el estado real (p. ej. hash) y concilia. N2: **nunca** se repite automáticamente; el usuario elige marcar como hecha, reintentar con nueva aprobación o restaurar el checkpoint.
+
+## 11. Agentes externos
+
+- Son N2 salvo que el propio agente aporte sandbox. Si el adaptador lo permite (Codex app-server: políticas `readOnly`/`workspaceWrite` y aprobaciones `accept/decline`), sus solicitudes se **traducen a nuestra bandeja** y a nuestras reglas; la app nunca elige `dangerFullAccess` sin decisión explícita del usuario.
+- Si el adaptador no expone control de permisos, se presenta como "permisos completos del usuario" y requiere aceptación por proyecto.
+- Ninguna credencial de la app se pasa a un agente externo salvo la API key que el usuario asignó expresamente a ese adaptador.
+- **Revisión 3**: las solicitudes ACP `session/request_permission` y las aprobaciones de Codex se muestran en la bandeja con el agente, la tarea y el ámbito; el coordinador nunca las resuelve.
+- La app **nunca lee** archivos de credenciales o sesión de otros agentes (`.claude/.credentials.json`, `auth.json` de Codex, almacenamiento de OpenCode) ni **modifica** su configuración; la detección se limita a PATH y versión (INTEGRACIONES-AGENTES-EXTERNOS.md §6). Prueba automatizada en R4.
+- Al terminar cada turno de un agente externo, la app compara los archivos del ámbito concedido y alrededores (hashes) y marca en el `TaskResult` los **cambios fuera de ámbito** (RG-23).
+- El contexto que el coordinador comparte con un agente externo sale del control de la app: se muestra en el `TaskBrief` y, si el agente usa un proveedor cloud, se avisa al usuario.
+
+## 12. Secretos
+
+- Cifrado y descifrado solo en `main` (`safeStorage` es exclusivo del proceso main; se usa la API asíncrona porque la síncrona se retira en Electron 46). El Core Host pide el descifrado por un canal privado (SecretBroker), usa el valor y lo descarta. Ver PROVEEDORES-Y-MOTORES.md §7.
+- Procesos N2 con entorno filtrado: sin variables de la app con secretos; solo las que el usuario asignó a ese proceso.
+- Redacción automática en logs, auditoría y diagnóstico.
+
+## 13. Riesgos aceptables por fase
+
+| Riesgo | MVP técnico interno (solo Chris) | Antes de distribuir a terceros (Beta) |
+|---|---|---|
+| Sin N3 (aislamiento real) | Aceptable, con avisos N2 | Aceptable **solo** con avisos claros, aprobación de comandos por defecto y documentación pública del modelo de confianza |
+| Ventana TOCTOU residual en PathGuard | Aceptable | **Debe resolverse** (revalidación por handle) |
+| Terminación del árbol de procesos | `taskkill /T` aceptable | **Job Objects obligatorios** |
+| Red sin control en N2 | Aceptable | Aceptable con aviso documentado |
+| Binarios sin firmar | Aceptable | **No aceptable** (D-08) |
+| Fuses y `webPreferences` | Obligatorios desde R0 | Verificados automáticamente en CI sobre el binario empaquetado |
+| Plugins con código de terceros | No se instalan | No en beta; solo skills sin código o revisadas |
+| DPAPI en la misma sesión | Aceptable | Aceptable, documentado |
+| Auditoría y diario de operaciones | Desde R3 | Obligatorios |
+| Pruebas de seguridad (§14) | Parciales | Completas y verdes; revisión independiente |
+
+## 14. Pruebas de seguridad
+
+Path traversal y reparse points en Windows real (junction, symlink, mount point, hardlink, UNC, ADS, 8.3) incluida una carrera TOCTOU simulada; matriz de políticas y digests (un cambio mínimo invalida la aprobación); árbol de procesos (nietos terminados tras cancelar); límites de salida; fuzzing IPC; inspección de `webPreferences` y fuses en el binario empaquetado; corpus de prompt injection que verifica `ask/deny` por política; recuperación con `intent` sin `outcome`; SecretBroker inaccesible desde el renderer.

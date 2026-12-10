@@ -1,0 +1,16 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": false,
+    "declaration": false,
+    "declarationMap": false,
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@cas/protocol": ["../../packages/protocol/src"],
+      "@cas/persistence": ["../../packages/persistence/src"],
+      "@cas/ui": ["../../packages/ui/src"]
+    }
+  },
+  "include": ["src/main", "src/core-host", "src/shared"]
+}

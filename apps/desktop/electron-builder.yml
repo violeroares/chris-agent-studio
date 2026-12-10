@@ -1,0 +1,48 @@
+# electron-builder configuration (ADR-010 / D-06: NSIS per-user, unsigned in R0).
+# Packaging runs through tools/scripts/package-win.mjs, which provides the
+# repo-local pnpm shim (corepack) and disables certificate auto-discovery
+# unless CAS_SIGN=1 (HANDOFF §4.3.6: "NSIS sin firma (CAS_SIGN=0)").
+appId: dev.chrisagentstudio.desktop
+productName: Chris Agent Studio
+directories:
+  output: release
+asar: true
+# Native modules must live outside the asar archive (Electron cannot load
+# .node files from inside it; MODELO-DATOS.md §1: "asar con el .node
+# desempaquetado").
+asarUnpack:
+  - '**/*.node'
+# better-sqlite3 ships prebuilt NAPI binaries (win32-x64.node); no node-gyp
+# rebuild is needed or wanted (AVOID the Visual Studio toolchain requirement).
+npmRebuild: false
+files:
+  - out/**
+  - package.json
+  - '!**/*.map'
+  - '!**/{.DS_Store,Thumbs.db,desktop.ini}'
+# Production dependencies (@cas/*, better-sqlite3, zod, react, i18next) are
+# collected separately by electron-builder's pnpm collector (hoisted layout
+# supported since v26) and are not governed by the `files` patterns above.
+win:
+  target:
+    - nsis
+nsis:
+  # ADR-010 / D-06: per-user installation, no elevation.
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Chris Agent Studio
+  deleteAppDataOnUninstall: false
+# SEGURIDAD.md §4 (PV-03 verified against @electron/fuses 2.1.3 on Electron 45):
+# fuse names and states below. electron-builder flips them on the packaged
+# executable right before signing and embeds the asar integrity resource
+# (resedit, pure JS) because disableAsarIntegrity is not set.
+electronFuses:
+  runAsNode: false
+  enableCookieEncryption: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true

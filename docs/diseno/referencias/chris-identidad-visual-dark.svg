@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="540" viewBox="0 0 900 540">
+<rect width="900" height="540" rx="30" fill="#20211F"/>
+<g transform="translate(330 35) scale(2)"><path d="M88 29 C66 9 27 24 23 57 C18 91 54 111 85 92" fill="none" stroke="#EAE8E2" stroke-width="8" stroke-linecap="round"/><path d="M65 42 L89 60 L65 79 M49 45 L37 60 L49 75" stroke="#EAE8E2" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="450" y="330" text-anchor="middle" font-family="Segoe UI, sans-serif" font-weight="600" font-size="46" fill="#EAE8E2">Chris Agent Studio</text>
+<text x="450" y="380" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="24" fill="#A0B49C">Your agents. Your workspace. Your rules.</text>
+<g stroke="#666860" stroke-width="1"><circle cx="250" cy="460" r="29" fill="#20211F"/><circle cx="330" cy="460" r="29" fill="#282926"/><circle cx="410" cy="460" r="29" fill="#343531"/><circle cx="490" cy="460" r="29" fill="#EAE8E2"/><circle cx="570" cy="460" r="29" fill="#A5A59D"/><circle cx="650" cy="460" r="29" fill="#A0B49C"/></g></svg>

@@ -1,0 +1,13 @@
+node_modules/
+dist/
+out/
+release/
+build/
+coverage/
+playwright-report/
+test-results/
+pnpm-lock.yaml
+docs/diseno/prototipos/*.html
+docs/
+agent-orchestrator/
+*.log

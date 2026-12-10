@@ -1,0 +1,55 @@
+# --- Núcleo experimental (referencia local, fuera del repositorio; decisión Chris D-15/ADR-035) ---
+agent-orchestrator/
+
+# --- Dependencias ---
+node_modules/
+.pnpm-store/
+
+# --- Builds y distribución ---
+dist/
+out/
+release/
+build/
+*.tsbuildinfo
+
+# --- Cachés y temporales ---
+.cache/
+.vite/
+*.log
+tmp/
+temp/
+
+# --- Bases de datos locales de ejecución ---
+*.db
+*.sqlite
+*.sqlite3
+data/
+
+# --- Logs locales ---
+logs/
+npm-debug.log*
+pnpm-debug.log*
+
+# --- Credenciales, secretos y archivos de entorno privados ---
+.env
+.env.*
+*.local
+*.pem
+*.key
+credentials/
+secrets/
+
+# --- Herramientas de pruebas ---
+coverage/
+playwright-report/
+test-results/
+blob-report/
+
+# --- Editor / SO ---
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store

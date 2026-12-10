@@ -1,0 +1,36 @@
+{
+  "name": "@cas/desktop",
+  "productName": "Chris Agent Studio",
+  "version": "0.0.1",
+  "private": true,
+  "license": "UNLICENSED",
+  "description": "Chris Agent Studio desktop app: thin main, sandboxed preload, React renderer and Core Host in utilityProcess.",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "preview": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "package": "node ../../tools/scripts/package-win.mjs"
+  },
+  "dependencies": {
+    "@cas/persistence": "workspace:*",
+    "@cas/protocol": "workspace:*",
+    "@cas/ui": "workspace:*",
+    "better-sqlite3": "^13.2.0",
+    "i18next": "^27.2.11",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-i18next": "^18.0.3"
+  },
+  "devDependencies": {
+    "@electron/fuses": "^2.1.3",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "45.7.0",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "vite": "^8.4.2"
+  }
+}

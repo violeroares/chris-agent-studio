@@ -1,0 +1,30 @@
+packages:
+  - apps/*
+  - packages/*
+
+# pnpm 12 reads install settings from this file; .npmrc `node-linker` is
+# ignored by pnpm >= 12 (verified 2026-12-10: effective layout was `isolated`
+# despite .npmrc declaring hoisted). Hoisted layout is kept deliberately:
+# electron-builder packaging (R0.7) and native-module resolution are most
+# reliable with a flat npm-like tree.
+nodeLinker: hoisted
+
+# pnpm >= 10.26 gates dependency lifecycle scripts via allowBuilds.
+# Current reality (verified 2026-12-10 with electron@45.7.0 / better-sqlite3@13.2.0):
+# - electron >= 42 has NO postinstall (RFC #22 supply-chain hardening): the
+#   binary downloads on demand the first time the `electron` bin or package
+#   is used, or explicitly via the `install-electron` bin. No build needed.
+# - better-sqlite3 v13 ships bundled prebuilds (prebuilds/*.node) and has no
+#   install script. No build needed.
+# - electron-winstaller DOES run a build script (selects its bundled 7-Zip arch).
+# - esbuild is not currently in the tree.
+# Entries are kept (harmless) so future version bumps that reintroduce scripts
+# do not fail the install under strict build gating.
+minimumReleaseAgeExclude:
+  - electron@45.7.0
+
+allowBuilds:
+  better-sqlite3: true
+  electron: true
+  electron-winstaller: true
+  esbuild: true

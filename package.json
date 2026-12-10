@@ -1,0 +1,46 @@
+{
+  "name": "chris-agent-studio",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Chris Agent Studio — Desktop workspace for local and cloud AI agents. Your agents. Your workspace. Your rules.",
+  "license": "UNLICENSED",
+  "packageManager": "pnpm@12.28.0",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "dev": "corepack pnpm build:packages && corepack pnpm --filter @cas/desktop dev",
+    "build": "corepack pnpm build:packages && corepack pnpm --filter @cas/desktop build",
+    "build:packages": "tsc -b tsconfig.pkg.json",
+    "typecheck": "tsc -b tsconfig.pkg.json && tsc -p tsconfig.tests.json && corepack pnpm --filter @cas/desktop typecheck",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test --config e2e/playwright.config.ts",
+    "deps:check": "depcruise --config .dependency-cruiser.cjs apps packages e2e tools",
+    "licenses:check": "node tools/scripts/check-licenses.mjs",
+    "check": "corepack pnpm lint && corepack pnpm typecheck && corepack pnpm deps:check && corepack pnpm licenses:check && corepack pnpm test",
+    "package:win": "corepack pnpm build && corepack pnpm --filter @cas/desktop package",
+    "verify:fuses": "node tools/scripts/verify-fuses.mjs",
+    "verify:packaged": "node tools/scripts/verify-packaged.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.65.2",
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "^24.10.1",
+    "dependency-cruiser": "^18.9.1",
+    "eslint": "^10.16.0",
+    "eslint-config-prettier": "^10.2.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
+    "jsdom": "^31.0.1",
+    "prettier": "^3.10.2",
+    "typescript": "5.9.3",
+    "typescript-eslint": "^8.75.0",
+    "vitest": "^5.1.2"
+  }
+}

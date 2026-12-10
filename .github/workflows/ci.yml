@@ -1,0 +1,35 @@
+# CI preparation for Chris Agent Studio.
+# NOTE (R0): no remote repository exists yet; this workflow is dormant infrastructure
+# (docs/arquitectura/HANDOFF.md §4.3.8: "CI de Windows si existe el repositorio remoto").
+# It must not be triggered until Chris approves a remote repository.
+name: ci
+
+on:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Enable corepack
+        run: corepack enable
+      - name: Install (frozen lockfile)
+        run: corepack pnpm install --frozen-lockfile
+      - name: Check (lint + typecheck + deps + licenses + unit tests)
+        run: corepack pnpm check
+      - name: Build
+        run: corepack pnpm build
+      - name: E2E
+        run: corepack pnpm test:e2e
+      - name: Package (unsigned NSIS)
+        env:
+          CAS_SIGN: '0'
+        run: corepack pnpm package:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: release/*.exe

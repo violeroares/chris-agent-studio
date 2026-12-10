@@ -1,0 +1,16 @@
+{
+  "name": "@cas/persistence",
+  "version": "0.0.1",
+  "private": true,
+  "license": "UNLICENSED",
+  "description": "Local persistence: SQLite behind a driver port (better-sqlite3 with node:sqlite fallback), migrations and typed repositories.",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "dependencies": {
+    "@cas/protocol": "workspace:*",
+    "better-sqlite3": "^13.2.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0"
+  }
+}

@@ -1,0 +1,1194 @@
+/* Chris Agent Studio — V2.2 shell styles + R0-UX revision (post-V2.2).
+ * Adapted from the approved prototype (docs/diseno/prototipos/claude-v2.html).
+ * Theme color variables (--bg, --side, --ink, ...) are applied at runtime by
+ * theme.ts from the approved tokens in @cas/ui (single source of truth);
+ * this file keeps only the static design tokens and layout rules.
+ * R0-UX changes: 104 px welcome logo, compact mode selector in the sidebar
+ * (header fallback when collapsed/hidden), adaptive sidebar with overlay on
+ * narrow windows, functional resize handle, settings-owned theme selector and
+ * original empty-state illustrations.
+ * R0-UX.2 changes: integrated top bar (no strip, no border, no brand mark),
+ * runtime font variables (--f-ui/--f-response/--f-code/--code-size, written by
+ * appearance.ts from @cas/ui stacks), motion preferences via data-motion and
+ * the settings customization controls (native selects, groups, preview).
+ * R0-UX.3 changes: settings becomes a modal over the current screen (no
+ * route): dimmed background with functional drag regions and native controls,
+ * dialog with internal category navigation, rows with name+description left
+ * and control right, subtle separators, no cards. */
+
+:root {
+  --f-serif:
+    'Sitka Heading', 'Sitka Text', 'Iowan Old Style', Charter, 'Bitstream Charter', Cambria, Georgia, serif;
+  --f-sans:
+    'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
+  --f-mono: 'Cascadia Code', 'Cascadia Mono', Consolas, 'SFMono-Regular', ui-monospace, Menlo, monospace;
+  /* Role variables: defaults mirror the "default" stacks; appearance.ts
+   * overwrites them inline from @cas/ui UI_FONT_STACKS/CODE_FONT_STACKS. */
+  --f-ui: var(--f-sans);
+  --f-response: var(--f-sans);
+  --f-code: var(--f-mono);
+  --code-size: 13px;
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --r-pill: 999px;
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 20px;
+  --s6: 24px;
+  --s7: 32px;
+  --s8: 40px;
+  --s9: 56px;
+  --t-fast: 120ms;
+  --t-med: 200ms;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --sbw: 264px;
+  --tbh: 46px;
+  --wcw: 138px; /* three native window controls of 46 px (titleBarOverlay) */
+}
+
+* {
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font: 14px/1.5 var(--f-ui);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 0;
+}
+
+svg {
+  flex: none;
+}
+
+::selection {
+  background: var(--acc-soft);
+}
+
+:focus {
+  outline: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: 10px;
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--ink3);
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.serif {
+  font-family: var(--f-serif);
+  font-weight: 500;
+  letter-spacing: -0.005em;
+}
+
+.muted {
+  color: var(--ink2);
+}
+
+.faint {
+  color: var(--ink3);
+}
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.ic {
+  width: 18px;
+  height: 18px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ic.sm {
+  width: 15px;
+  height: 15px;
+}
+
+.ic.xs {
+  width: 13px;
+  height: 13px;
+}
+
+/* ---------- Structure (V2.2: full-height sidebar, header to its right) ---------- */
+
+.app {
+  display: flex;
+  flex-direction: row;
+  height: 100%;
+  position: relative;
+  overflow: hidden;
+}
+
+.sb {
+  width: var(--sbw);
+  flex: none;
+  background: var(--side);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  container-type: inline-size;
+  transition:
+    width var(--t-med) var(--ease),
+    transform var(--t-med) var(--ease),
+    box-shadow var(--t-med);
+}
+
+.sb.col {
+  width: 56px;
+}
+
+/* Auto-hidden on narrow windows (DESIGN-SYSTEM.md §12): the manual
+ * preference is untouched; the header takes over the navigation controls. */
+.sb.hid {
+  width: 0;
+  visibility: hidden;
+  transition:
+    width var(--t-med) var(--ease),
+    visibility 0s linear var(--t-med);
+}
+
+/* Floating overlay while the window is narrow. */
+.sb.over {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  height: 100%;
+  z-index: 30;
+  width: min(var(--sbw), calc(100vw - 56px));
+  box-shadow: var(--shadow);
+  border-right: 1px solid var(--line);
+  animation: sbIn var(--t-med) var(--ease);
+}
+
+@keyframes sbIn {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: none;
+  }
+}
+
+.sb-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 29;
+  background: rgba(20, 20, 18, 0.22);
+  animation: scrimIn var(--t-med) var(--ease);
+}
+
+.t-dark .sb-scrim {
+  background: rgba(0, 0, 0, 0.42);
+}
+
+@keyframes scrimIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.sb-head {
+  height: var(--tbh);
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px;
+  border-bottom: 1px solid transparent;
+}
+
+.sb.col .sb-head {
+  justify-content: center;
+  padding: 0;
+  gap: 0;
+}
+
+.sb.col .nav-ctl-sb .nc-hist {
+  display: none;
+}
+
+/* Narrow sidebar (200-240 px): drop back/forward so the row never overflows. */
+@container (max-width: 240px) {
+  .sb-head .nc-hist {
+    display: none;
+  }
+}
+
+.nav-ctl {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.nav-ctl .ib {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+}
+
+.nav-ctl .ib .ic {
+  width: 20px;
+  height: 20px;
+}
+
+.nav-ctl .ib[disabled] {
+  opacity: 0.38;
+}
+
+.nav {
+  padding: 4px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ni {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--r-md);
+  color: var(--ink);
+  font-size: 14px;
+  width: 100%;
+  text-align: left;
+  white-space: nowrap;
+  position: relative;
+  transition: background var(--t-fast);
+}
+
+.ni:hover:not([disabled]) {
+  background: var(--hover);
+}
+
+/* R0-UX.2: pressed state distinct from hover (quiet press wash). */
+.ni:active:not([disabled]) {
+  background: var(--press);
+}
+
+/* Selected/current (DESIGN-SYSTEM.md §4): soft ink wash + full-ink text,
+ * never a colored border. */
+.ni[aria-current='page'] {
+  background: var(--sel);
+  font-weight: 500;
+}
+
+.ni .ic {
+  color: var(--ink2);
+}
+
+.ni[aria-current='page'] .ic {
+  color: var(--ink);
+}
+
+.ni[disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ni-more {
+  padding-left: 22px;
+}
+
+.sb.col .ni {
+  justify-content: center;
+  padding: 0;
+}
+
+.sb.col .ni span {
+  display: none;
+}
+
+.sb-scroll {
+  flex: 1;
+  overflow: auto;
+  padding: 8px 8px 12px;
+  min-height: 0;
+}
+
+.sb.col .sb-scroll {
+  display: none;
+}
+
+.sb-sec {
+  font-size: 12px;
+  color: var(--ink2s);
+  padding: 14px 10px 6px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sb-empty {
+  margin: 0;
+  padding: 4px 10px;
+  font-size: 12.5px;
+  color: var(--ink2s);
+}
+
+.me {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.me .who {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: var(--r-md);
+  padding: 4px;
+  margin: -4px;
+  text-align: left;
+  min-width: 0;
+}
+
+.sb.col .me {
+  justify-content: center;
+  padding: 10px 0;
+}
+
+.sb.col .me .who-text,
+.sb.col .me .ib {
+  display: none;
+}
+
+.who-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+  min-width: 0;
+}
+
+.who-text b {
+  font-weight: 500;
+  font-size: 13.5px;
+}
+
+.who-text small {
+  font-size: 12px;
+}
+
+.av {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--bg);
+  flex: none;
+  font-family: var(--f-serif);
+}
+
+/* ---------- Main area ---------- */
+
+/* Resize handle between sidebar and main area (R0-UX: functional).
+ * States: hover = quiet ink tint, drag = accent, keyboard focus = the global
+ * focus-visible ring. No permanent green. */
+.rz-v {
+  flex: none;
+  width: 1px;
+  background: var(--line);
+  height: 100%;
+  position: relative;
+  z-index: 3;
+  cursor: col-resize;
+  transition: background var(--t-fast);
+}
+
+.rz-v::after {
+  content: '';
+  position: absolute;
+  inset: 0 -4px;
+}
+
+.rz-v:hover {
+  background: var(--ink3);
+}
+
+.rz-v.drag {
+  background: var(--acc);
+}
+
+.win-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.win-main > .tb {
+  height: var(--tbh);
+  flex: none;
+}
+
+.win-main > .body {
+  flex: 1;
+  min-height: 0;
+}
+
+/* R0-UX.2: the top bar is visually integrated with the content background —
+ * no separate strip, no bottom border, no brand mark. It remains the window
+ * drag region and hosts the native controls (titleBarOverlay, top-right). */
+.tb {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 6px;
+  background: transparent;
+  user-select: none;
+  position: relative;
+  z-index: 5;
+}
+
+.tb-left {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tb-right {
+  flex: 0 0 auto;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+}
+
+.wc-spacer {
+  width: var(--wcw);
+  height: 100%;
+  flex: none;
+}
+
+.ib {
+  width: 32px;
+  height: 32px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: var(--r-sm);
+  color: var(--ink2);
+  transition:
+    background var(--t-fast),
+    color var(--t-fast);
+  flex-shrink: 0;
+}
+
+.ib:hover:not([disabled]) {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.ib:active:not([disabled]) {
+  background: var(--press);
+}
+
+.ib[disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ib.sm {
+  width: 28px;
+  height: 28px;
+}
+
+.tb .ib {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+}
+
+.tb .ib .ic {
+  width: 20px;
+  height: 20px;
+}
+
+/* Fold control of the header while the floating overlay is open. */
+.nav-ctl-tb .nc-tg[data-over='true'] {
+  background: var(--sel);
+  color: var(--ink);
+}
+
+/* ---------- Segmented controls ---------- */
+
+.seg {
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  background: var(--press);
+  border-radius: var(--r-md);
+  flex-shrink: 0;
+}
+
+.seg button {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 7px;
+  font-size: 13px;
+  color: var(--ink2);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  transition:
+    background var(--t-fast),
+    color var(--t-fast);
+}
+
+.seg button:hover {
+  color: var(--ink);
+}
+
+.seg button[aria-pressed='true'] {
+  background: var(--bg);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.t-dark .seg button[aria-pressed='true'] {
+  background: var(--raise);
+}
+
+.seg .ic {
+  width: 16px;
+  height: 16px;
+}
+
+/* Compact icon-only mode selector (R0-UX): sidebar top row and, as a
+ * fallback, the header when the sidebar is collapsed or hidden. */
+.mseg button {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  justify-content: center;
+}
+
+.mseg .ic {
+  width: 18px;
+  height: 18px;
+}
+
+/* Active mode: raised card + accent glyph — clearly identifiable without
+ * any permanent green border. */
+.mseg button[aria-pressed='true'] .ic {
+  color: var(--acc);
+}
+
+.mseg-sb {
+  margin-left: auto;
+}
+
+/* Theme selector in Settings > Appearance. */
+.theme-seg button {
+  height: 34px;
+  padding: 0 14px;
+}
+
+.theme-seg .ic {
+  width: 18px;
+  height: 18px;
+}
+
+/* ---------- Content ---------- */
+
+.body {
+  display: flex;
+  min-height: 0;
+  position: relative;
+}
+
+.center {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.main {
+  flex: 1;
+  overflow: auto;
+  min-height: 0;
+  position: relative;
+  container-type: inline-size;
+}
+
+.page {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 40px clamp(20px, 4vw, 56px) 80px;
+}
+
+.ph {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--s4);
+  margin-bottom: var(--s5);
+  flex-wrap: wrap;
+}
+
+.ph h1 {
+  font: 500 32px/1.1 var(--f-serif);
+  margin: 0;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 48px 20px;
+  gap: 14px;
+  color: var(--ink2);
+}
+
+.empty p {
+  margin: 0;
+  max-width: 44ch;
+}
+
+/* Original empty-state illustration (R0-UX): 96 px, theme-token colors. */
+.empty .ill {
+  width: 96px;
+  height: 96px;
+}
+
+@container (max-width: 480px) {
+  .empty .ill {
+    width: 80px;
+    height: 80px;
+  }
+}
+
+/* ---------- Settings modal (R0-UX.3) ---------- */
+
+/* Dimmed app background. The drag regions and the native Windows controls
+ * stay functional: the top bar and the sidebar render above the dim with
+ * their own filter (.app.set-open rules in the drag-region section). */
+.set-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  background: rgba(20, 20, 18, 0.3);
+  animation: scrimIn var(--t-med) var(--ease);
+}
+
+.t-dark .set-scrim {
+  background: rgba(0, 0, 0, 0.45);
+}
+
+/* Centering overlay: outside the dialog, pointer events fall through to the
+ * raised drag strips and to the scrim below (no close-on-scrim-click: the
+ * modal closes with its button or Escape, per R0-UX.3). */
+.set-modal {
+  position: absolute;
+  inset: 0;
+  z-index: 44;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--s6);
+  pointer-events: none;
+}
+
+.set-dialog {
+  pointer-events: auto;
+  width: min(920px, 100%);
+  max-height: min(680px, 100%);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  container-type: inline-size;
+  animation: dlgIn var(--t-med) var(--ease);
+}
+
+@keyframes dlgIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Own header: title + close button; window drag region. */
+.set-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  height: 52px;
+  padding: 0 var(--s4) 0 var(--s6);
+  border-bottom: 1px solid var(--line);
+}
+
+.set-title {
+  font-size: 19px;
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+}
+
+.set-close {
+  flex: none;
+}
+
+/* Body: internal category navigation | content panel. */
+.set-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.set-nav {
+  flex: none;
+  width: 208px;
+  padding: var(--s4) var(--s3);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+}
+
+.set-cat {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  height: 34px;
+  padding: 0 var(--s3);
+  border-radius: var(--r-md);
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink2);
+  text-align: left;
+  transition:
+    background var(--t-fast),
+    color var(--t-fast);
+}
+
+.set-cat:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.set-cat[aria-selected='true'] {
+  background: var(--sel);
+  color: var(--ink);
+}
+
+.set-cat .ic {
+  width: 17px;
+  height: 17px;
+}
+
+/* Narrow dialogs: a category select replaces the side navigation. */
+.set-cat-select-row {
+  display: none;
+  flex: none;
+  align-items: center;
+  gap: var(--s3);
+  padding: var(--s4) var(--s5) 0;
+}
+
+.set-cat-select-row .sel {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Content panel: vertical scrolling independent from the dialog. */
+.set-panel {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--s5) var(--s6) var(--s6);
+}
+
+@container (max-width: 620px) {
+  .set-nav {
+    display: none;
+  }
+
+  .set-cat-select-row {
+    display: flex;
+  }
+
+  .set-body {
+    flex-direction: column;
+  }
+}
+
+.set-cat-title {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 0 0 var(--s4);
+}
+
+/* Sections and rows (R0-UX.3): name + description left, control right,
+ * subtle separators, no cards and no unnecessary borders. */
+.set-section {
+  margin: 0 0 var(--s5);
+}
+
+.set-section:last-child {
+  margin-bottom: 0;
+}
+
+.set-section-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink2s);
+  letter-spacing: 0.01em;
+  margin: 0 0 var(--s2);
+}
+
+.set-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  flex-wrap: wrap;
+  padding: var(--s3) 0;
+}
+
+.set-row + .set-row {
+  border-top: 1px solid var(--line2);
+}
+
+.set-row-text {
+  flex: 1 1 220px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.set-row-name {
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.set-row-desc {
+  font-size: 12.5px;
+}
+
+.set-row-control {
+  flex: 0 1 auto;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  max-width: 100%;
+}
+
+/* Narrow dialogs (high zoom included): the base .seg never shrinks, so
+ * settings segments opt into shrinking and wrap instead of overflowing the
+ * panel horizontally. */
+.set-row-control .seg {
+  flex-wrap: wrap;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.set-row-control.wide {
+  flex: 1 1 100%;
+  margin-left: 0;
+}
+
+.set-row-control.wide .preview {
+  flex: 1;
+}
+
+/* Native select (R0-UX.2): system-rendered options, styled shell. */
+.sel {
+  height: 34px;
+  min-width: 200px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  transition: border-color var(--t-fast);
+}
+
+.sel:hover {
+  border-color: var(--ink3);
+}
+
+/* Secondary button (R0-UX.2): quiet wash, monotonic hover/press feedback. */
+.btn {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: var(--r-md);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background var(--t-fast);
+}
+
+.btn.sec {
+  background: var(--hover);
+}
+
+.btn.sec:hover {
+  background: var(--sel);
+}
+
+.btn.sec:active {
+  background: var(--press);
+}
+
+/* Typography preview (R0-UX.2): rendered with the selected code font/size.
+ * R0-UX.3: the min width yields to the panel so narrow dialogs never
+ * overflow horizontally (high zoom included). */
+.preview {
+  flex: 1;
+  min-width: min(240px, 100%);
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--f-code);
+  font-size: var(--code-size);
+  line-height: 1.5;
+}
+
+/* ---------- Home (welcome) ---------- */
+
+.home {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 40px 24px 64px;
+}
+
+/* R0-UX: 104 px welcome logo (R0-UX.2: the header no longer carries a brand mark). */
+.home .logo-big {
+  width: 104px;
+  height: 104px;
+  color: var(--ink);
+  margin-bottom: 22px;
+  flex: none;
+}
+
+@container (max-width: 760px) {
+  .home .logo-big {
+    width: 88px;
+    height: 88px;
+    margin-bottom: 20px;
+  }
+}
+
+@container (max-width: 560px) {
+  .home .logo-big {
+    width: 72px;
+    height: 72px;
+    margin-bottom: 16px;
+  }
+}
+
+@media (max-height: 720px) {
+  .home .logo-big {
+    width: 88px;
+    height: 88px;
+    margin-bottom: 18px;
+  }
+}
+
+@media (max-height: 560px) {
+  .home .logo-big {
+    width: 72px;
+    height: 72px;
+    margin-bottom: 14px;
+  }
+}
+
+.home h1 {
+  font: 400 clamp(30px, 3.2vw, 42px)/1.1 var(--f-serif);
+  margin: 0 0 6px;
+  text-align: center;
+  letter-spacing: -0.01em;
+}
+
+.home .sub {
+  color: var(--ink2);
+  margin: 0 0 28px;
+  text-align: center;
+}
+
+.tagline {
+  margin: 48px 0 0;
+  font-size: 12px;
+}
+
+/* ---------- Drag regions (frameless window) ---------- */
+
+.tb,
+.sb-head,
+.set-head {
+  -webkit-app-region: drag;
+}
+
+.tb button,
+.tb .seg,
+.tb a,
+.sb-head button,
+.sb-head .seg,
+.set-head button {
+  -webkit-app-region: no-drag;
+}
+
+/* While the settings modal is open (R0-UX.3) the drag regions and the native
+ * Windows controls stay functional: the top bar and the sidebar render above
+ * the dim (their own filter keeps them visually attenuated) and everything
+ * behind the dialog is inert to pointer and keyboard. */
+.app.set-open .tb {
+  position: relative;
+  z-index: 42;
+  filter: brightness(0.82);
+}
+
+.app.set-open .tb .ib,
+.app.set-open .tb .seg,
+.app.set-open .tb a {
+  pointer-events: none;
+}
+
+.app.set-open .sb {
+  z-index: 42;
+  filter: brightness(0.82);
+}
+
+.app.set-open .sb > *:not(.sb-head) {
+  pointer-events: none;
+}
+
+/* The sidebar header stays a drag region, but its controls are inert while
+ * the modal is open (the drag itself is unaffected). */
+.app.set-open .sb-head button,
+.app.set-open .sb-head .seg {
+  pointer-events: none;
+}
+
+/* Motion preferences (R0-UX.2, data-motion on <html>):
+ * - "system": follow the OS (media query below);
+ * - "reduced": force reduced motion regardless of the OS;
+ * - "normal": keep motion even when the OS asks for reduced. */
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion='normal']) .sb,
+  html:not([data-motion='normal']) .ib,
+  html:not([data-motion='normal']) .ni,
+  html:not([data-motion='normal']) .rz-v,
+  html:not([data-motion='normal']) .set-cat {
+    transition: none !important;
+  }
+  html:not([data-motion='normal']) .sb.over,
+  html:not([data-motion='normal']) .sb-scrim,
+  html:not([data-motion='normal']) .set-scrim,
+  html:not([data-motion='normal']) .set-dialog {
+    animation: none !important;
+  }
+}
+
+html[data-motion='reduced'] .sb,
+html[data-motion='reduced'] .ib,
+html[data-motion='reduced'] .ni,
+html[data-motion='reduced'] .rz-v,
+html[data-motion='reduced'] .set-cat {
+  transition: none !important;
+}
+
+html[data-motion='reduced'] .sb.over,
+html[data-motion='reduced'] .sb-scrim,
+html[data-motion='reduced'] .set-scrim,
+html[data-motion='reduced'] .set-dialog {
+  animation: none !important;
+}

@@ -1,0 +1,20 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": false,
+    "declaration": false,
+    "declarationMap": false,
+    "noEmit": true,
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "baseUrl": ".",
+    "paths": {
+      "@cas/protocol": ["../../packages/protocol/src"],
+      "@cas/persistence": ["../../packages/persistence/src"],
+      "@cas/ui": ["../../packages/ui/src"]
+    }
+  },
+  "include": ["src/renderer", "src/preload", "src/shared"]
+}

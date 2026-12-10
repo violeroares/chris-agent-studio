@@ -1,0 +1,12 @@
+{
+  "name": "@cas/protocol",
+  "version": "0.0.1",
+  "private": true,
+  "license": "UNLICENSED",
+  "description": "Studio Protocol: typed contracts, Zod schemas, events, errors and transport-agnostic client.",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "dependencies": {
+    "zod": "^4.6.7"
+  }
+}

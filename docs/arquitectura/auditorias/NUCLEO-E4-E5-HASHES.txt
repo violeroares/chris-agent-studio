@@ -1,0 +1,76 @@
+# Inventario SHA-256 del núcleo E4+E5 — 2026-12-10
+# Excluidos: node_modules/, dist/ y metadatos de Git. 70 archivos.
+# Original: D:\IA\Basalt-Coding-Test\agent-orchestrator
+# Copia:    C:\Users\viole\source\repos\chris-agent-studio\agent-orchestrator
+# Resultado: los 70 hashes coinciden (diff vacío). La copia es idéntica al original.
+
+5d1074ac7109649947fa6c34659f2bc23a16f3af0620f912139725e4167722b3  ./AGENTS.md
+08d983accb51a311c2f148879522744d0287e293fca2d03086724f668fb5bca8  ./README.md
+d24d59785c5ff4464ccbf3f668cd505d683e509b9854ed127753268d3d052871  ./docs/ARQUITECTURA.md
+2d44990425075b6a02776777c7b12f50babdc13ae25a4f3416726ce0e3061dfe  ./docs/DECISIONES-TECNICAS.md
+171473977a7be3a0ec6cc4fee7aaf055999e114dd395d7bb3255af450e161167  ./docs/ENTORNO-DE-PRUEBAS.md
+b8b5197aaa55f3176d51b48c4ea3693eb1c40437daa6de8eced27fcf3bb7a70b  ./docs/ESTADO-ACTUAL.md
+51e9645bb82dfa6aa07011173ff15070f84b56412dd2cc105fa8c7bc4c69349b  ./docs/HANDOFF.md
+27ac3194c246d5266dba2d6ff6fbcb7db35f0b5f29bad753eb31c03b22190bae  ./docs/README.md
+22ccc87a4b594ad1bc3a85d2288a72b6d320e08f19b26d7506c459666e2415d0  ./docs/REQUERIMIENTOS.md
+86ba078cbdbecda65bac2e6cc94c3625cbc3325a3c8c411519c50b73f35bbfde  ./docs/ROADMAP.md
+7f7526222c8155c50a5e0713cc101bb757503bfa3f82e0ac19b8866e6bae8e8a  ./docs/etapas/E0-INSTALACION-BASALT.md
+a04359f5c5b022a92c660275aa18ea6e3f3ee9eea0776430f6e1f45ff60a021a  ./docs/etapas/E1-RENDIMIENTO-Y-CONTEXTO.md
+62b42108599ef856631e4c15dcb4056167b73b2c5d6647c07c917d26b262f428  ./docs/etapas/E2-INTEGRACION-OPENCODE.md
+462f3fc2538d8a6db901482a9c4db41485908c20a55594041d03f3b1fb5d9eee  ./docs/etapas/E3-CALCULADORA.md
+45bf58d6ad96aac64ecde2d1eeba38bad8879a1ac60054f38044f8909720b365  ./docs/etapas/E4-ORQUESTADOR-MULTIAGENTE.md
+3a13d72939802216c835433d5c743c1917736f3e2d03fa8e05af841ed5721d8d  ./docs/etapas/E5-CONTEXT-MANAGER.md
+dfad1035ccab1d097d543a9f0805dd6faad2c7ea917a1ee89371418daff4a515  ./docs/evidencias/2026-12-09-calculadora.log
+ba9083373d5d8263335ec0e47d6e6e6376494d560cfce6e85f5d905f7a905ccc  ./docs/evidencias/2026-12-09-entorno.log
+787bd2f8aa8b4832fecf12e7caa6cfe52db49f463bead5b8d8a978f0b7c6a46a  ./docs/evidencias/2026-12-09-orchestrator-suite.log
+7435e7198b6935a24c5f0a7e4b06816d1bd015b8174339488b3a21ed65c3c177  ./docs/evidencias/2026-12-09-typecheck.log
+cacdcb87fef16b02eb0d9d6d3ec4f5dc63ba163aed84e5da87d7a1d53a3232fc  ./docs/evidencias/README.md
+d28fda1e31ac476a30f6f39b48ad507f19bba637095d02e74624bf96acbe0831  ./package-lock.json
+68b6f1a78c13eb7c2ff6aabd020885500b396ac7dbd17c4e28d734a594fdc513  ./package.json
+4b21495febcb7ef6a9ab0d9dd28a2864258235aaf4ae071e748bdd77c05bc50d  ./src/adapters/inference-adapter.ts
+bc73a0bb1c76c2f1f01ba0c33c2b633fd3672b207bfff5350fea8f791a477ed4  ./src/adapters/openai-compatible.ts
+d913471e121f760e2ed93ae7b00d84b961d01f8d7c65b3ecd0cfd46661361903  ./src/adapters/simulated-adapter.ts
+f1370bfcc1c17d9f88896699d32e97f145f8f794f1adc7ae190a64c07d5557a4  ./src/context/budget.ts
+6948eba085d06a6bb91da24909d90045142f2a43d93b7deacc098bbdc6b81dad  ./src/context/config.ts
+7c96c8e7bd9e65be028fac7b9c9757691c687a86bb158e77ce1db2967ebfabd7  ./src/context/context-manager.ts
+686df89275fe56832ab030222e3a360c56f3d801abb4e18df80275e53254ea65  ./src/context/index.ts
+db27cb49e1beddecacc329e889ab9462a1005f9976990a2b21ece0e727fdad60  ./src/context/store.ts
+b5e76599b60ae954dde4b38dfebbee1fadaddfff5b9828ab8f6b25727c05610b  ./src/context/summary.ts
+229aefb0a8bd5f6c4d26aaf9bddc5208ecb3ca150ddef639164306c49239f70e  ./src/context/token-counter.ts
+1f72534392d9b0aa868f2edd0bab080a1cc0c2724544ac2106d518b3701c4390  ./src/context/types.ts
+955839d654b184f887171e4e948ac98c27f1de764be33acc0cdfcf070ee68657  ./src/conversation.ts
+841dcfff479f011016fa12260fb1d94e8f1b648e5ebc78b7ef0896b8028efb92  ./src/errors.ts
+a121e57897de4c11159f2d042bca21e12e17e7278fec88e9de2b646db39dd90e  ./src/events.ts
+402d4122ece41a589ddfc2456257ddee220065b0081caf1685bd33210ac628e9  ./src/index.ts
+4d4f95706756ace10fe5c54c09cd3cb86c52f25c2395585aee433bcceed599b8  ./src/orchestrator.ts
+9bb9265c190fc3e1257cdfa59a355f0d22b0a505ff5045e03d6dd70418b58e39  ./src/registry.ts
+8f53ba82ed0810e5c48e2290993203937ca291a47be7298fa0c2612cad75e927  ./src/scheduler.ts
+43535bd1253229bfbbd5d96e5551cec5b6a1d3cf36b3562f43ce936e55854f47  ./src/semaphore.ts
+4143d6220f4b7ec992eed2853662acc21a54b95c03ba663806b9aeffdc6a758f  ./src/types.ts
+84718e7b555b317384459c9191c76d680074baa6d615563c97725c584cd877ca  ./src/utils.ts
+1087e27e250b66e643fda70ab102b04f8aa27a8ef4829375b816986f85e16ae7  ./test/cancellation.test.ts
+ba1b72237b840252bbc918533b343bc4532da900eda7046828cd42a1555953af  ./test/cloud-parallelism.test.ts
+8158a8dafe7aba9304a8436d3df916947952ed7325d0d6b5080084c9c73dd771  ./test/context-budget.test.ts
+c6bdcc35b45e3a1ee4fce184a081975364573b907c28a7d9cfc35c6b413fe16d  ./test/context-compaction.test.ts
+b89dd8b704110c50bea06d14ce941e937b7cb93a6f653020f79f796e7d16face  ./test/context-concurrency.test.ts
+f423e729c62a3d5d878c6cfd048fc751e22deebb543fae34bd8169771ebe1ab9  ./test/context-events.test.ts
+2d5e7322438c1e237e72b5f1f1ee1469c1d807d6f63f97f4004f88c1c8841130  ./test/context-helpers.ts
+744ee6cab8833b4afe1be7081aff2fef1d50ecc2bf8c723a3c21d52a5a65592a  ./test/context-independence.test.ts
+5f6deedc08d9355e1e4e94b96ee878f92422fedcacf40e1c2f0f8b19a706c689  ./test/context-integration.test.ts
+7b8f27255f6ef43f34e83aa54f0987de01176781deabc401bbb4528fa0dfc5a7  ./test/context-store.test.ts
+8739551250a3565150f5864ec2816e6fd30c82b2e0bed985cdfd327338cea7a3  ./test/context-stress.test.ts
+afa3ad5317f203c434ee90372eae545a06cb9993b3fea514e64ac7ae6a0a4913  ./test/conversation-independence.test.ts
+461cd2ec253bd376d3f6f0c01e5b872caf43b7e23f33756dd87da47a469a5813  ./test/coordinator.test.ts
+7ccb453ee3f36f64eb494f901f9c4919f1ea8818c3190580db09fa93740165e9  ./test/debate.test.ts
+42f42d4f781350139d0f3c6035ead8211063ade15220e4c0c6e45166e187a2ad  ./test/engine-limits.test.ts
+fe663dd356ee17944e9a55e3d8e2c05fb82889a1da646254bb1ca6ac28086d04  ./test/error-isolation.test.ts
+dedd47b50e11f77bdb086a47b4578426a59f7a74081b233730542ee5c7e01c08  ./test/events.test.ts
+62a28197452d15d03fab50e3d710293267fb45105a7f2c659985aa3e80a8c924  ./test/helpers.ts
+773f1c2c9b400d29eae79919f770524582f1db90865711f160c190fec7cefecf  ./test/local-serialization.test.ts
+e622526ab30f0068e8c9f7191f2a0a6ac6dbd1c378bf82d791f74f43dae108bf  ./test/mixed-execution.test.ts
+5a2c9936ddcd4e3b9d29e00abac68cd77a05960b889760d40b2afe1b19c78e0f  ./test/no-leaks.test.ts
+8f1ba2698cb7b0695688e17c8b73e0ede1b675a6540ff808b5c97edb6c97d2c6  ./test/openai-adapter.test.ts
+06eceeb422619b12b845ea31fd23244713720ddc8798977afbebd4045c4a799d  ./test/registry.test.ts
+4af9e78568cb07eb5ab56968d4ef12341409a7ba88e8feb2b748b940f22e2126  ./test/resource-release.test.ts
+ae50a0ec817963061b498dde0ea5251fd3452b39870f441a7afb993c800239d1  ./test/semaphore.test.ts
+c0198fd3f8d65565cb09e24f14bd8ca32bc30d27242c333b96895de75a548e35  ./tsconfig.json

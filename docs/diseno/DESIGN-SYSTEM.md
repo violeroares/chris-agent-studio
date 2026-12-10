@@ -1,0 +1,296 @@
+# Design system · Chris Agent Studio (V2)
+
+> Estado: **aprobado (10 dic 2026)**, con los ajustes finales V2.1 de cabecera y barra lateral. Implementado en `prototipos/claude-v2.html` con HTML, CSS y JavaScript sin dependencias. V1 (`prototipos/claude-v1.html`) se conserva como referencia; los cambios de V2 están marcados con **V2** y resumidos en `CHANGELOG-V2.md`.
+> Identidad, paletas y tipografía: ver `IDENTIDAD-VISUAL.md`.
+> **Consolidación (10 dic 2026, autorizado por Chris en R0-UX.3):** las revisiones de diseño/usabilidad aplicadas a la app real después del prototipo V2.2 (R0-UX, R0-UX.2 y R0-UX.3) se documentan en la sección 15 de este archivo. Los prototipos históricos V1 y V2.2 se conservan sin modificar como referencia; `NAVEGACION.md` y `CHANGELOG-V2.md` describen el prototipo V2 (registro histórico) y no reflejan el estado vigente de la app.
+
+## 1. Tokens
+
+### Color (variables CSS por tema)
+
+Los temas se aplican con una clase en `<body>`: `t-light` o `t-dark`. El modo *Automático* resuelve la clase según `prefers-color-scheme` (configuración de Windows).
+
+| Token | Claro | Oscuro | Uso |
+|---|---|---|---|
+| `--bg` | `#FAF9F6` | `#20211F` | Fondo principal |
+| `--side` | `#F1F0EC` | `#282926` | Barra lateral, barra de título, panel inferior |
+| `--line` | `#E4E2DC` | `#343531` | Bordes y separadores |
+| `--line2` | `#EEECE7` | `#2D2E2B` | Separadores de tabla suaves |
+| `--ink` | `#242522` | `#EAE8E2` | Texto principal |
+| `--ink2` | `#777970` | `#A5A59D` | Texto secundario de tamaño normal |
+| `--ink2s` **V2** | `#6C6E65` | `#A5A59D` | Texto secundario pequeño (≤ 12,5 px): notas, metadatos, descripciones de menú, filas de configuración. Contraste 4,9:1 en claro y 6,5:1 en oscuro |
+| `--ink3` | `#A3A49C` | `#76776F` | Decorativo, placeholders |
+| `--acc` | `#537B64` | `#A0B49C` | Verde salvia: enviar, foco, selección, progreso |
+| `--acc-soft` | salvia 11 % | salvia 13 % | Fondos de selección |
+| `--surface` / `--raise` | `#FFFFFF` | `#262724` / `#2C2D2A` | Compositor, tarjetas, menús |
+| `--hover` / `--press` / `--sel` | tinta 4,5 / 8 / 6,5 % | marfil 5 / 9 / 7,5 % | Estados de interacción |
+| `--btn` / `--on-btn` | tinta / papel | marfil / carbón | Botón primario |
+| `--ok`, `--warn`, `--err`, `--info` (+ `-soft`) | ver identidad | ver identidad | Estados |
+| `--code-bg`, `--tok-*` | | | Bloques de código y resaltado |
+| `--ill-ink`, `--ill-fill` | | | Ilustraciones |
+| `--av1…av6` | | | Avatares de agentes |
+
+### Espaciado (base 4)
+
+`--s1` 4 · `--s2` 8 · `--s3` 12 · `--s4` 16 · `--s5` 20 · `--s6` 24 · `--s7` 32 · `--s8` 40 · `--s9` 56 px.
+Páginas: ancho máximo 1080 px (820 px para lectura), margen lateral `clamp(20px, 4vw, 56px)`, 40 px arriba.
+Conversación: columna de 780 px; compositor de 740 px.
+
+### Radios
+
+`--r-sm` 6 (controles pequeños) · `--r-md` 10 (botones, campos) · `--r-lg` 14 (tarjetas) · 16–18 (compositor y diálogos) · `--r-pill` 999.
+
+### Elevación
+
+Solo dos niveles: plano (bordes de 1 px) y flotante (`--shadow`, para menús, diálogos y toasts). Las tarjetas no llevan sombra.
+
+### Movimiento
+
+`--t-fast` 120 ms · `--t-med` 200 ms · `--ease` `cubic-bezier(.2,.7,.2,1)`. Reducido a 0 con `prefers-reduced-motion`.
+
+### Layout de escritorio
+
+| Zona | Tamaño | Comportamiento |
+|---|---|---|
+| Header del área principal | **46 px (V2.1–V2.2)**: empieza a la derecha de la barra lateral | Iconos de 20 px en áreas de 36 px separadas 4 px; selector de modo con botones de 30 px; controles de ventana de Windows de 46 px de ancho y alto completo. **V2.2:** selector de modo centrado respecto del área principal; compactación por pasos según el ancho del header (ver sección 13) |
+| Navegación lateral `--sbw` | 264 px (200–420), **altura completa de la ventana (V2.2)** con fila superior de 46 px (plegar, atrás, adelante) | Redimensionable, doble clic restablece. **V2.1:** tres estados, descritos en la sección 12 |
+| Panel contextual `--rpw` | 420 px (320 – ancho−420) | Oculto por defecto; se abre con artefactos, cambios, navegador, detalle de agente/tarea/conector |
+| Panel inferior `--bph` | 240 px (120 – 70 %) | Oculto por defecto: terminal, registros, procesos, pruebas, diagnóstico (`Ctrl+J`) |
+
+Por debajo de 1180 px el panel contextual flota sobre el contenido. **V2.1:** la navegación se oculta sola cuando el área principal quedaría por debajo de 680 px (ver sección 12). El contenido usa *container queries* sobre el área principal para adaptar filas y compositor sin depender del ancho de la ventana.
+
+## 2. Iconos
+
+Cuadrícula 24, trazo 1,6, redondeado. Clase `.ic` (18 px), `.sm` 15, `.xs` 13, `.lg` 22.
+
+`plus, search, folder, projects, artifacts, agents, plug, skills, clock, chip, brain, sliders (configuración), more, chevD/R/L/U, sidebar, panelR, panelB, sun, moon, monitor, clip, image, up (enviar), stop, copy, edit, refresh, branch, check, x, alert, info, play, pause, ext, download, terminal, code, file, doc, globe, shield, user, chat, work, bolt, cloud, laptop, eye, history, filter, sort, trash, lock, server, pin, archive, grid, table, chart, diagram, app, md, keyboard, bell, disk, lang, update, pulse, tools, bulb (razonamiento), arrowR, reply (hilo), flag (checkpoint), flask (pruebas), link (hook), puzzle (plugin), cursor (computer use), queue, maximize, hand (autorización), compress (compactación)`.
+
+Regla: un icono por concepto, siempre el mismo en toda la app (por ejemplo `bulb` = razonamiento, `compress` = compactación, `hand` = requiere autorización).
+
+## 3. Componentes
+
+| Componente | Clase | Notas |
+|---|---|---|
+| Botón primario | `.btn.pri` | Tinta; uno por vista como máximo |
+| Botón secundario | `.btn.sec` | Superficie con borde |
+| Botón fantasma | `.btn.ghost` | Acciones terciarias |
+| Botón peligro | `.btn.danger` | Solo en confirmaciones destructivas |
+| Botón icono | `.ib` | 32 px (28 en `.sm`); siempre con `aria-label` y tooltip. **V2:** 36 px con icono de 20 px en el compositor y la cabecera de conversación; 34 px con icono de 18 px en las acciones de mensaje |
+| Enviar / detener | `.send` / `.send.stop` | Verde salvia ↔ tinta mientras genera. **V2:** 38 px |
+| Segmentado | `.seg` | Modo, vistas, permisos (Preguntar/Permitir/Bloquear) |
+| Pestañas | `.tabs` | Subrayado en tinta, sin cajas |
+| Chips de filtro | `.chip` | Seleccionado en tinta |
+| Interruptor | `.sw` (`role=switch`) | Salvia cuando está activo |
+| Casilla / radio | `.chk` / `.radio` | |
+| Campo / selector | `.inp` / `.sel` | 36 px, foco con anillo salvia |
+| Insignia | `.tag` + `ok/warn/err/info/acc/dash` | `dash` = disponible en el futuro (remoto) |
+| Indicador | `.dot` + `run/ok/warn/err` | `run` pulsa suavemente |
+| Spinner / barra | `.spin` / `.bar` | |
+| Avatar de agente | `.av` | Inicial serif sobre tono terroso |
+| Fila de lista | `.li` | Patrón principal en lugar de tarjetas |
+| Píldora del compositor | `.pill` | Modelo, agente, proyecto, razonamiento, herramientas |
+| Compositor | `.cmp` | Adjuntos, arrastrar y soltar, anillo de contexto |
+| Mensaje usuario | `.bubble` | Burbuja suave alineada a la derecha |
+| Mensaje agente | `.msg` + `.agent-h` | Sin burbuja; acciones al pasar el mouse |
+| Plegable | `.fold` | Razonamiento resumido, actividad de herramientas, conversación entre agentes |
+| Bloque de código | `.code` | Cabecera con archivo y Copiar, resaltado propio |
+| Tarjeta de artefacto | `.art-card` | Abre el panel contextual |
+| Pregunta interactiva | `.card` + `.opt` | Atajos 1–3 y respuesta libre |
+| Solicitud de autorización | `.perm` | **V2:** Permitir una vez / en esta sesión / Crear regla… / Denegar, con insignias de categoría y riesgo |
+| Separador de compactación | `.compact` | Línea discreta con enlace al original |
+| Diff | `.diff` | Aceptar o rechazar por archivo |
+| Terminal | `.term` | Simulada |
+| Menú / popover | `.pop` + `.mi` | Teclado: flechas, Esc |
+| Diálogo | `.scrim` + `.dlg` | Foco atrapado, Esc cierra |
+| Paleta de comandos | `.palette` | `Ctrl+K` |
+| Toast | `.toast` | Abajo a la derecha, máx. 3, con “Deshacer” cuando aplica |
+| Tooltip | `.tip` | 450 ms de demora, muestra atajo |
+| Estado vacío | `.empty` | Ilustración + una frase + una acción |
+| Capas de ejecución | `.layers` | Agente → Modelo → Motor/Proveedor → Lugar |
+| Métricas | `.metric` | Solo en Motores y Diagnóstico |
+
+## 4. Estados interactivos
+
+| Estado | Tratamiento |
+|---|---|
+| Hover | Fondo `--hover`, sin cambio de tamaño |
+| Presionado | `--press` |
+| Seleccionado / actual | `--sel` + texto en `--ink` (`aria-current`, `aria-selected`, `aria-pressed`) |
+| Foco de teclado | Anillo 2 px `--acc` con separación 2 px (`:focus-visible`) |
+| Deshabilitado | 45 % de opacidad, cursor bloqueado |
+| Cargando | `.spin` dentro del botón + texto en gerundio (“Conectando…”) |
+| Ejecutando | `.dot.run` (pulso) + insignia “Ejecutando” |
+| Esperando recursos | Insignia ámbar + motivo (“Cola de Basalt: 2/2”) |
+| Requiere autorización | Icono mano + insignia ámbar + bloque `.perm` |
+| Completado | Check verde, texto secundario |
+| Detenido | Insignia neutra + “Reanudar” |
+| Error | Insignia y bloque en `--err`, siempre con acción (“Reintentar”, “Actualizar clave”) |
+| Vacío | Ilustración artesanal + acción principal |
+| Éxito | Toast breve; nunca modal |
+
+## 5. Patrones de contenido
+
+- **Información técnica bajo demanda.** La conversación muestra el nombre del modelo y motor en gris, solo bajo cada respuesta. Tokens por segundo, VRAM, colas y registros viven en *Motores* y en el panel *Diagnóstico*.
+- **Razonamiento resumido.** “Pensó durante 14 s” plegado, con pasos en lenguaje natural; nunca texto de razonamiento crudo.
+- **Compactación comprensible.** Anillo de contexto en el compositor (con porcentaje), línea “Conversación compactada…” y enlace al original.
+- **Un agente por defecto.** Los equipos aparecen solo si el usuario los elige.
+- **Confirmar antes de lo irreversible.** Eliminar, detener motores, restaurar checkpoints y cerrar con trabajo en curso piden confirmación; el resto se deshace con un toast.
+- **Microcopia.** Español rioplatense neutro (“Escribí”, “Podés”), oraciones cortas, en mayúscula inicial. Todas las cadenas pasan por `t(clave)` con diccionarios `es` y `en` (ver sección 10).
+
+## 6. Accesibilidad
+
+- Navegación completa por teclado, enlace “Saltar al contenido”, foco visible, foco atrapado en diálogos, retorno de foco al cerrar.
+- Roles ARIA: `switch`, `tab`, `menu`/`menuitem`, `dialog`/`alertdialog`, `separator` con flechas para redimensionar, `status` para toasts.
+- Controles de al menos 28 px en barras densas y 34–36 px en formularios.
+- Contrastes documentados en `IDENTIDAD-VISUAL.md`.
+- Movimiento reducido respetado.
+
+## 8. Componentes nuevos en V2
+
+| Componente | Clase / función | Notas |
+|---|---|---|
+| Estado de conversación | `stIcon()`, `gstTag()` | Trabajando (punto salvia que pulsa), En espera de turno (reloj), Necesita tu aprobación (mano ámbar), Error (alerta roja), Terminó · sin leer (punto tinta). Mismo icono en la barra lateral, la cabecera, Actividad y notificaciones |
+| Detener en la lista | `.cv-stop` | Aparece al pasar el mouse sobre una conversación en curso |
+| Chips de adjuntos | `.file-chip` | Hasta 10 por mensaje, con icono por tipo, tamaño y quitar |
+| Barra de dictado | `.rec-bar` | Onda, tiempo y transcripción en vivo; insertar o descartar |
+| Anillo de contexto | `.ctx-ring` | 36 px; abre el popover de contexto con *Compactar ahora* |
+| Bloque de plan | bloque `plan` + `.plan-steps` | Pasos numerados con archivos y comandos; Aprobar y ejecutar · Ajustar plan · Rechazar; estados Espera tu aprobación / Aprobado / Rechazado / En revisión |
+| Bloque de espera | bloque `wait` | Motivo de la cola, posición y acción *Usar un modelo en la nube* |
+| Bloque de error | bloque `err` | Causa en lenguaje claro + Reintentar · Cambiar modelo · Ver registros |
+| Bloque de reanudación | bloque `resume` | Trabajo interrumpido con paso guardado; Reanudar · Descartar |
+| Franja de hilo | `.th-strip` | Fija bajo la cabecera; resumen plegable con objetivo, agente, modelo, ubicación, permisos, archivos, resultados y acciones |
+| Tarjeta de hilo | `.tcard` | Tablero del coordinador; estado, agente, modelo, ubicación, progreso y acciones |
+| Entrega consolidada | bloque `deliver` (`.board`) | Contador de hilos terminados y acción *Preparar entrega* |
+| Tarjeta de opción | `.opt-card` | Elecciones grandes (tipo de proyecto, permisos del asistente, diálogos) |
+| Asistente | `.wiz` | 6 pasos con barra de progreso; Omitir · Atrás · Siguiente |
+| Fila de modelo | `.mcat` | Estado del modelo, motor, tamaño, contexto, capacidades y acciones según el motor |
+| Capacidades del motor | `.cap` | Lista con check/guion: iniciar/detener, cargar modelos, concurrencia, contexto configurable, caché KV |
+| Presupuesto de contexto | `.budget` | Barra segmentada (instrucciones, memoria, archivos, conversación, libre, reservas) con leyenda |
+| Stepper | `.lim` | Ajustes numéricos de concurrencia con − / + |
+| Solicitud o regla en Autorizaciones | `.auth-it` | Patrón, alcance, decisión e interruptor |
+| Matriz de permisos | `.perm-grid` | Global → proyecto → agente con *Heredar* |
+| Tarjeta de uso | `.usage-row` | Tokens, costo, local y solicitudes |
+| Notificaciones | `.ntf` + `.tb-bell` | Contador; lista con marcar como leídas |
+| Pestañas del editor | `.ed-tabs` | Marca de modificado y cierre por pestaña |
+| Maximizar panel | `.rp-max`, `.bp-max` | El panel ocupa el área principal; restaurar con el mismo botón |
+
+## 9. Estados de concurrencia
+
+| Situación | Dónde se ve | Acción |
+|---|---|---|
+| Una conversación genera mientras miro otra | Punto en la lista + contador en Actividad | Detener desde la lista o Actividad |
+| El motor local alcanzó su límite | *En espera de turno* + posición en cola | Usar un modelo en la nube, esperar o detener |
+| Un agente necesita permiso | Mano ámbar en la lista, contador en la barra de título, bloque en la conversación y en Autorizaciones | Las cuatro opciones de autorización |
+| Falla el proveedor | Error rojo con causa | Reintentar, cambiar modelo, ver registros |
+| Termina en segundo plano | *Terminó · sin leer* + toast con *Abrir* | Abrir marca como leída |
+| La app se cerró trabajando | Toast al iniciar + bloque en la conversación + pestaña Trabajos | Reanudar o descartar |
+
+## 10. Idiomas
+
+- `t(clave)` con diccionarios `es` y `en` para navegación y componentes compartidos.
+- En el prototipo, una capa de traducción (`MutationObserver`) traduce el resto de la interfaz al vuelo con un diccionario y patrones para textos con números (`3 cambios` → `3 changes`, `hace 20 min` → `20 min ago`), incluidos `aria-label`, `placeholder`, `title` y tooltips.
+- No se traduce el contenido: mensajes, código, terminal, diffs, editor, campos de texto ni datos de ejemplo.
+- Preferencia `cas.lang` = `es` · `en` · `auto` (sigue al sistema y reacciona a `languagechange`).
+- Regla para la app real: ninguna cadena visible fuera de `t()`; formatos de número, fecha y moneda con `Intl` según el formato regional elegido.
+
+## 12. Barra lateral adaptable (V2.1)
+
+| Estado | Cuándo | Aspecto | Cómo se sale |
+|---|---|---|---|
+| Abierta | Hay espacio y la preferencia es abierta | Ancho `--sbw` personalizado | Botón de la cabecera o `Ctrl+B` → riel |
+| Riel | Hay espacio y el usuario la plegó (`cas.sbCol = true`) | 56 px con iconos y tooltips | Botón o `Ctrl+B` → abierta |
+| Oculta (automático) | Área principal < 680 px (vuelve con ≥ 728 px) | 0 px, `inert` | Agrandar la ventana o abrirla superpuesta |
+| Superpuesta | Ventana estrecha y el usuario la abre | Ancho `--sbw` (máx. ancho − 56 px) sobre el contenido, sombra flotante y fondo atenuado | Clic afuera, `Esc`, navegar o el botón |
+
+- El ocultamiento automático no modifica la preferencia manual, y el ancho personalizado se conserva.
+- Transición de 200 ms con `--ease`. La barra superpuesta entra deslizándose y el fondo atenuado aparece con un fundido.
+- Sin animación al cargar y con `prefers-reduced-motion`.
+- Implementación: `S.sbNarrow` (automático), `S.sbOver` (superpuesta temporal) y `S.sbCol` (preferencia). Clases `.sb.hid`, `.sb.over` y `.sb.col`, más `.sb-scrim`.
+- En la app real, el mismo cálculo se hace sobre el ancho de la ventana de Electron; la preferencia se guarda por usuario.
+
+## 13. Distribución y cabecera (V2.1–V2.2)
+
+```
+┌─ Barra lateral ─┬─ Header del área principal ────── [Chat|Work|Code] ── actividad · … · ─ □ ✕ ┐
+│ ◧  ‹  ›         │                                                                            │
+│ Crear           │                                                                            │
+│ Buscar          │   Área principal                                    │ Panel contextual     │
+│ …               │                                                                            │
+│ Perfil          ├─ Panel inferior ───────────────────────────────────┤                      │
+└─────────────────┴────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Estructura:** `.app` (flex) → `#sb` (altura completa) + `#rzL` (separador continuo de 1 px) + `.win-main` (header `#tb` + `.body`).
+- **Controles de navegación** (`navCtl()`):
+  - se dibujan en `.sb-head` y en `.tb-left`, y las clases de `body` deciden cuáles se ven;
+  - `sb-open`: en la barra;
+  - `sb-rail`: plegar en el riel, atrás y adelante en el header;
+  - `sb-hidden` / `sb-over`: los tres en el header.
+- **Selector de modo:** posición absoluta calculada por `fitTB()` para quedar centrado en el área principal.
+  - Pasos de compactación: `tb-c1` (nombre), `tb-cA` (etiqueta de Actividad), `tb-c2` (etiquetas del modo), `tb-c3` (tema y logo), `tb-c4` (atrás y adelante).
+  - Tolerancia de corrimiento: 48 px. Sin superposiciones.
+
+### Medidas de la cabecera
+
+| Elemento | Medida |
+|---|---|
+| Altura | 46 px |
+| Botón icono (`.tb .ib`) | 36 × 36 px, radio 8 px, icono de 20 px, trazo 1,6 (sin cambios) |
+| Separación entre controles | 4 px |
+| Actividad / Autorizaciones | 36 px de alto, texto de 13 px, icono de 20 px, punto de 8 px |
+| Insignia de notificaciones | 8 px |
+| Selector de modo | Contenedor con padding de 3 px; botones de 30 px, texto de 13 px, icono de 16 px |
+| Logo | 20 px |
+| Controles de ventana | 46 px de ancho × alto completo, glifo de 10 px con trazo de 1 px, cerrar `#C42B1C` |
+
+### Logo de bienvenida (V2.1)
+- Pantalla de inicio: 80 × 80 px, con 22 px de separación respecto del saludo.
+- Se reduce a 64 px con 18 px de separación cuando el área principal mide ≤ 640 px o la ventana ≤ 720 px de alto.
+- Se usa el mismo SVG sin modificar, en `currentColor`. El logo del header no cambia (20 px).
+
+## 14. Implementación futura (React)
+
+Mapeo sugerido: tokens → `tokens.css` con variables por tema; componentes → `Button`, `IconButton`, `Segmented`, `Tabs`, `Switch`, `Tag`, `StatusDot`, `ListRow`, `Composer`, `Message`, `Fold`, `CodeBlock`, `PermissionRequest`, `QuestionCard`, `DiffView`, `Terminal`, `Popover/Menu`, `Dialog`, `CommandPalette`, `Toast`, `Tooltip`, `EmptyState`, `ResizablePanel`. **V2:** `ConversationStatus`, `AttachmentChip`, `DictationBar`, `ContextRing`, `PlanBlock`, `QueueNotice`, `ErrorBlock`, `ResumeBlock`, `ThreadStrip`, `ThreadCard`, `DeliveryCard`, `OptionCard`, `SetupWizard`, `ModelRow`, `EngineCapabilities`, `ContextBudget`, `Stepper`, `RuleRow`, `PermissionMatrix`, `NotificationCenter`, `EditorTabs`, **V2.1:** `AdaptiveSidebar` (estados abierta, riel, oculta y superpuesta; altura completa con fila superior de navegación) y `TitleBar` (del área principal, con modo centrado, compactación por pasos y controles nativos de Windows). En Electron: ventana `frame:false` / `titleBarStyle:'hidden'` con `titleBarOverlay` para los controles nativos, y región arrastrable en el header y la fila superior de la barra. Iconos e ilustraciones → componentes SVG con `currentColor`.
+
+## 15. Revisiones vigentes de la app real (R0-UX · R0-UX.2 · R0-UX.3)
+
+Tras la aprobación de V2.2 (cierre de la etapa inicial de diseño; sin V3 ni rediseño general), Chris solicitó tres revisiones de diseño/usabilidad a partir de la prueba manual de v0.0.1. Esta sección consolida sus decisiones — el estado **vigente** de la app —; el detalle completo vive en `docs/desarrollo/R0-UX.md`, `R0-UX-2.md` y `R0-UX-3.md`. Los prototipos V1 y V2.2 se conservan sin modificar como referencia histórica.
+
+### 15.1 R0-UX — Diseño y usabilidad (D1–D8)
+
+- Logo de bienvenida 104 px (pasos responsivos 88/72 px); SVG original intacto.
+- Selector Chat/Work/Code compacto (solo iconos, botones de 30 px, `aria-pressed`) en la cabecera de la barra lateral, con fallback en el encabezado cuando la barra está en riel/oculta/superpuesta; nombre de la app retirado del encabezado (queda el logo de 20 px como marca).
+- Ancho mínimo de ventana 500 px (antes 960) con redimensionamiento nativo; estados automáticos de la barra lateral (abierta / riel / oculta < 680 px con histéresis / superpuesta con scrim).
+- Separador funcional de la barra lateral: 200–420 px; arrastre a < 140 px pliega al riel; doble clic restablece 264; teclado ±16 px; `Ctrl+B` alterna.
+- Selector de tema trasladado del encabezado a Configuración → Apariencia (Claro/Oscuro/Sistema; etiquetas «Sistema»/«System»); persistencia y sincronización del chrome nativo intactas (ADR-038).
+- 8 ilustraciones SVG originales de estados vacíos (96 px; 80 px en contenedor ≤ 480 px) con tokens de tema (`--ill-ink`, `--ill-fill`); sin datos ficticios.
+- Estados visuales diferenciados: anillo de foco `:focus-visible` de 2 px en acento; sin bordes de acento permanentes; ítem seleccionado con lavado neutro `--sel`; separador en hover `--ink3` y en arrastre `--acc`.
+- Validación en la app real con arnés CDP temporal (36/36) + 26 capturas (`docs/desarrollo/capturas-r0-ux/`).
+
+### 15.2 R0-UX.2 — Apariencia, tipografía y zoom (D1–D10)
+
+- Barra superior integrada y contextual (`TopBar`): 46 px, transparente, sin franja propia, sin borde inferior y sin marca de la app; sigue siendo región de arrastre y anfitrión de los controles nativos de Windows; ranura `context` para contenido específico de pantalla (vacía en R0 — sin controles ficticios).
+- 13 claves de settings sobre la tabla genérica por clave (tema, idioma, modo + 10 de apariencia): **sin migración SQL**; bases antiguas devuelven `null` → defaults documentados (`APPEARANCE_DEFAULTS`).
+- Zoom de aplicación 80–150 % con presets 80/90/100/110/125/150 y atajos `Ctrl+=` / `Ctrl+-` / `Ctrl+0`; canal IPC `cas:window-set-zoom` + `casWindow.setZoom` → **ADR-039**; re-aplicado en el arranque. Los controles nativos de `titleBarOverlay` los dibuja Windows: no se ven afectados.
+- Tipografía centralizada con fuentes del sistema (sin webfonts): `UI_FONT_STACKS` / `CODE_FONT_STACKS` como única fuente de verdad; variables `--f-ui` / `--f-response` / `--f-code` / `--code-size` escritas por `applyAppearance` (único escritor del documento).
+- Configuración → Apariencia en 3 grupos (General / Accesibilidad / Código) con selects nativos, segmentos, preview tipográfico y «Restablecer apariencia»; notas honestas en UI: fuente de respuesta y ancho de conversación se aplican en R1; fuente y tamaño de código, en R9.
+- Movimiento (system/normal/reduced) y contraste (system/normal/high con `HIGH_CONTRAST_OVERRIDES` + `paletteWithContrast`) persistidos y aplicados.
+- Ancho y plegado de la barra lateral persistidos (resuelve la limitación de R0-UX-D4).
+- Investigación del «borde verde» reportado: corresponde al anillo de foco por teclado (`:focus-visible`, accesibilidad, por diseño); en reposo no hay bordes de acento persistentes; sin cambio de estilos.
+
+### 15.3 R0-UX.3 — Configuración como modal (D1–D9)
+
+- Configuración como **modal amplio dentro del renderer existente** (sin segunda `BrowserWindow`): encabezado propio («Configuración» + botón de cierre), barra lateral interna de categorías, área de contenido con desplazamiento vertical independiente y fondo de la app atenuado. Referencia organizativa: la configuración por categorías de Claude Desktop, sin copiar su identidad visual.
+- Apertura solo desde el acceso de configuración del perfil inferior de la sidebar; no es una ruta permanente de navegación ni tiene entrada permanente en la navegación principal; la pantalla, el modo y el proyecto abiertos se conservan detrás del modal.
+- Apilado e inercia: scrim (z 40) → franjas de arrastre elevadas, top bar y cabecera de la sidebar (z 42, atenuadas con `filter: brightness(.82)`) → wrapper del modal (z 44, `pointer-events: none`; el diálogo `auto`). El cuerpo de la sidebar y los controles de la top bar quedan inertes; las regiones de arrastre y los controles nativos de Windows siguen funcionando.
+- Foco y teclado: `role=dialog` + `aria-modal`; el foco entra al diálogo al abrir; Escape o el botón de cierre cierran; el foco se restaura a quien abrió; trampa de foco con envoltura en los bordes; la tablist de categorías navega con flechas; los atajos de aplicación quedan inertos con el modal abierto.
+- **Registro extensible de categorías** (`settingsCategories.ts`): solo se listan categorías con contenido real — en esta etapa únicamente «Apariencia»; la estructura permite incorporar General, Proveedores y modelos, Agentes y motores, Contexto y memoria, Herramientas y permisos, Notificaciones, Almacenamiento, Aplicación de escritorio y Acerca de sin cambios estructurales. Sin categorías ficticias.
+- Las preferencias reutilizan íntegro el sistema de R0-UX.2 (sin duplicación): secciones General / Accesibilidad / Código + restablecer; filas con nombre y descripción a la izquierda y control alineado a la derecha; separadores horizontales sutiles (`--line2`); espaciado con tokens; sin tarjetas grandes.
+- Responsive: dos columnas en ventanas amplias; por debajo de 620 px del diálogo (container query) la nav interna se reemplaza por un selector de categorías (`<select>`); el mínimo de ventana sigue en 500 px; zoom 150 % verificado en la app real (los segmentos de preferencias se estrechan y ajustan; el preview tipográfico tiene `min-width` elástico).
+
+### 15.4 Navegación vigente de la app (resumen)
+
+- **Barra lateral** (altura completa): fila superior con controles de navegación (plegar/atras/adelante) + selector de modos compacto cuando está abierta; navegación principal (Crear, Buscar, Proyectos, Artefactos, Agentes, Tareas programadas, Más) **sin ítem de Configuración**; lista de proyectos y conversaciones; al pie, el perfil con el acceso de Configuración (abre el modal).
+- **Barra superior**: 46 px integrada y transparente, región de arrastre; controles de navegación y selector de modos solo con la barra lateral en riel/oculta/superpuesta; ranura `context` para contenido futuro por pantalla; controles nativos de Windows arriba a la derecha.
+- **Configuración**: modal (R0-UX.3), no una ruta.
+- **Atajos vigentes**: `Ctrl+B` (barra lateral), `Ctrl+1/2/3` (modos), `Ctrl+Shift+L` (tema), `Ctrl+=` / `Ctrl+-` / `Ctrl+0` (zoom), `Escape` (modal/superpuesta), `Tab` (recorrido con trampa dentro del modal). La paleta de comandos (`Ctrl+K`), el panel inferior (`Ctrl+J`) y el resto de atajos del prototipo pertenecen a etapas futuras.

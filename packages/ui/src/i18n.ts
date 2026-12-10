@@ -1,0 +1,235 @@
+import i18next, { type i18n as I18nextInstance } from 'i18next';
+import { initReactI18next } from 'react-i18next';
+
+export type AppLanguage = 'es' | 'en' | 'auto';
+export type ResolvedLanguage = 'es' | 'en';
+
+export const SEED_RESOURCES = {
+  es: {
+    translation: {
+      create: 'Crear',
+      search: 'Buscar',
+      projects: 'Proyectos',
+      artifacts: 'Artefactos',
+      agents: 'Agentes',
+      tasks: 'Tareas programadas',
+      plugins: 'Plugins y conectores',
+      skills: 'Skills',
+      engines: 'Motores y proveedores',
+      memory: 'Memoria',
+      settings: 'Configuración',
+      more: 'Más',
+      chat: 'Chat',
+      work: 'Work',
+      code: 'Code',
+      newChat: 'Nueva conversación',
+      send: 'Enviar',
+      stop: 'Detener',
+      appName: 'Chris Agent Studio',
+      greetingMorning: 'Buenos días',
+      greetingAfternoon: 'Buenas tardes',
+      greetingNight: 'Buenas noches',
+      homeSubChat: '¿En qué pensamos hoy?',
+      homeSubWork: '¿Qué trabajo dejamos en marcha?',
+      homeSubCode: '¿Qué construimos hoy?',
+      tagline: 'Your agents. Your workspace. Your rules.',
+      collapseSidebar: 'Plegar navegación',
+      expandSidebar: 'Mostrar navegación',
+      resizeSidebar: 'Redimensionar navegación',
+      appearance: 'Apariencia',
+      back: 'Atrás',
+      forward: 'Adelante',
+      localWorkspace: 'Espacio local',
+      profile: 'Perfil y opciones',
+      projectsAndConversations: 'Proyectos y conversaciones',
+      mode: 'Modo',
+      noConversations: 'Todavía no hay conversaciones.',
+      comingLater: 'Disponible en una etapa posterior del desarrollo.',
+      theme: 'Tema',
+      themeLight: 'Claro',
+      themeDark: 'Oscuro',
+      themeAuto: 'Sistema',
+      cycleTheme: 'Cambiar tema',
+      general: 'General',
+      uiFont: 'Fuente de la interfaz',
+      responseFont: 'Fuente de las respuestas',
+      appZoom: 'Zoom de la aplicación',
+      chatWidth: 'Ancho de conversación',
+      widthNarrow: 'Estrecho',
+      widthNormal: 'Normal',
+      widthWide: 'Amplio',
+      accessibility: 'Accesibilidad',
+      motion: 'Movimiento',
+      motionNormal: 'Normal',
+      motionReduced: 'Reducido',
+      contrast: 'Contraste',
+      contrastNormal: 'Normal',
+      contrastHigh: 'Aumentado',
+      followSystem: 'Seguir sistema',
+      groupCode: 'Código',
+      codeFont: 'Fuente monoespaciada',
+      codeFontSize: 'Tamaño de fuente del código',
+      typePreview: 'Vista previa tipográfica',
+      fontDefault: 'Predeterminada (Segoe UI)',
+      fontSystem: 'Del sistema',
+      fontSerif: 'Serif editorial (Sitka)',
+      fontCascadia: 'Cascadia Code',
+      fontConsolas: 'Consolas',
+      fontMonoSystem: 'Monoespaciada del sistema',
+      zoomOption: '{{level}} %',
+      sizeOption: '{{size}} px',
+      previewSample: 'El veloz murciélago hindú comía feliz cardillo y kiwi. 0123456789',
+      appliesInR1: 'Se aplicará cuando existan conversaciones (R1).',
+      appliesInR9: 'Se aplicará en la interfaz del modo Code (R9).',
+      resetAppearance: 'Restablecer apariencia',
+      closeSettings: 'Cerrar',
+      settingsNav: 'Categorías de configuración',
+      descTheme: 'Claro, oscuro o igual que el sistema.',
+      descUiFont: 'Menús, botones y paneles de la app.',
+      descZoom: 'Escala toda la interfaz de la aplicación.',
+      descMotion: 'Animaciones de la interfaz.',
+      descContrast: 'Texto y separadores con más contraste.',
+      descCodeSize: 'Tamaño del texto de los bloques de código.',
+      descPreview: 'Con la fuente y el tamaño seleccionados.',
+      descReset: 'Vuelve a los valores predeterminados de apariencia.',
+      statusConnecting: 'Conectando…',
+      statusReady: 'Listo',
+      statusError: 'No se pudo conectar con el servicio principal.',
+      skipToContent: 'Saltar al contenido',
+    },
+  },
+  en: {
+    translation: {
+      create: 'Create',
+      search: 'Search',
+      projects: 'Projects',
+      artifacts: 'Artifacts',
+      agents: 'Agents',
+      tasks: 'Scheduled tasks',
+      plugins: 'Plugins & connectors',
+      skills: 'Skills',
+      engines: 'Engines & providers',
+      memory: 'Memory',
+      settings: 'Settings',
+      more: 'More',
+      chat: 'Chat',
+      work: 'Work',
+      code: 'Code',
+      newChat: 'New conversation',
+      send: 'Send',
+      stop: 'Stop',
+      appName: 'Chris Agent Studio',
+      greetingMorning: 'Good morning',
+      greetingAfternoon: 'Good afternoon',
+      greetingNight: 'Good night',
+      homeSubChat: 'What shall we think about today?',
+      homeSubWork: 'What work shall we get started on?',
+      homeSubCode: 'What are we building today?',
+      tagline: 'Your agents. Your workspace. Your rules.',
+      collapseSidebar: 'Collapse navigation',
+      expandSidebar: 'Show navigation',
+      resizeSidebar: 'Resize navigation',
+      appearance: 'Appearance',
+      back: 'Back',
+      forward: 'Forward',
+      localWorkspace: 'Local workspace',
+      profile: 'Profile & options',
+      projectsAndConversations: 'Projects & conversations',
+      mode: 'Mode',
+      noConversations: 'No conversations yet.',
+      comingLater: 'Available in a later development stage.',
+      theme: 'Theme',
+      themeLight: 'Light',
+      themeDark: 'Dark',
+      themeAuto: 'System',
+      cycleTheme: 'Change theme',
+      general: 'General',
+      uiFont: 'Interface font',
+      responseFont: 'Response font',
+      appZoom: 'Application zoom',
+      chatWidth: 'Conversation width',
+      widthNarrow: 'Narrow',
+      widthNormal: 'Normal',
+      widthWide: 'Wide',
+      accessibility: 'Accessibility',
+      motion: 'Motion',
+      motionNormal: 'Normal',
+      motionReduced: 'Reduced',
+      contrast: 'Contrast',
+      contrastNormal: 'Normal',
+      contrastHigh: 'Enhanced',
+      followSystem: 'Follow system',
+      groupCode: 'Code',
+      codeFont: 'Monospace font',
+      codeFontSize: 'Code font size',
+      typePreview: 'Typography preview',
+      fontDefault: 'Default (Segoe UI)',
+      fontSystem: 'System',
+      fontSerif: 'Editorial serif (Sitka)',
+      fontCascadia: 'Cascadia Code',
+      fontConsolas: 'Consolas',
+      fontMonoSystem: 'System monospace',
+      zoomOption: '{{level}}%',
+      sizeOption: '{{size}} px',
+      previewSample: 'The quick brown fox jumps over the lazy dog. 0123456789',
+      appliesInR1: 'Applies once conversations exist (R1).',
+      appliesInR9: 'Applies in the Code mode interface (R9).',
+      resetAppearance: 'Reset appearance',
+      closeSettings: 'Close',
+      settingsNav: 'Settings categories',
+      descTheme: 'Light, dark, or matching the system.',
+      descUiFont: 'App menus, buttons and panels.',
+      descZoom: 'Scales the entire application interface.',
+      descMotion: 'Interface animations.',
+      descContrast: 'More contrast for text and separators.',
+      descCodeSize: 'Text size for code blocks.',
+      descPreview: 'With the selected font and size.',
+      descReset: 'Restores the default appearance values.',
+      statusConnecting: 'Connecting…',
+      statusReady: 'Ready',
+      statusError: 'Could not connect to the core service.',
+      skipToContent: 'Skip to content',
+    },
+  },
+} as const;
+
+export const LANGUAGE_NAMES: Record<ResolvedLanguage | 'auto', string> = {
+  es: 'Español',
+  en: 'English',
+  auto: 'Automático',
+};
+
+function systemLanguage(): string {
+  if (typeof navigator !== 'undefined' && 'language' in navigator) {
+    const lang = (navigator as { language?: unknown }).language;
+    if (typeof lang === 'string') {
+      return lang;
+    }
+  }
+  return 'es';
+}
+
+export function resolveLanguage(pref: AppLanguage): ResolvedLanguage {
+  if (pref === 'es' || pref === 'en') {
+    return pref;
+  }
+  return systemLanguage().toLowerCase().startsWith('es') ? 'es' : 'en';
+}
+
+export const i18n: I18nextInstance = i18next.createInstance();
+
+export async function initI18n(pref: AppLanguage): Promise<ResolvedLanguage> {
+  const resolved = resolveLanguage(pref);
+  i18n.use(initReactI18next);
+  if (i18n.isInitialized) {
+    await i18n.changeLanguage(resolved);
+  } else {
+    await i18n.init({
+      lng: resolved,
+      fallbackLng: 'es',
+      resources: SEED_RESOURCES,
+      interpolation: { escapeValue: false },
+    });
+  }
+  return resolved;
+}
