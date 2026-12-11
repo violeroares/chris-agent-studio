@@ -242,8 +242,8 @@ export type CheckpointDTO = z.infer<typeof checkpointDtoSchema>;
 export const restoreReportSchema = z.object({
   restored: z.array(z.string()),
   removed: z.array(z.string()),
-  /** Files that changed after the checkpoint and were not touched (use `force`). */
-  skipped: z.array(z.object({ path: z.string(), reason: z.enum(['changed_since', 'path_denied', 'failed']) })),
+  /** Files not touched: changed after the checkpoint, or no evidence the current content is what the operation left (`unverified`); `force` overrides. */
+  skipped: z.array(z.object({ path: z.string(), reason: z.enum(['changed_since', 'unverified', 'path_denied', 'failed']) })),
   /** Files that exist now and did not when a folder snapshot was taken; never deleted. */
   extras: z.array(z.string()),
 });

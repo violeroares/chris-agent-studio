@@ -72,6 +72,21 @@ Validación tras las correcciones: `check` verde (97 archivos, 1.211 pruebas, 1 
 
 La verificación independiente (Codex) se repetirá solo sobre H1, H2 y H3 y regresiones relacionadas.
 
+## Segunda verificación independiente (Codex) sobre `1cbece3` (2026-12-11)
+
+Resultado: **H1 resuelto**; H2 y H3 parcialmente resueltos (H2.2 y H3.2, bloqueantes). H1 no se tocó.
+
+| ID | Causa raíz | Solución | Garantías |
+|---|---|---|---|
+| H2.2 | `decideApproval` creaba la regla (sesión o permanente) en el mismo instante de la decisión, antes de que `invoke` revalidara la política; si la herramienta se había desactivado, la operación se denegaba pero la regla sobrevivía. | La decisión ya no crea reglas. `invoke` guarda la aprobación concedida y la regla se activa en el **punto de compromiso**: tras revalidar política del agente, digest, carpetas y consumir la aprobación, y antes de ejecutar, sin ningún `await` entre la última comprobación y la activación. Cualquier salida anterior (herramienta desactivada, destino cambiado, carpeta degradada, aprobación ya usada, cancelación) no deja regla. Tras activarla se vuelve a emitir `approval.resolved` para que la lista de reglas se actualice. | Sin limpieza posterior que pueda fallar: la regla no existe hasta el compromiso. Una caída antes del compromiso deja menos permisos, nunca más. Si guardar la regla falla, la operación aprobada se ejecuta una vez sin crearla. No hay ventana de concurrencia (el compromiso es síncrono en el Core Host). |
+| H3.2 | La restauración normal solo protegía contra cambios posteriores si existía el hash posterior (`afterSha256`); si una interrupción o un fallo al registrarlo lo dejaba ausente, se trataba como autorización para borrar o sobrescribir. | En modo `files`, sin hash posterior la restauración normal no toca el archivo y lo informa como `unverified` (restauración incierta); con hash que no coincide, `changed_since`; un archivo que sigue igual al original no se toca ni se informa. `force` mantiene el comportamiento de ADR-058. La página Aprobaciones lista cada archivo omitido con su motivo (es/en). | Interrupción antes de escribir: el archivo sigue siendo el original, no hay nada que deshacer. Durante o después de escribir sin hash registrado: incierto, no se modifica. Con evidencia completa, la restauración normal funciona como antes. |
+
+Limitaciones (reales): el punto de control de carpeta completa (`folder`, terminal) no registra hash posterior por diseño (el estado posterior de un comando es desconocido); su restauración devuelve los archivos modificados desde la instantánea a su contenido original, que es lo que el diálogo de confirmación describe. Un archivo cuyo resultado sí se aplicó pero no se pudo registrar solo se deshace con `force`.
+
+Validación: `check` verde (97 archivos, 1.218 pruebas, 1 omitida), `build` verde, `test:e2e` verde (46, 1 omitida), una sola ejecución de cada una.
+
+La verificación independiente (Codex) se repetirá solo sobre H2.2 y H3.2.
+
 ## Correcciones UX de cierre (2026-12-11)
 
 | ID | Corrección |

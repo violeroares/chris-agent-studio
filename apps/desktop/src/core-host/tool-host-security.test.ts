@@ -430,4 +430,63 @@ describe('ToolHost under hostile conditions', () => {
       expect(t.world.executed).toHaveLength(1);
     });
   });
+
+  describe('H2.2: a reusable choice only becomes a rule once the operation is committed', () => {
+    for (const choice of ['allow_session', 'allow_always'] as const) {
+      it(`disabling the tool while "${choice}" is pending leaves no rule, and re-enabling does not resurrect it`, async () => {
+        const t = await build();
+        const pending = t.invoke();
+        const approval = await t.nextApproval();
+        t.scope.value = { ...t.scope.value, policy: { files: false, terminal: true } };
+        t.host.decideApproval(approval.id, choice);
+        // Deciding alone creates nothing.
+        expect(t.host.rules.list()).toEqual([]);
+        expect((await pending).isError).toBe(true);
+        expect(t.world.executed).toEqual([]);
+        expect(t.host.rules.list()).toEqual([]);
+        expect(new PermissionRuleRepository(t.driver).list()).toEqual([]);
+        // Re-enabled: a new call is not authorized by the invalidated approval.
+        t.scope.value = { ...t.scope.value, policy: { files: true, terminal: true } };
+        const [again] = await Promise.all([t.invoke({ path: 'b.txt' }, 'c2'), decide(t, 'deny')]);
+        expect(again.isError).toBe(true);
+        expect(t.world.executed).toEqual([]);
+      });
+    }
+
+    it('no rule is left behind when the target changed, the grant dropped or the run was cancelled before committing', async () => {
+      const changed = await build();
+      const p1 = changed.invoke();
+      const a1 = await changed.nextApproval();
+      changed.world.target = 'other.txt';
+      changed.host.decideApproval(a1.id, 'allow_always');
+      expect((await p1).isError).toBe(true);
+      expect(changed.host.rules.list()).toEqual([]);
+
+      const lowered = await build();
+      const p2 = lowered.invoke();
+      const a2 = await lowered.nextApproval();
+      lowered.scope.value = { ...lowered.scope.value, folders: [{ ...FOLDER, access: 'read' }] };
+      lowered.host.decideApproval(a2.id, 'allow_session');
+      expect((await p2).isError).toBe(true);
+      expect(lowered.host.rules.list()).toEqual([]);
+
+      const aborted = await build();
+      const p3 = aborted.invoke();
+      await aborted.nextApproval();
+      aborted.controller.abort();
+      expect((await p3).isError).toBe(true);
+      expect(aborted.host.rules.list()).toEqual([]);
+    });
+
+    it('legitimate reusable choices still create their rule when the operation commits', async () => {
+      const t = await build();
+      const [first] = await Promise.all([t.invoke(), decide(t, 'allow_always')]);
+      expect(first.isError).toBe(false);
+      expect(t.host.rules.list().map((rule) => rule.scope)).toEqual(['always']);
+      expect((await t.invoke({ path: 'b.txt' }, 'c2')).isError).toBe(false);
+      const u = await build();
+      await Promise.all([u.invoke(), decide(u, 'allow_session')]);
+      expect(u.host.rules.list().map((rule) => rule.scope)).toEqual(['session']);
+    });
+  });
 });

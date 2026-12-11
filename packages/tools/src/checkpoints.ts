@@ -218,13 +218,18 @@ export class CheckpointService {
       const currentSha = resolved.exists ? await readFile(resolved.absolute).then(sha256Hex).catch(() => null) : null;
       const alreadyOriginal = entry.existed ? currentSha === entry.sha256 : !resolved.exists;
       if (alreadyOriginal) continue;
-      if (
-        !options.force &&
-        entry.afterSha256 !== undefined &&
-        currentSha !== (entry.afterSha256 ?? null)
-      ) {
-        report.skipped.push({ path: entry.rel, reason: 'changed_since' });
-        continue;
+      if (!options.force && manifest.mode === 'files') {
+        // Evidence that the current content is what the operation left behind. Without the
+        // recorded hash (interrupted before the result was stored, or its write failed) the
+        // file may be someone else's: a normal restore does not touch it.
+        if (entry.afterSha256 === undefined) {
+          report.skipped.push({ path: entry.rel, reason: 'unverified' });
+          continue;
+        }
+        if (currentSha !== (entry.afterSha256 ?? null)) {
+          report.skipped.push({ path: entry.rel, reason: 'changed_since' });
+          continue;
+        }
       }
       try {
         if (entry.existed && entry.blob !== null) {

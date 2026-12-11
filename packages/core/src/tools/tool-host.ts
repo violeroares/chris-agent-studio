@@ -9,7 +9,6 @@ import {
   type ModelToolSpec,
   type OperationClassification,
   type PreparedOperation,
-  type RulePattern,
   type ToolCallDTO,
   type ToolDefinition,
   type ToolErrorCode,
@@ -256,6 +255,7 @@ export class ToolHost {
     }
 
     let approvalId: string | null = null;
+    let grantedApproval: ApprovalDTO | null = null;
     if (decision.kind === 'ask') {
       const outcome = await this.askUser({ params, tool, prepared, digest, projectId: scope.projectId, toolCallId: row.id });
       if (outcome.kind !== 'allowed') {
@@ -267,7 +267,8 @@ export class ToolHost {
         const [status, code, message] = messages[outcome.kind];
         return finish(status, code, message, true);
       }
-      approvalId = outcome.approvalId;
+      approvalId = outcome.approval.id;
+      grantedApproval = outcome.approval;
     }
 
     // The world may have changed while the user decided (or between prepare and
@@ -306,6 +307,12 @@ export class ToolHost {
     }
     if (params.signal.aborted) {
       return finish('cancelled', 'CANCELLED', 'The run was cancelled.', true);
+    }
+    // Point of commitment: everything was revalidated and the approval is spent. Only now does a
+    // "session"/"always" choice become a reusable rule. There is no await between the last check
+    // and the activation, so nothing can interleave; if the process dies earlier, no rule exists.
+    if (grantedApproval !== null) {
+      this.activateRule(grantedApproval);
     }
 
     return this.execute({ params, tool, prepared: fresh, digest, scope: freshScope, rowId: row.id, approvalId, token, finish });
@@ -478,7 +485,7 @@ export class ToolHost {
     digest: string;
     projectId: string | null;
     toolCallId: string;
-  }): Promise<{ kind: 'allowed'; approvalId: string } | { kind: 'denied' | 'expired' | 'cancelled' }> {
+  }): Promise<{ kind: 'allowed'; approval: ApprovalDTO } | { kind: 'denied' | 'expired' | 'cancelled' }> {
     const { params, tool, prepared } = input;
     const now = this.clock.now();
     const approval = this.approvals.create({
@@ -547,7 +554,7 @@ export class ToolHost {
       return { kind: 'expired' };
     }
     if (final.status === 'allowed' && final.decision !== null && final.decision !== 'deny' && final.operationDigest === input.digest) {
-      return { kind: 'allowed', approvalId: final.id };
+      return { kind: 'allowed', approval: final };
     }
     return { kind: 'denied' };
   }
@@ -571,9 +578,8 @@ export class ToolHost {
     if (!this.approvals.decide(approvalId, decision)) {
       throw new DomainError('INVALID_REQUEST', 'the approval is no longer pending');
     }
-    if (wantsRule && approval.rulePattern !== null && approval.projectId !== null) {
-      this.addRule(approval, decision, approval.rulePattern, approval.projectId);
-    }
+    // The rule is NOT created here: a decision is only an intent until the operation has been
+    // revalidated against the policy in force. `invoke` activates it at the point of commitment.
     this.waiters.get(approvalId)?.settle();
     const updated = this.approvals.get(approvalId);
     if (updated === null) {
@@ -582,12 +588,31 @@ export class ToolHost {
     return updated;
   }
 
-  private addRule(approval: ApprovalDTO, decision: ApprovalDecision, pattern: RulePattern, projectId: string): void {
-    if (decision === 'allow_always') {
-      this.rules.addAlways(projectId, pattern);
-    } else {
-      this.rules.addSession(approval.threadId, projectId, pattern);
+  private activateRule(approval: ApprovalDTO): void {
+    const { decision, rulePattern, projectId } = approval;
+    if ((decision !== 'allow_session' && decision !== 'allow_always') || rulePattern === null || projectId === null) {
+      return;
     }
+    try {
+      if (decision === 'allow_always') {
+        this.rules.addAlways(projectId, rulePattern);
+      } else {
+        this.rules.addSession(approval.threadId, projectId, rulePattern);
+      }
+    } catch (error) {
+      // Failing to remember a rule must never run the operation again unattended: the
+      // current execution was approved on its own, the rule is simply not created.
+      this.logger.log('error', 'permission rule could not be saved', { approvalId: approval.id, reason: error instanceof Error ? error.name : 'unknown' });
+      return;
+    }
+    // Listeners (the rules list) reload on this event; the rule exists only from this point.
+    this.bus.emit('approval.resolved', {
+      approvalId: approval.id,
+      runId: approval.runId,
+      threadId: approval.threadId,
+      status: approval.status,
+      decision: approval.decision,
+    });
   }
 
   // ------------------------------------------------------------------ helpers

@@ -112,6 +112,50 @@ describe('checkpoints: files created in folders that do not exist yet (H3)', () 
   });
 });
 
+describe('checkpoints: no evidence of the operation result (H3.2)', () => {
+  it('an interrupted created file (no result hash) is not removed if someone else wrote there; force still can', async () => {
+    const id = newEntityId('chk');
+    const target = join(sb.root, 'n', 'm', 'f.txt');
+    await capture(id, { kind: 'files', files: [target] });
+    // The operation (or someone else) leaves a file there; the result hash was never stored.
+    mkdirSync(join(sb.root, 'n', 'm'), { recursive: true });
+    writeFileSync(target, 'a stranger wrote this');
+    const report = await restore(id);
+    expect(report.removed).toEqual([]);
+    expect(report.skipped).toEqual([{ path: 'n/m/f.txt', reason: 'unverified' }]);
+    expect(readFileSync(target, 'utf8')).toBe('a stranger wrote this');
+    // Explicit force (ADR-058) keeps working.
+    expect((await restore(id, true)).removed).toEqual(['n/m/f.txt']);
+    expect(existsSync(target)).toBe(false);
+  });
+
+  it('an interrupted modification of an existing file is not overwritten without evidence', async () => {
+    const file = sb.write('keep.txt', 'original');
+    const id = newEntityId('chk');
+    await capture(id, { kind: 'files', files: [file] });
+    // Interrupted before anything changed: the file is still the original, nothing to do or report.
+    expect(await restore(id)).toMatchObject({ restored: [], removed: [], skipped: [] });
+    // The operation wrote, the result hash was lost, and then the user edited the file.
+    writeFileSync(file, 'theirs, edited later');
+    const report = await restore(id);
+    expect(report.restored).toEqual([]);
+    expect(report.skipped).toEqual([{ path: 'keep.txt', reason: 'unverified' }]);
+    expect(readFileSync(file, 'utf8')).toBe('theirs, edited later');
+    expect((await restore(id, true)).restored).toEqual(['keep.txt']);
+    expect(readFileSync(file, 'utf8')).toBe('original');
+  });
+
+  it('with the recorded result the normal restore works, and a later change is still protected', async () => {
+    const file = sb.write('ok.txt', 'before');
+    const id = newEntityId('chk');
+    await capture(id, { kind: 'files', files: [file] });
+    writeFileSync(file, 'after');
+    await service.recordAfter(id, file, sha256Hex('after'));
+    expect((await restore(id)).restored).toEqual(['ok.txt']);
+    expect(readFileSync(file, 'utf8')).toBe('before');
+  });
+});
+
 describe('checkpoints: folder mode', () => {
   it('captures the tree, skips .git, node_modules, sensitive files and links, and reports extras', async () => {
     sb.write('src/a.ts', 'A');

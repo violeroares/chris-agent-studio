@@ -376,6 +376,15 @@ function History({ client }: { client: ToolsClient | null }) {
           {t('r3_restoreDone', { restored: report.restored.length, removed: report.removed.length, skipped: report.skipped.length, extras: report.extras.length })}
         </p>
       )}
+      {report !== null && report.skipped.length > 0 && (
+        <ul className="muted" data-testid="restore-skipped">
+          {report.skipped.map((item) => (
+            <li key={item.path}>
+              <span className="mono">{item.path}</span> — {t(`r3_skipReason_${item.reason}`)}
+            </li>
+          ))}
+        </ul>
+      )}
       {restoring !== null && client !== null && (
         <RestoreDialog
           client={client}
