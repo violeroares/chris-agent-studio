@@ -1,7 +1,7 @@
 # R2 — Agentes, proyectos, contexto y memoria: progreso e implementación
 
 Rama: `feat/r2-agents-projects-memory`, creada desde `main` = `ebb6533`. Autorización: Chris, 2026-12-11.
-Alcance: `ROADMAP.md` §R2; RF-AGT-01, RF-CTX-01…06, RF-PROJ-01, 02, 10, 16, RF-CODE-01. Commit y push de la rama autorizados por Chris el 2026-12-11; el merge a `main` queda pendiente de la verificación independiente.
+Alcance: `ROADMAP.md` §R2; RF-AGT-01, RF-CTX-01…06, RF-PROJ-01, 02, 10, 16, RF-CODE-01. Commit y push de la rama autorizados por Chris el 2026-12-11; el merge a `main` se autorizó después, por excepción expresa.
 
 Este documento es el punto de recuperación tras cada compactación de contexto. Antes de repetir tareas, verificar el estado real de los archivos.
 
@@ -154,12 +154,14 @@ Resultados finales de validación:
 - `corepack pnpm build`: correcto (también tras el último refinamiento visual).
 - `corepack pnpm test:e2e`: última ejecución **40 aprobadas, 1 omitida**, **anterior al último refinamiento visual (UX08)**; no se repitió después.
 
-**Verificación independiente (AGENTS.md, «Calidad»): NO realizada.** La auditoría de esta sesión la hizo el mismo agente que implementó R2 y no la sustituye; la aprobación funcional de Chris tampoco la reemplaza. Hasta que otro agente la haga, R2 **no se integra a `main`**.
+**Cierre definitivo de R2 (2026-12-11).** Chris autorizó expresamente cerrar R2 e integrarlo a `main` **sin** realizar otra auditoría ni la verificación independiente. Es una excepción autorizada por el responsable del proyecto, válida exclusivamente para R2; la regla general de `AGENTS.md` no se modifica y la verificación independiente **no se realizó**. Siguiente trabajo: R3.
+
+**Verificación independiente (AGENTS.md, «Calidad»): NO realizada (excepción anterior).** La auditoría de esta sesión la hizo el mismo agente que implementó R2 y no la sustituye; la aprobación funcional de Chris tampoco la reemplaza. R2 se integra a `main` solo por la excepción autorizada arriba.
 
 ## Pendiente
 
 - Mejora futura: calidad y relevancia de las memorias sugeridas.
-- **Verificación independiente por otro agente** (exigida por `AGENTS.md`): **pendiente; es el único requisito para integrar R2 a `main`** (no se ha realizado).
+- **Verificación independiente por otro agente** (exigida por `AGENTS.md`): **no realizada**; R2 se integró a `main` por excepción expresa de Chris (ver el cierre definitivo).
 - RF-PROJ-02: las carpetas se vinculan en solo lectura; la interfaz no ofrece permiso de escritura (se aplicará con R3).
 - RF-AGT-01: herramientas, permisos y límites del agente dependen de R3 y posteriores.
 - Pestaña «Decisiones» y ajustes de umbral y reservas: sin etapa asignada.
