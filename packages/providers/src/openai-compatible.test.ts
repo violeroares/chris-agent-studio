@@ -549,6 +549,24 @@ describe('openai-compatible: model discovery and health', () => {
     ]);
   });
 
+  it('discovers valid context and image-input capability without deriving an output limit', async () => {
+    const { fetchImpl } = makeFetch({
+      json: { data: [
+        null,
+        { id: 'Qwen4-35B-A3B', meta: { n_ctx: 262144 }, architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] } },
+        { id: 'bad-metadata', meta: { n_ctx: -100 }, architecture: { input_modalities: ['image', false] } },
+        { id: 'image-output', architecture: { output_modalities: ['image'] } },
+      ] },
+    });
+    const provider = new OpenAICompatibleProvider({ baseUrl: 'https://fake.local', fetchImpl });
+    const models = await provider.listModels(new AbortController().signal);
+    expect(models).toMatchObject([
+      { id: 'Qwen4-35B-A3B', contextWindow: 262144, maxOutputTokens: null, capabilities: ['streaming', 'vision'] },
+      { id: 'bad-metadata', contextWindow: null, maxOutputTokens: null, capabilities: ['streaming'] },
+      { id: 'image-output', contextWindow: null, maxOutputTokens: null, capabilities: ['streaming'] },
+    ]);
+  });
+
   it('rejects listModels with AUTH_INVALID on 401', async () => {
     const { fetchImpl } = makeFetch({ status: 401, json: { error: 'invalid key' } });
     const provider = new OpenAICompatibleProvider({ baseUrl: 'https://fake.local', fetchImpl });

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   app,
@@ -39,8 +39,15 @@ import {
 } from './transport-session';
 
 const APP_NAME = 'Chris Agent Studio';
+/** Official appId (electron-builder.yml), used as the Windows App User Model ID. */
+const APP_USER_MODEL_ID = 'dev.chrisagentstudio.desktop';
+/** Dev-only window icon: apps/desktop/build/icon.ico (next to out/). */
+const DEV_WINDOW_ICON = join(__dirname, '..', '..', 'build', 'icon.ico');
 
 app.setName(APP_NAME);
+// Windows taskbar identity: set before ready so grouping and notifications
+// use the official app identity (HANDOFF-ICON-SYSTEM.md §8).
+app.setAppUserModelId(APP_USER_MODEL_ID);
 
 // Bare-script runs (dev/E2E via electron.exe <entry>) keep the default app
 // name "Electron" for userData regardless of setName. Pin userData to the
@@ -460,6 +467,10 @@ function createWindow(): void {
     minWidth: 500,
     minHeight: 600,
     show: false,
+    // Official icon applied in development only; packaged builds take the
+    // icon from the executable resources (electron-builder win.icon;
+    // HANDOFF-ICON-SYSTEM.md §8).
+    ...(!app.isPackaged && existsSync(DEV_WINDOW_ICON) ? { icon: DEV_WINDOW_ICON } : {}),
     backgroundColor: resolveChrome(chromeThemePreference, nativeTheme.shouldUseDarkColors).backgroundColor,
     frame: false,
     titleBarStyle: 'hidden',

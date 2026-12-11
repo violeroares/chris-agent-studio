@@ -10,6 +10,12 @@ dist/
 out/
 release/
 build/
+# apps/desktop/build holds the generated official Windows icon (icon.ico),
+# a packaging input produced by tools/scripts/generate-graphics.mjs; it is
+# versioned on purpose (HANDOFF-ICON-SYSTEM.md §2/§8).
+!apps/desktop/build/
+/apps/desktop/build/*
+!/apps/desktop/build/icon.ico
 *.tsbuildinfo
 
 # --- Cachés y temporales ---

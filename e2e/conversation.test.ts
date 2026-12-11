@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { type ElectronApplication, type Page, _electron as electron, expect, test } from '@playwright/test';
+import { captureReviewState } from './review-evidence.js';
 
 /**
  * Conversation E2E (R1 block 7): the full chat path — provider setup through
@@ -279,19 +280,30 @@ test.describe('R1 conversation flow (fake provider, isolated profile)', () => {
     await fake.close();
   });
 
-  async function newThreadViaSidebar(): Promise<string> {
+  async function newThreadViaSidebar(): Promise<void> {
+    const before = (await callViaBridge(page, 'threads.list', {})) as { threads: ThreadLike[] };
     await page.getByTestId('nav-create').click();
-    await expect(page.getByTestId('chat')).toBeVisible();
-    const listed = (await callViaBridge(page, 'threads.list', {})) as { threads: ThreadLike[] };
-    const active = listed.threads[0];
-    expect(active).toBeDefined();
-    return active?.id ?? '';
+    await expect(page.getByTestId('home')).toBeVisible();
+    await expect(page.getByTestId('cmp-input')).toBeFocused();
+    const after = (await callViaBridge(page, 'threads.list', {})) as { threads: ThreadLike[] };
+    expect(after.threads.map(({ id }) => id)).toEqual(before.threads.map(({ id }) => id));
+  }
+
+  async function activeThreadId(): Promise<string> {
+    const active = page.locator('[data-testid^="thread-"][aria-current="true"]');
+    await expect(active).toBeVisible();
+    return (await active.getAttribute('data-testid'))?.slice('thread-'.length) ?? '';
   }
 
   async function selectFirstModel(): Promise<void> {
-    const model = page.getByTestId('cmp-model');
-    await expect(model).toBeEnabled();
-    await model.selectOption('0');
+    // V2.4 composer: the model pill opens the grouped menu; the first enabled
+    // item is the first discovered model (fake-model-a).
+    const pill = page.getByTestId('cmp-model');
+    await expect(pill).toBeEnabled();
+    await pill.click();
+    const first = page.locator('[data-testid^="menu-item-model-"]:not([disabled])').first();
+    await expect(first).toBeVisible();
+    await first.click();
   }
 
   async function typeAndSend(text: string): Promise<void> {
@@ -300,42 +312,53 @@ test.describe('R1 conversation flow (fake provider, isolated profile)', () => {
   }
 
   test('provider setup, discovery, streaming send and persisted history work end to end', async () => {
-    // Provider creation through the real Settings UI.
+    // Provider creation through the real Settings UI (§3.6 type-card flow).
     await page.getByTestId('nav-settings').click();
     await expect(page.getByTestId('settings-modal')).toBeVisible();
     await page.getByTestId('set-cat-providers').click();
     await expect(page.getByTestId('providers-category')).toBeVisible();
     await page.getByTestId('prov-add').click();
+    await page.getByTestId('prov-type-openai-compatible').click();
     await expect(page.getByTestId('prov-form')).toBeVisible();
     await page.getByTestId('prov-name').fill('Fake Local');
-    await page.getByTestId('prov-kind').selectOption('openai-compatible');
-    await page.getByTestId('prov-location').selectOption('local');
+    // §3.6.2: the base URL arrives pre-filled for the local type; point it at
+    // the fake server instead.
     await page.getByTestId('prov-base-url').fill(fake.baseUrl);
     await page.getByTestId('prov-save').click();
-    await expect(page.getByTestId('prov-list')).toContainText('Fake Local');
-    await expect(page.getByTestId('prov-form')).toHaveCount(0);
 
-    // Connection probe through the UI (GET /models on the fake server). The
-    // status is cleared while probing, so the result text is the meaningful
-    // assertion (the save message has different wording).
+    // §3.6: creating opens the provider detail and auto-discovers the models.
+    const detail = page.locator('[data-testid^="prov-detail-"]').first();
+    await expect(detail).toBeVisible();
+    const note = page.locator('[data-testid^="prov-note-"]').first();
+    await expect(note).toContainText('Lista actualizada');
+    const models = page.locator('[data-testid^="prov-models-"]').first();
+    await expect(models).toContainText('fake-model-a');
+    await expect(models).toContainText('fake-model-b');
+
+    // Connection probe through the UI (GET /models on the fake server); the
+    // result lands in the inline note of the detail level.
     await page.locator('[data-testid^="prov-test-"]').first().click();
-    await expect(page.getByTestId('prov-status')).toContainText('Conexión correcta');
+    await expect(note).toContainText('Conexión correcta');
 
-    // Model discovery through the UI (chips for both fake models).
+    // §3.2: the list row carries location, protocol and the discovered count.
+    await page.getByTestId('prov-back').click();
+    await expect(page.getByTestId('prov-list')).toContainText('Fake Local');
+    await expect(page.getByTestId('prov-list')).toContainText('Local · OpenAI-compatible · 2 modelos');
+
+    // Re-open the detail and discover again: nothing new the second time.
+    await page.locator('[data-testid^="prov-"]').filter({ hasText: 'Fake Local' }).first().click();
+    await expect(detail).toBeVisible();
     await page.locator('[data-testid^="prov-discover-"]').first().click();
-    await expect(page.locator('[data-testid^="prov-models-"]').first()).toContainText(
-      'fake-model-a',
-    );
-    await expect(page.locator('[data-testid^="prov-models-"]').first()).toContainText(
-      'fake-model-b',
-    );
+    await expect(note).toContainText('ningún modelo nuevo');
+    await expect(models).toContainText('fake-model-a');
     await page.getByTestId('settings-close').click();
     await expect(page.getByTestId('settings-modal')).toHaveCount(0);
 
     // A real conversation: create, select the discovered model, send.
-    const threadId = await newThreadViaSidebar();
+    await newThreadViaSidebar();
     await selectFirstModel();
     await typeAndSend('Primer mensaje de prueba');
+    const threadId = await activeThreadId();
 
     // Streaming completes into the final bubble with exact metrics.
     await expect(page.locator('.msg')).toHaveCount(2);
@@ -378,9 +401,10 @@ test.describe('R1 conversation flow (fake provider, isolated profile)', () => {
   test('cancellation preserves the stopped generation across sends, navigation and restart', async () => {
     fake.state.chunkDelayMs = 300;
     fake.state.chunks = Array.from({ length: 8 }, (_, index) => `chunk-${String(index)} `);
-    const threadId = await newThreadViaSidebar();
+    await newThreadViaSidebar();
     await selectFirstModel();
     await typeAndSend('Mensaje que voy a cancelar');
+    const threadId = await activeThreadId();
     // Wait until the first delta is on screen: the stream is provably in
     // flight on the wire before cancelling (no "cancelled before start" race).
     await expect(page.getByTestId('chat-streaming')).toContainText('chunk-0', {
@@ -459,18 +483,20 @@ test.describe('R1 conversation flow (fake provider, isolated profile)', () => {
     await expect(page.locator('.msg')).toHaveCount(4);
     await expect(page.locator('.msg').nth(1)).toContainText('chunk-0');
     await expect(page.getByTestId(`stopped-${stoppedId}`)).toBeVisible();
-    const modelSelect = page.getByTestId('cmp-model');
-    await expect(modelSelect).toBeEnabled({ timeout: 15_000 });
-    expect(await modelSelect.inputValue()).not.toBe('-1');
+    const modelPill = page.getByTestId('cmp-model');
+    await expect(modelPill).toBeEnabled({ timeout: 15_000 });
+    await expect(modelPill.locator('.pl')).toHaveText('fake-model-a');
   });
 
   test('an active run survives renderer reconnection and a stop without output survives restart', async () => {
-    const threadId = await newThreadViaSidebar();
+    await newThreadViaSidebar();
     await selectFirstModel();
     const sends = fake.state.requests.length;
     fake.state.holdBeforeOutput = true;
+    let threadId: string;
     try {
       await typeAndSend('Detener antes del primer fragmento');
+      threadId = await activeThreadId();
       await expect.poll(() => fake.state.requests.length).toBe(sends + 1);
       await newThreadViaSidebar();
       await expect(page.getByTestId('cmp-stop')).toHaveCount(0);
@@ -495,7 +521,7 @@ test.describe('R1 conversation flow (fake provider, isolated profile)', () => {
   });
 
   test('the UI reconciles a terminal write and compensation blocked by SQLite without another inference', async () => {
-    const threadId = await newThreadViaSidebar();
+    await newThreadViaSidebar();
     await selectFirstModel();
     const requestsBefore = fake.state.requests.length;
     const previousChunks = fake.state.chunks;
@@ -503,6 +529,7 @@ test.describe('R1 conversation flow (fake provider, isolated profile)', () => {
     fake.state.chunks = [];
     try {
       await typeAndSend('Resultado sin confirmar');
+      const threadId = await activeThreadId();
       await expect.poll(() => fake.state.requests.length).toBe(requestsBefore + 1);
       const lock = new DatabaseSync(join(USER_DATA_DIR, 'studio.db'));
       try {
@@ -554,5 +581,117 @@ test.describe('R1 conversation flow (fake provider, isolated profile)', () => {
     // Cleanup: the fake server answers normally again.
     fake.state.failStatus = null;
     fake.state.failDetail = '';
+  });
+
+  test('the title menu confirms deletion during a run and history cannot reopen the deleted thread', async () => {
+    await newThreadViaSidebar();
+    await selectFirstModel();
+    fake.state.holdBeforeOutput = true;
+    try {
+      await typeAndSend('Conversación descartable');
+      const threadId = await activeThreadId();
+      await expect(page.getByTestId('cmp-stop')).toBeVisible();
+      await page.getByTestId('h1-title-btn').click();
+      const deleteItem = page.getByTestId('menu-item-delete');
+      await expect(deleteItem).toBeVisible();
+      await deleteItem.click();
+      const dialog = page.getByRole('alertdialog');
+      await captureReviewState(page, 'eliminar-con-generacion');
+      await expect(dialog).toContainText('Se detendrá la generación');
+      await expect(dialog.getByRole('button', { name: 'Cancelar' })).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+      await expect(page.getByTestId('h1-title-btn')).toBeFocused();
+      await expect(page.getByTestId(`thread-${threadId}`)).toBeVisible();
+      await expect(page.getByTestId('cmp-stop')).toBeVisible();
+      await page.getByTestId('h1-title-btn').click();
+      await deleteItem.click();
+      await dialog.getByTestId('conversation-dialog-submit').click();
+      await expect(page.getByTestId('home')).toBeVisible();
+      await expect(page.getByTestId(`thread-${threadId}`)).toHaveCount(0);
+      await page.keyboard.press('Alt+ArrowLeft');
+      await page.keyboard.press('Alt+ArrowRight');
+      await expect(page.getByTestId('h1-title-btn')).toHaveCount(0);
+    } finally {
+      fake.state.holdBeforeOutput = false;
+    }
+  });
+
+  test('renames through a dialog and restores focus on cancel and save', async () => {
+    const created = (await callViaBridge(page, 'threads.create', {
+      title: 'Nombre anterior',
+      mode: 'chat',
+    })) as { thread: ThreadLike };
+    await page.getByTestId(`thread-${created.thread.id}`).click();
+    const title = page.getByTestId('h1-title-btn');
+    await title.click();
+    await page.getByTestId('menu-item-rename').click();
+    const dialog = page.getByTestId('conversation-rename-dialog');
+    const field = dialog.getByTestId('conversation-rename-input');
+    await captureReviewState(page, 'renombrar');
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue('Nombre anterior');
+    await field.fill('   ');
+    await expect(dialog.getByTestId('conversation-dialog-submit')).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(title).toBeFocused();
+    const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+    await page.setViewportSize({ width: 500, height: 540 });
+    await title.click();
+    await page.getByTestId('menu-item-rename').click();
+    const bounds = await dialog.boundingBox();
+    expect(bounds).not.toBeNull();
+    expect((bounds?.x ?? 0) + (bounds?.width ?? 0)).toBeLessThanOrEqual(500);
+    expect((bounds?.y ?? 0) + (bounds?.height ?? 0)).toBeLessThanOrEqual(540);
+    await captureReviewState(page, 'renombrar-compacto');
+    await field.fill('Nombre actualizado');
+    await field.press('Enter');
+    await expect(dialog).toHaveCount(0);
+    await expect(title).toContainText('Nombre actualizado');
+    await expect(title).toBeFocused();
+    await page.setViewportSize(viewport);
+  });
+
+  test('the global search modal opens with Ctrl+K, finds threads and opens them (B.4)', async () => {
+    // A conversation with a distinctive title, created through the bridge.
+    const created = (await callViaBridge(page, 'threads.create', {
+      title: 'Plan de migración B4',
+      mode: 'chat',
+    })) as { thread: ThreadLike };
+    expect(created.thread.id).toBeTruthy();
+
+    // Ctrl+K opens the modal over the current screen and focuses the input.
+    await page.keyboard.press('Control+k');
+    const modal = page.getByTestId('search-modal');
+    await expect(modal).toBeVisible();
+    await expect(page.getByTestId('search-input')).toBeFocused();
+
+    // Without a query the modal shows recents and quick actions.
+    await expect(modal.getByText('Recientes')).toBeVisible();
+    await expect(modal.getByText('Acciones rápidas')).toBeVisible();
+
+    // A real threads.search query: the row highlights the match in the title
+    // and the category chip carries the hit count.
+    await page.getByTestId('search-input').fill('migración');
+    await expect(modal.getByTestId('search-row-0')).toContainText('Plan de migración B4');
+    await expect(modal.getByTestId('search-row-0').locator('mark')).toHaveText('migración');
+    await expect(modal.getByTestId('search-cat-count')).toHaveText('1');
+
+    // Enter opens the conversation and records it as recent.
+    await page.keyboard.press('Enter');
+    await expect(modal).toHaveCount(0);
+    await expect(page.getByTestId('chat')).toBeVisible();
+    await expect(page.getByTestId(`thread-${created.thread.id}`)).toHaveAttribute(
+      'aria-current',
+      'true',
+    );
+
+    // Reopening shows the opened thread first (recents), Escape closes.
+    await page.keyboard.press('Control+k');
+    await expect(modal).toBeVisible();
+    await expect(modal.getByTestId('search-row-0')).toContainText('Plan de migración B4');
+    await page.keyboard.press('Escape');
+    await expect(modal).toHaveCount(0);
   });
 });

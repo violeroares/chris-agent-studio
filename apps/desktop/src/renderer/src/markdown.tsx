@@ -231,6 +231,92 @@ export function renderInline(text: string): ReactNode[] {
   return nodes;
 }
 
+/** Display names of the prototype `CODE_LANG` (claude-v2.4.html:4112). */
+const CODE_LANG: Record<string, string> = {
+  typescript: 'TypeScript',
+  ts: 'TypeScript',
+  javascript: 'JavaScript',
+  python: 'Python',
+  json: 'JSON',
+  bash: 'Bash',
+  powershell: 'PowerShell',
+};
+
+function languageName(lang: string | null, t: (key: string) => string): string {
+  if (lang === null || lang === '') {
+    return t('codeBlock');
+  }
+  if (lang === 'regex') {
+    return t('langRegex');
+  }
+  return CODE_LANG[lang] ?? lang;
+}
+
+/** Keyword set of the prototype highlighter (claude-v2.4.html:1572). */
+const HL_KEYWORDS =
+  /^(const|let|var|function|return|if|else|for|while|import|from|export|default|async|await|new|class|extends|type|interface|true|false|null|undefined|try|catch|throw|of|in)$/;
+
+/**
+ * Token highlighter ported from the prototype `hl` (claude-v2.4.html:1573):
+ * comments, strings, numbers, call identifiers and keywords become React
+ * elements with `tk-*` classes. Everything else stays a plain React child,
+ * so this module never produces HTML (same security model as the file).
+ */
+export function highlightCode(source: string): ReactNode[] {
+  const re =
+    /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|<!--[\s\S]*?--> )|("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`)|(\b\d+(?:\.\d+)?\b)|([A-Za-z_$][\w$]*)(?=\s*\()|([A-Za-z_$][\w$]*)/g;
+  const nodes: ReactNode[] = [];
+  let last = 0;
+  let key = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(source)) !== null) {
+    if (match.index > last) {
+      nodes.push(source.slice(last, match.index));
+    }
+    const token = match[0];
+    if (match[1] !== undefined) {
+      nodes.push(
+        <span key={`tk${key++}`} className="tk-c">
+          {token}
+        </span>,
+      );
+    } else if (match[2] !== undefined) {
+      nodes.push(
+        <span key={`tk${key++}`} className="tk-s">
+          {token}
+        </span>,
+      );
+    } else if (match[3] !== undefined) {
+      nodes.push(
+        <span key={`tk${key++}`} className="tk-n">
+          {token}
+        </span>,
+      );
+    } else if (match[4] !== undefined) {
+      nodes.push(
+        <span key={`tk${key++}`} className={HL_KEYWORDS.test(match[4]) ? 'tk-k' : 'tk-f'}>
+          {match[4]}
+        </span>,
+      );
+    } else if (match[5] !== undefined) {
+      nodes.push(
+        HL_KEYWORDS.test(match[5]) ? (
+          <span key={`tk${key++}`} className="tk-k">
+            {match[5]}
+          </span>
+        ) : (
+          match[5]
+        ),
+      );
+    }
+    last = re.lastIndex;
+  }
+  if (last < source.length) {
+    nodes.push(source.slice(last));
+  }
+  return nodes;
+}
+
 function CodeBlock({ lang, code }: { lang: string | null; code: string }): ReactElement {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
@@ -239,27 +325,35 @@ function CodeBlock({ lang, code }: { lang: string | null; code: string }): React
       ?.writeText(code)
       .then(() => {
         setCopied(true);
-        window.setTimeout(() => setCopied(false), 1500);
+        window.setTimeout(() => setCopied(false), 1600);
       })
       .catch(() => undefined);
   };
+  const name = languageName(lang, t);
   return (
-    <div className="code" data-testid="md-code-block">
-      <div className="code-head">
-        <span className="code-lang">{lang ?? t('codeBlock')}</span>
+    <div
+      className="code"
+      role="group"
+      aria-label={t('codeGroup', { lang: name })}
+      data-testid="md-code-block"
+    >
+      <div className="code-h">
+        <Icon name="code" size="xs" />
+        <span className="lang">{name}</span>
+        <span className="grow" aria-hidden="true" />
         <button
           type="button"
-          className="ib sm"
+          className={`btn ghost sm${copied ? ' copied' : ''}`}
           data-testid="md-copy-code"
-          aria-label={t('copyCode')}
-          title={t('copyCode')}
+          aria-label={copied ? t('codeCopied') : t('copyCode')}
           onClick={copy}
         >
-          <Icon name={copied ? 'check' : 'copy'} size="sm" />
+          <Icon name={copied ? 'check' : 'copy'} size="xs" />
+          <span>{copied ? t('copied') : t('copyAction')}</span>
         </button>
       </div>
-      <pre className="code-pre">
-        <code>{code}</code>
+      <pre tabIndex={0} aria-label={t('codeRegion')}>
+        <code>{lang === 'regex' ? code : highlightCode(code)}</code>
       </pre>
     </div>
   );

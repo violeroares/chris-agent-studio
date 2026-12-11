@@ -84,3 +84,36 @@ export function appendLiveDelta(current: string, text: string, offset = current.
   }
   return current + text.slice(current.length - offset);
 }
+
+/**
+ * Membership transitions derived from one live-run event (B.3): the App
+ * keeps a `Set` of threads with a live run so the adaptive header and the
+ * sidebar row can render the «Generando» state without rescanning the cache
+ * on every delta. Mirrors the validity rules of `applyLiveRunEvent`:
+ * invalid payloads are ignored, deltas never change membership, terminal
+ * `run.state` events do not evict (only `run.completed`/`run.failed` do).
+ */
+export function liveRunMembershipDelta(
+  topic: LiveRunTopic,
+  raw: unknown,
+): { threadId: string; live: boolean } | null {
+  if (topic === 'run.created') {
+    const parsed = runCreatedPayloadSchema.safeParse(raw);
+    return parsed.success ? { threadId: parsed.data.threadId, live: true } : null;
+  }
+  if (topic === 'run.state') {
+    const parsed = runStatePayloadSchema.safeParse(raw);
+    if (parsed.success && parsed.data.status === 'streaming' && parsed.data.modelRef !== undefined) {
+      return { threadId: parsed.data.threadId, live: true };
+    }
+    return null;
+  }
+  if (topic === 'run.delta') {
+    return null;
+  }
+  const parsed =
+    topic === 'run.completed'
+      ? runCompletedPayloadSchema.safeParse(raw)
+      : runFailedPayloadSchema.safeParse(raw);
+  return parsed.success ? { threadId: parsed.data.threadId, live: false } : null;
+}

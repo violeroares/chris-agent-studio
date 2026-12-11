@@ -1,35 +1,27 @@
 import type { IconName } from './components/icons';
 
-/**
- * Settings category registry (R0-UX.3). The modal lists only the categories
- * with real content: an entry joins this registry together with its content
- * in the stage where that content lands. Not implemented and not listed until
- * they have real content (Chris, R0-UX.3): General, Agentes y motores,
- * Contexto y memoria, Herramientas y permisos, Notificaciones, Almacenamiento,
- * Aplicación de escritorio, Acerca de.
- *
- * R1: "Proveedores y modelos" joins with real content (block 4) — provider
- * CRUD, credentials (hint only), connectivity probe and model discovery.
- */
-export type SettingsCategoryId = 'appearance' | 'providers';
+export const SETTINGS_CATEGORIES = [
+  { id: 'appearance', labelKey: 'appearance', icon: 'sliders', group: 'available' },
+  { id: 'providers', labelKey: 'providersAndModels', icon: 'cloud', group: 'available' },
+  { id: 'lang', labelKey: 'setLanguage', icon: 'lang', group: 'available' },
+  { id: 'keys', labelKey: 'setShortcuts', icon: 'keyboard', group: 'available' },
+  { id: 'general', labelKey: 'projectedGeneral', icon: 'sliders', group: 'projected' },
+  { id: 'tray', labelKey: 'v24_setTray', icon: 'monitor', group: 'projected' },
+  { id: 'engines', labelKey: 'projectedLocalEngines', icon: 'chip', group: 'projected' },
+  { id: 'agents', labelKey: 'agents', icon: 'agents', group: 'projected' },
+  { id: 'context', labelKey: 'setContext', icon: 'brain', group: 'projected' },
+  { id: 'tools', labelKey: 'projectedTools', icon: 'tools', group: 'projected' },
+  { id: 'security', labelKey: 'setSecurity', icon: 'shield', group: 'projected' },
+  { id: 'notifications', labelKey: 'setNotifications', icon: 'bell', group: 'projected' },
+  { id: 'storage', labelKey: 'setStorage', icon: 'disk', group: 'projected' },
+  { id: 'data', labelKey: 'v24_setData', icon: 'download', group: 'projected' },
+  { id: 'updates', labelKey: 'setUpdates', icon: 'update', group: 'projected' },
+  { id: 'diagnostics', labelKey: 'panelTabDiag', icon: 'pulse', group: 'projected' },
+] as const satisfies ReadonlyArray<{
+  id: string;
+  labelKey: string;
+  icon: IconName;
+  group: 'available' | 'projected';
+}>;
 
-export interface SettingsCategory {
-  readonly id: SettingsCategoryId;
-  /** i18n key with the category label (es/en dictionaries in @cas/ui). */
-  readonly labelKey: string;
-  readonly icon: IconName;
-  /** Categories without real content are never listed. */
-  readonly hasContent: boolean;
-}
-
-export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
-  { id: 'appearance', labelKey: 'appearance', icon: 'sliders', hasContent: true },
-  { id: 'providers', labelKey: 'providersAndModels', icon: 'plug', hasContent: true },
-];
-
-/** Only categories with real content reach the modal navigation. */
-export function visibleSettingsCategories(
-  categories: readonly SettingsCategory[] = SETTINGS_CATEGORIES,
-): readonly SettingsCategory[] {
-  return categories.filter((category) => category.hasContent);
-}
+export type SettingsCategoryId = (typeof SETTINGS_CATEGORIES)[number]['id'];

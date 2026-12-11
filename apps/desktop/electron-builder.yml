@@ -6,6 +6,10 @@ appId: dev.chrisagentstudio.desktop
 productName: Chris Agent Studio
 directories:
   output: release
+  # Official Windows icon source (build/icon.ico: byte-for-byte copy of
+  # docs/diseno/recursos-graficos/branding/app/dist/icono-app.ico produced by
+  # tools/scripts/generate-graphics.mjs; HANDOFF-ICON-SYSTEM.md §8).
+  buildResources: build
 asar: true
 # Native modules must live outside the asar archive (Electron cannot load
 # .node files from inside it; MODELO-DATOS.md §1: "asar con el .node
@@ -24,9 +28,14 @@ files:
 # collected separately by electron-builder's pnpm collector (hoisted layout
 # supported since v26) and are not governed by the `files` patterns above.
 win:
+  icon: build/icon.ico
   target:
     - nsis
 nsis:
+  # Official identity on the installer surfaces (HANDOFF-ICON-SYSTEM.md §8).
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
   # ADR-010 / D-06: per-user installation, no elevation.
   oneClick: false
   perMachine: false

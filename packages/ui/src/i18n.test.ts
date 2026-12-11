@@ -37,3 +37,18 @@ describe('i18n', () => {
     expect(esKeys.length).toBeGreaterThan(0);
   });
 });
+
+describe('Spanish register', () => {
+  it('uses neutral Spanish with tú: no voseo forms or regional adverbs', () => {
+    const voseo = [
+      'vos', 'sos', 'acá', 'tenés', 'podés', 'querés', 'sabés', 'abrí', 'agregá', 'buscá', 'cargá',
+      'conectá', 'configurá', 'creá', 'describí', 'elegí', 'escribí', 'guardá', 'hacé', 'ingresá',
+      'pedí', 'poné', 'probá', 'reconectá', 'revisá', 'seleccioná', 'usá', 'verificá', 'volvé',
+    ];
+    const pattern = new RegExp(`(?<![\\p{L}])(${voseo.join('|')})(?![\\p{L}])`, 'iu');
+    const offending = Object.entries(SEED_RESOURCES.es.translation)
+      .filter(([, value]) => pattern.test(value))
+      .map(([key, value]) => `${key}: ${value}`);
+    expect(offending).toEqual([]);
+  });
+});

@@ -56,11 +56,18 @@ Aplicación Windows Desktop (Electron + React + Vite + TypeScript + Node + SQLit
 - Código, identificadores y comentarios en inglés; documentación de producto en español; textos de UI solo en archivos de i18n (es, en).
 - Commits (cuando Chris los autorice): Conventional Commits.
 
+## Recursos gráficos
+
+- Fuente única: `docs/diseno/recursos-graficos/` (`manifest.json` + SVG oficiales, Icon System 1.0.0). Prohibido redibujar o sustituir recursos oficiales y no empaquetar catálogos, históricos ni alternativas.
+- La app nunca lee `docs/` en runtime ni en build: `pnpm graphics:generate` (`tools/scripts/generate-graphics.mjs`) genera `apps/desktop/src/renderer/src/components/{icons,illustrations}.generated.ts` (con Prettier aplicado) y copia el `.ico` oficial a `apps/desktop/build/icon.ico`. Los generados se versionan y nunca se editan a mano; tras tocar recursos: regenerar y `pnpm graphics:check` (integrado en `pnpm check`).
+- Iconos: solo nombres vigentes del tipo `IconName` (101). Los alias obsoletos (`memory`, `puzzle`, `work`) y el reservado (`inbox`) no se usan ni se envían. Un nombre desconocido lanza en desarrollo/pruebas; en producción se registra el error y se pinta un `<svg>` vacío con `data-icon-missing` — sin fallback silencioso.
+- Identidad Windows: `app.setAppUserModelId('dev.chrisagentstudio.desktop')` en main; icono de ventana solo en desarrollo (`build/icon.ico`); `electron-builder.yml` usa `buildResources`/`win.icon`/`nsis.*Icon` con el `.ico` oficial. `verify-packaged.mjs` exige que el asar excluya `docs/` y recursos gráficos.
+
 ## Entorno y comandos
 
 - Windows x64, PowerShell 5.1. Node >= 24. pnpm se ejecuta vía corepack (no instalar globalmente): si `pnpm` no está en el PATH, usar `corepack pnpm <cmd>` (requiere `packageManager` en la raíz; primera vez: `$env:COREPACK_ENABLE_DOWNLOAD_PROMPT=0`).
 - `pnpm install` — dependencias (verificar con `pnpm install --frozen-lockfile`).
-- `pnpm check` — lint + typecheck + reglas de dependencias + licencias + pruebas unitarias.
+- `pnpm check` — graphics:check + lint + typecheck + reglas de dependencias + licencias + pruebas unitarias.
 - `pnpm dev` — app en desarrollo (Electron + Vite + Core Host en `utilityProcess`).
 - `pnpm test` — pruebas unitarias/integración (Vitest). `pnpm test:e2e` — E2E (Playwright/Electron sobre la app compilada).
 - `pnpm build` — paquetes + app. `pnpm package:win` — instalador NSIS sin firma (`CAS_SIGN=0` por defecto).

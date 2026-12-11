@@ -381,6 +381,27 @@ async function run() {
     caniuse.length === 0,
     caniuse.length === 0 ? `${paths.length} paths in header` : caniuse.join(', '),
   );
+  // HANDOFF-ICON-SYSTEM.md §9: the production package must never contain the
+  // design tree (historical icons, proposals, catalog, graphic resources,
+  // alternatives, inventory/manual docs, the icon-system manifest or any
+  // docs/ .svg/.md). The app only ever ships the generated *.generated.ts.
+  const graphicsTokens = new Set([
+    'recursos-graficos',
+    'inventario-grafico.md',
+    'icon-system.md',
+    'handoff-icon-system.md',
+  ]);
+  const graphicsLeaks = paths.filter((entry) => {
+    const segments = entry.toLowerCase().replaceAll('\\', '/').split('/');
+    return segments[0] === 'docs' || segments.some((segment) => graphicsTokens.has(segment));
+  });
+  record(
+    'asar excludes design/graphics resources (HANDOFF-ICON-SYSTEM §9)',
+    graphicsLeaks.length === 0,
+    graphicsLeaks.length === 0
+      ? 'no docs/ or graphics resources inside'
+      : graphicsLeaks.slice(0, 5).join(', '),
+  );
   const nodeFiles = paths.filter((p) => p.endsWith('.node'));
   const unpackedOk = nodeFiles.length > 0 && nodeFiles.every((p) => existsSync(join(unpackedDir, p)));
   record(

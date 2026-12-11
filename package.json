@@ -22,7 +22,9 @@
     "test:e2e": "playwright test --config e2e/playwright.config.ts",
     "deps:check": "depcruise --config .dependency-cruiser.cjs apps packages e2e tools",
     "licenses:check": "node tools/scripts/check-licenses.mjs",
-    "check": "corepack pnpm lint && corepack pnpm typecheck && corepack pnpm deps:check && corepack pnpm licenses:check && corepack pnpm test",
+    "graphics:generate": "node tools/scripts/generate-graphics.mjs",
+    "graphics:check": "node tools/scripts/generate-graphics.mjs --check",
+    "check": "corepack pnpm graphics:check && corepack pnpm lint && corepack pnpm typecheck && corepack pnpm deps:check && corepack pnpm licenses:check && corepack pnpm test",
     "package:win": "corepack pnpm build && corepack pnpm --filter @cas/desktop package",
     "verify:fuses": "node tools/scripts/verify-fuses.mjs",
     "verify:packaged": "node tools/scripts/verify-packaged.mjs"

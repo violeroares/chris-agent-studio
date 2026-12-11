@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { i18n, initI18n } from '@cas/ui';
+import { MODELS_LIST_METHOD, PROVIDERS_LIST_METHOD, type ModelRef } from '@cas/protocol';
 import { APPEARANCE_PREFS_DEFAULTS, type AppearancePrefs } from '../appearance';
 import { SettingsModal } from './SettingsModal';
 import type { ProvidersClient } from './ProvidersCategory';
@@ -14,6 +15,8 @@ interface RenderOverrides {
   onResetAppearance?: () => void;
   onClose?: () => void;
   client?: ProvidersClient | null;
+  selectedModelRef?: ModelRef | null;
+  onSelectedModelChange?: (ref: ModelRef) => void;
 }
 
 function renderModal(overrides: RenderOverrides = {}) {
@@ -21,6 +24,7 @@ function renderModal(overrides: RenderOverrides = {}) {
   const onAppearanceChange = overrides.onAppearanceChange ?? vi.fn();
   const onResetAppearance = overrides.onResetAppearance ?? vi.fn();
   const onClose = overrides.onClose ?? vi.fn();
+  const onSelectedModelChange = overrides.onSelectedModelChange ?? vi.fn<(ref: ModelRef) => void>();
   const appearance: AppearancePrefs = { ...APPEARANCE_PREFS_DEFAULTS, ...overrides.appearance };
   const result = render(
     <I18nextProvider i18n={i18n}>
@@ -32,10 +36,20 @@ function renderModal(overrides: RenderOverrides = {}) {
         onResetAppearance={onResetAppearance}
         onClose={onClose}
         client={overrides.client ?? null}
+        selectedModelRef={overrides.selectedModelRef ?? null}
+        onSelectedModelChange={onSelectedModelChange}
       />
     </I18nextProvider>,
   );
-  return { ...result, onThemeChange, onAppearanceChange, onResetAppearance, onClose, appearance };
+  return {
+    ...result,
+    onThemeChange,
+    onAppearanceChange,
+    onResetAppearance,
+    onClose,
+    onSelectedModelChange,
+    appearance,
+  };
 }
 
 beforeAll(async () => {
@@ -59,7 +73,7 @@ describe('SettingsModal', () => {
     expect(screen.getByTestId('settings-close').getAttribute('aria-label')).toBe('Cerrar');
   });
 
-  it('lists the appearance and providers categories and selects appearance', () => {
+  it('lists all projected categories and selects Appearance', () => {
     renderModal();
     const tab = screen.getByTestId('set-cat-appearance');
     expect(tab.textContent).toBe('Apariencia');
@@ -67,7 +81,30 @@ describe('SettingsModal', () => {
     expect(screen.getByTestId('set-cat-providers').textContent).toBe('Proveedores y modelos');
     const select = screen.getByTestId('settings-category-select') as HTMLSelectElement;
     expect(select.value).toBe('appearance');
-    expect(select.options).toHaveLength(2);
+    expect(select.options).toHaveLength(16);
+  });
+
+  it('renders individual projected categories in wide and narrow navigation', () => {
+    renderModal();
+    const select = screen.getByTestId('settings-category-select');
+    for (const id of ['general', 'tray', 'lang', 'engines', 'agents', 'context', 'tools', 'security', 'notifications', 'storage', 'data', 'keys', 'updates', 'diagnostics']) {
+      expect(screen.getByTestId(`set-cat-${id}`)).toBeTruthy();
+      fireEvent.change(select, { target: { value: id } });
+      expect(screen.getByTestId(`settings-content-${id}`)).toBeTruthy();
+    }
+  });
+
+  it('shows the tray and data categories with every control unavailable', () => {
+    renderModal();
+    const select = screen.getByTestId('settings-category-select');
+    for (const [id, rows] of [['tray', 'Al cerrar la ventana'], ['data', 'Copia de seguridad automática']] as const) {
+      fireEvent.change(select, { target: { value: id } });
+      const content = screen.getByTestId(`settings-content-${id}`);
+      expect(content.textContent).toContain(rows);
+      const controls = [...content.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('button, select')];
+      expect(controls.length).toBeGreaterThan(0);
+      expect(controls.filter((control) => !control.disabled)).toEqual([]);
+    }
   });
 
   it('switches to the providers category and renders its content (R1)', () => {
@@ -78,6 +115,60 @@ describe('SettingsModal', () => {
     expect(screen.queryByTestId('theme-light')).toBeNull();
     expect(screen.getByTestId('providers-category')).toBeTruthy();
     expect(screen.getByText('Sin conexión con el servicio principal.')).toBeTruthy();
+  });
+
+  it('passes the global default model through to the providers category', async () => {
+    const providerId = `prv_${'0'.repeat(25)}A`;
+    const client: ProvidersClient = {
+      request: async (method) => {
+        if (method === PROVIDERS_LIST_METHOD) {
+          return {
+            providers: [
+              {
+                id: providerId,
+                kind: 'openai-compatible',
+                name: 'Basalt',
+                location: 'local',
+                baseUrl: 'http://127.0.0.1:11434/v1',
+                credentialId: null,
+                credentialHint: null,
+                settings: {},
+                enabled: true,
+                createdAt: '2026-01-01T00:00:00.000Z',
+                updatedAt: '2026-01-01T00:00:00.000Z',
+              },
+            ],
+          };
+        }
+        if (method === MODELS_LIST_METHOD) {
+          return {
+            models: [
+              {
+                id: 'qwen4',
+                displayName: 'Qwen4-35B-A3B',
+                contextWindow: 196608,
+                maxOutputTokens: 32000,
+                capabilities: ['streaming'],
+                source: 'provider_api',
+                providerId,
+                contextWindowOverride: null,
+                maxOutputTokensOverride: null,
+              },
+            ],
+          };
+        }
+        throw new Error(`unexpected method ${method}`);
+      },
+    };
+    const { onSelectedModelChange } = renderModal({ client });
+    fireEvent.click(screen.getByTestId('set-cat-providers'));
+    await screen.findByTestId('prov-default-row');
+    // §3.2: the default-model row lives inside the modal and writes through
+    // the App-level prop.
+    fireEvent.change(screen.getByTestId('prov-default-model'), {
+      target: { value: `${providerId}|qwen4` },
+    });
+    expect(onSelectedModelChange).toHaveBeenCalledWith({ providerId, modelId: 'qwen4' });
   });
 
   it('renders the appearance sections with name and description rows', () => {
@@ -163,11 +254,11 @@ describe('SettingsModal', () => {
     expect(onAppearanceChange).toHaveBeenCalledWith({ uiFont: 'system' });
   });
 
-  it('reports the response font preference with its honest R1 description', () => {
+  it('reports the response font preference with the conversation description', () => {
     const { onAppearanceChange } = renderModal();
     fireEvent.change(screen.getByTestId('font-response'), { target: { value: 'serif' } });
     expect(onAppearanceChange).toHaveBeenCalledWith({ responseFont: 'serif' });
-    expect(screen.getAllByText('Se aplicará cuando existan conversaciones (R1).')).toHaveLength(2);
+    expect(screen.getAllByText('Se aplica a tus conversaciones.')).toHaveLength(2);
   });
 
   it('offers the six zoom presets and reports the selection', () => {

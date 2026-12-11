@@ -11,6 +11,9 @@ import {
 import { I18nextProvider } from 'react-i18next';
 import {
   APP_INFO_METHOD,
+  MESSAGES_LIST_METHOD,
+  MODELS_LIST_METHOD,
+  PROVIDERS_LIST_METHOD,
   SETTINGS_GET_METHOD,
   SETTINGS_SET_METHOD,
   THREADS_CREATE_METHOD,
@@ -19,6 +22,9 @@ import {
   THREADS_RENAME_METHOD,
   THREADS_SEARCH_METHOD,
   appInfoResultSchema,
+  messagesListResultSchema,
+  modelsListResultSchema,
+  providersListResultSchema,
   settingsGetResultSchema,
   settingsValueSchemas,
   threadUpdatedPayloadSchema,
@@ -36,18 +42,50 @@ import {
 import { APPEARANCE_DEFAULTS, LAYOUT, i18n, initI18n } from '@cas/ui';
 import { APPEARANCE_PREFS_DEFAULTS, applyAppearance, stepZoom, type AppearancePrefs } from './appearance';
 import { connectBridge } from './bridge';
+import { BottomPanel } from './components/BottomPanel';
 import { ChatView } from './components/ChatView';
 import { ConnectionError } from './components/ConnectionError';
-import { Home } from './components/Home';
-import { Icon } from './components/icons';
-import { PlaceholderPage } from './components/PlaceholderPage';
+import { ConversationDialog } from './components/ConversationDialog';
+import { ContextPanel } from './components/ContextPanel';
+import type { DetailKind } from './components/projected/ui';
+import { ProjectedPage } from './components/ProjectedPage';
+import { SearchModal, type SearchPhase } from './components/SearchModal';
 import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
-import { TopBar } from './components/TopBar';
-import { applyLiveRunEvent, type LiveRunState } from './live-runs';
+import { TopBar, type ConversationHeader } from './components/TopBar';
+import {
+  backHistory,
+  canGoBack,
+  canGoForward,
+  currentEntry,
+  forwardHistory,
+  initHistory,
+  pushHistory,
+  clearHistoryThread,
+  type HistoryEntry,
+  type NavHistory,
+} from './history';
+import { applyLiveRunEvent, liveRunMembershipDelta, type LiveRunState } from './live-runs';
+import {
+  canDockContextPanel,
+  BP_DEFAULT_H,
+  BP_MIN_H,
+  bpHFromPointer,
+  RP_CENTER_MIN,
+  RP_DEFAULT_W,
+  RP_MIN_W,
+  RESIZE_STEP,
+  rpWFromPointer,
+  stepBpH,
+  stepRpW,
+  type BpTabId,
+  type RpCodeTabId,
+} from './panels';
 import type { Mode, Route } from './routes';
+import { joinMessageText, lastAssistantModelRef, recentsOrder } from './search';
+import type { SettingsCategoryId } from './settingsCategories';
 import { clampSbw, computeNarrow, resolveSidebarState, SBW_MAX, SBW_MIN } from './sidebarState';
-import { watchSystemTheme, type ThemePreference } from './theme';
+import { resolveEffectiveTheme, systemPrefersDark, watchSystemTheme, type ThemePreference } from './theme';
 
 type Status = 'connecting' | 'ready' | 'error' | 'disconnected';
 type LangPreference = 'es' | 'en' | 'auto';
@@ -104,6 +142,11 @@ export function App() {
   const [langPref, setLangPref] = useState<LangPreference>('auto');
   const [mode, setMode] = useState<Mode>('chat');
   const [route, setRoute] = useState<Route>('inicio');
+  // In-app navigation history (NAVEGACION.md §7): back/forward buttons,
+  // Alt+←/Alt+→ and the conversation title menu at the minimum header level.
+  const [navHistory, setNavHistory] = useState<NavHistory>(() =>
+    initHistory({ route: 'inicio', threadId: null }),
+  );
   // Manual sidebar preferences persist since R0-UX.2 (defaults documented in
   // @cas/ui APPEARANCE_DEFAULTS); the automatic hidden state never writes them.
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(APPEARANCE_DEFAULTS.sidebarCollapsed);
@@ -114,7 +157,10 @@ export function App() {
   const [resizing, setResizing] = useState(false);
   // Settings is a modal over the current screen since R0-UX.3 (no dedicated
   // route): the open screen, mode and state stay untouched underneath.
+  // `settingsCategory` carries the profile-menu deep link (V2.4: "Proveedores
+  // y modelos" opens the modal on that category).
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsCategory, setSettingsCategory] = useState<SettingsCategoryId | undefined>(undefined);
   // The core-host bridge lives in state (not a ref) so the settings modal can
   // read it during render for its providers category (react-hooks/refs).
   const [client, setClient] = useState<StudioClient | null>(null);
@@ -126,28 +172,66 @@ export function App() {
   }, [client]);
   // Bumping this re-runs the boot effect for an explicit reconnect (H03).
   const [bootNonce, setBootNonce] = useState(0);
-  // R1 conversation state. `threads` stays null until the first list resolves
-  // (the sidebar renders nothing while loading, never a fake empty list).
+  // R1 conversation state. `allThreads` stays null until the first list
+  // resolves (the sidebar renders nothing while loading, never a fake empty
+  // list) and is the single identity source (R1-UX1-D9): since B.4 the
+  // sidebar always shows the full list — search moved to the global modal.
   // `modelRef` persists across restarts through the `selectedModel` setting
-  // key (R1-UX.1 audit, R1-UX1-D8): the composer re-validates it against
-  // enabled providers and listed models before any send.
-  const [threads, setThreads] = useState<ThreadSummary[] | null>(null);
-  // Identity of the active conversation (R1-UX1-D9 / audit §5): the full
-  // list, never search-filtered. The sidebar shows `threads` (search results
-  // while searching) while `activeThread` derives from this list, so an open
-  // conversation survives opening the search and stays mounted while a run
-  // streams in another thread.
+  // key (R1-UX1-D8): the composer re-validates it against enabled providers
+  // and listed models before any send.
   const [allThreads, setAllThreads] = useState<ThreadSummary[] | null>(null);
   // Live-run cache across thread switches (R1-UX1-D9): partial text of runs
   // still streaming; ChatView adopts it on mount. A ref, not state: reads
   // happen inside event handlers and mount effects, never during render.
   const liveRunsRef = useRef(new Map<string, LiveRunState>());
+  // B.3: reactive membership of threads with a live run (V2.4 header tag and
+  // sidebar dot). Copied from the cache only on membership transitions, so
+  // streaming deltas never re-render the shell.
+  const [liveThreadIds, setLiveThreadIds] = useState<ReadonlySet<string>>(new Set());
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [modelRef, setModelRef] = useState<ModelRef | null>(null);
-  const [searchOpen, setSearchOpen] = useState(false);
+  // B.7 (§3.7): honest home-screen summary of usable models; refreshed when
+  // the settings modal closes because providers may have changed.
+  const draftRevisionRef = useRef(0);
+  const [draftRevision, setDraftRevision] = useState(0);
+  const [promotedDraft, setPromotedDraft] = useState<{ revision: number; threadId: string } | null>(null);
+  // B.4 global search modal: query + debounced phase + results, plus session
+  // caches that only enrich rows (recents, joined message text for snippets,
+  // last assistant model ref, model display names). All caches are
+  // best-effort: a failure keeps the title/date rendering.
+  const [searchModalOpen, setSearchModalOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [renaming, setRenaming] = useState(false);
-  const [renameValue, setRenameValue] = useState('');
+  const [searchPhase, setSearchPhase] = useState<SearchPhase>('idle');
+  const [searchResults, setSearchResults] = useState<ThreadSummary[]>([]);
+  const [searchRecentIds, setSearchRecentIds] = useState<string[]>([]);
+  const [searchContents, setSearchContents] = useState<ReadonlyMap<string, string>>(new Map());
+  const [searchModelRefs, setSearchModelRefs] = useState<ReadonlyMap<string, ModelRef | null>>(
+    new Map(),
+  );
+  const [searchModelNames, setSearchModelNames] = useState<ReadonlyMap<string, string>>(new Map());
+  const [searchRetryNonce, setSearchRetryNonce] = useState(0);
+  const modelNamesLoadedRef = useRef(false);
+  // B.5 panels (V2.4 `.bp`/`.rp`): open tabs, maximize state and
+  // session-only sizes. Persisting the sizes would need new settings keys
+  // (contract change), registered as a future dependency in the B.5 log.
+  const [bpOpen, setBpOpen] = useState(false);
+  const [bpTab, setBpTab] = useState<BpTabId>('terminal');
+  const [bpMax, setBpMax] = useState(false);
+  const [bpH, setBpH] = useState(BP_DEFAULT_H);
+  const [rpOpen, setRpOpen] = useState(false);
+  const [rpMax, setRpMax] = useState(false);
+  const [rpW, setRpW] = useState(RP_DEFAULT_W);
+  const [dragResizer, setDragResizer] = useState<'rp' | 'bp' | null>(null);
+  const [workspaceWidth, setWorkspaceWidth] = useState(() => window.innerWidth);
+  const [rpDockable, setRpDockable] = useState(() => canDockContextPanel(window.innerWidth, true));
+  const [rpExplicitCompact, setRpExplicitCompact] = useState(false);
+  // Detail view opened from a projected page; it belongs to the route that opened it.
+  const [rpDetail, setRpDetail] = useState<{ kind: DetailKind; route: Route; wasOpen: boolean } | null>(null);
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
+  const rpFullscreen = !rpDockable && rpOpen && rpExplicitCompact;
+  const rpVisible = rpOpen && (rpDockable || rpFullscreen);
+  const centerRef = useRef<HTMLDivElement | null>(null);
+  const [conversationDialog, setConversationDialog] = useState<'rename' | 'delete' | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   // Language preference drives i18n (default: auto, follows Windows).
@@ -269,6 +353,7 @@ export function App() {
       clientRef.current?.dispose(reason);
       // Live runs died with the session: no adoption after a disconnect.
       liveRunsRef.current.clear();
+      setLiveThreadIds(new Set());
       setClient(null);
       setError(reason);
       setStatus('disconnected');
@@ -276,10 +361,11 @@ export function App() {
   }, []);
 
   const reconnect = useCallback(() => {
-    clientRef.current?.dispose();
-    liveRunsRef.current.clear();
-    setClient(null);
-    setError(null);
+      clientRef.current?.dispose();
+      liveRunsRef.current.clear();
+      setLiveThreadIds(new Set());
+      setClient(null);
+      setError(null);
     setStatus('connecting');
     setBootNonce((nonce) => nonce + 1);
   }, []);
@@ -369,6 +455,19 @@ export function App() {
     [persist],
   );
 
+  useEffect(() => {
+    const root = document.documentElement;
+    const pointer = () => { root.dataset['inputModality'] = 'pointer'; };
+    const keyboard = () => { root.dataset['inputModality'] = 'keyboard'; };
+    document.addEventListener('pointerdown', pointer, true);
+    document.addEventListener('keydown', keyboard, true);
+    return () => {
+      document.removeEventListener('pointerdown', pointer, true);
+      document.removeEventListener('keydown', keyboard, true);
+      delete root.dataset['inputModality'];
+    };
+  }, []);
+
   // ---- R1 conversations (threads, search, rename, delete) ----
 
   // Fetch-only helper (no setState), shared by the list effect and the
@@ -384,24 +483,21 @@ export function App() {
     [],
   );
 
-  // Conversation list: full list when search is closed or empty, debounced
-  // search results while typing. Runs the initial load too (client flips from
-  // null once the bridge connects). setState only happens after an await
-  // inside the async IIFE, with a cancellation guard (react-hooks rules).
+  // Conversation list (identity source for the sidebar and the active
+  // conversation). B.4: the inline search filtering is gone — the modal
+  // queries threads.search on its own. Runs the initial load (client flips
+  // from null once the bridge connects). setState only happens after an
+  // await inside the async IIFE, with a cancellation guard (react-hooks).
   useEffect(() => {
     if (client === null) {
       return undefined;
     }
-    const query = searchOpen ? searchQuery : '';
     let cancelled = false;
     const apply = async (): Promise<void> => {
       try {
-        const list = await fetchThreads(client, query);
+        const list = await fetchThreads(client, '');
         if (!cancelled) {
-          setThreads(list);
-          if (query === '') {
-            setAllThreads(list);
-          }
+          setAllThreads(list);
           setActionError(null);
         }
       } catch (cause) {
@@ -410,43 +506,28 @@ export function App() {
         }
       }
     };
-    if (query === '') {
-      void apply();
-      return () => {
-        cancelled = true;
-      };
-    }
-    const timer = window.setTimeout(() => void apply(), 250);
+    void apply();
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
     };
-  }, [client, fetchThreads, searchOpen, searchQuery]);
+  }, [client, fetchThreads]);
 
-  // Refresh after mutations and bus events: reload the current view and drop
-  // the active thread when it no longer exists (deleted elsewhere).
+  // Refresh after mutations and bus events: reload the identity source and
+  // drop the active thread when it no longer exists (deleted elsewhere).
   const refreshThreads = useCallback(async (): Promise<void> => {
     if (client === null) {
       return;
     }
-    const query = searchOpen ? searchQuery : '';
     try {
-      // The full list always refreshes the identity source (R1-UX1-D9); the
-      // search view refreshes on top of it when a query is active.
       const full = await fetchThreads(client, '');
       setAllThreads(full);
       setActiveThreadId((current) =>
         current !== null && !full.some((thread) => thread.id === current) ? null : current,
       );
-      if (query === '') {
-        setThreads(full);
-      } else {
-        setThreads(await fetchThreads(client, query));
-      }
     } catch {
       // Keep the current list; the next event or action refreshes again.
     }
-  }, [client, fetchThreads, searchOpen, searchQuery]);
+  }, [client, fetchThreads]);
 
   useEffect(() => {
     if (client === null) {
@@ -471,6 +552,23 @@ export function App() {
     const offs = LIVE_RUN_TOPICS.map((topic) =>
       client.onEvent(topic, (raw) => {
         applyLiveRunEvent(liveRunsRef.current, topic, raw);
+        // B.3: membership transitions feed the header tag and the sidebar
+        // dot; the updater returns the same Set when nothing changes.
+        const delta = liveRunMembershipDelta(topic, raw);
+        if (delta !== null) {
+          setLiveThreadIds((current) => {
+            if (current.has(delta.threadId) === delta.live) {
+              return current;
+            }
+            const next = new Set(current);
+            if (delta.live) {
+              next.add(delta.threadId);
+            } else {
+              next.delete(delta.threadId);
+            }
+            return next;
+          });
+        }
       }),
     );
     return () => {
@@ -491,28 +589,47 @@ export function App() {
     [allThreads, activeThreadId],
   );
 
-  const createThread = useCallback(async (): Promise<void> => {
+  const createThread = useCallback(async (): Promise<ThreadSummary> => {
     if (client === null) {
-      return;
+      throw new Error(i18n.t('noClient'));
     }
-    try {
-      const result = threadsCreateResultSchema.parse(
-        await client.request(THREADS_CREATE_METHOD, { title: i18n.t('newChat'), mode }),
-      );
-      setActiveThreadId(result.thread.id);
-      setRoute('inicio');
-      setActionError(null);
-      await refreshThreads();
-    } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : String(cause));
+    const { thread } = threadsCreateResultSchema.parse(
+      await client.request(THREADS_CREATE_METHOD, { title: i18n.t('newChat'), mode }),
+    );
+    if (draftRevisionRef.current === draftRevision) {
+      setAllThreads((current) => [thread, ...(current ?? []).filter(({ id }) => id !== thread.id)]);
+      setPromotedDraft({ revision: draftRevision, threadId: thread.id });
+      setActiveThreadId(thread.id);
+      setNavHistory((current) => pushHistory(current, { route: 'inicio', threadId: thread.id }));
     }
-  }, [client, mode, refreshThreads]);
+    void refreshThreads();
+    return thread;
+  }, [client, draftRevision, mode, refreshThreads]);
+
+  const advanceDraft = useCallback(() => {
+    draftRevisionRef.current += 1;
+    setDraftRevision(draftRevisionRef.current);
+  }, []);
+
+  const newConversation = useCallback(() => {
+    advanceDraft();
+    setPromotedDraft(null);
+    setActiveThreadId(null);
+    setRoute('inicio');
+    setConversationDialog(null);
+    setNavHistory((current) => pushHistory(current, { route: 'inicio', threadId: null }));
+    setActionError(null);
+    setOverlayOpen(false);
+  }, [advanceDraft]);
 
   const openThread = useCallback(
     (threadId: string): void => {
-      const thread = threads?.find((candidate) => candidate.id === threadId);
+      advanceDraft();
+      const thread = allThreads?.find((candidate) => candidate.id === threadId);
       setActiveThreadId(threadId);
       setRoute('inicio');
+      setConversationDialog(null);
+      setNavHistory((current) => pushHistory(current, { route: 'inicio', threadId }));
       if (overlayOpen) {
         setOverlayOpen(false);
       }
@@ -521,69 +638,193 @@ export function App() {
         changeMode(thread.mode);
       }
     },
-    [changeMode, mode, overlayOpen, threads],
+    [advanceDraft, changeMode, mode, overlayOpen, allThreads],
   );
 
+  const openSearchModal = useCallback((): void => {
+    setSearchModalOpen(true);
+  }, []);
+
+  const closeSearchModal = useCallback((): void => {
+    setSearchModalOpen(false);
+    setSearchQuery('');
+    setSearchPhase('idle');
+    setSearchResults([]);
+  }, []);
+
   const toggleSearch = useCallback((): void => {
-    if (searchOpen) {
-      setSearchOpen(false);
-      setSearchQuery('');
+    if (searchModalOpen) {
+      closeSearchModal();
     } else {
-      setSearchOpen(true);
+      setSearchModalOpen(true);
     }
-  }, [searchOpen]);
+  }, [closeSearchModal, searchModalOpen]);
 
-  const startRename = useCallback((): void => {
-    if (activeThread === null) {
-      return;
+  const handleSearchQueryChange = useCallback((query: string): void => {
+    setSearchQuery(query);
+    if (query.trim() === '') {
+      setSearchPhase('idle');
+      setSearchResults([]);
     }
-    setRenameValue(activeThread.title);
-    setRenaming(true);
-  }, [activeThread]);
+  }, []);
 
-  const submitRename = useCallback(async (): Promise<void> => {
-    if (client === null || activeThread === null) {
-      return;
+  // Opening a conversation from the search records it as recent (HANDOFF §2.3:
+  // the recents group keeps the five most recent ids, newest first).
+  const openThreadFromSearch = useCallback(
+    (threadId: string): void => {
+      setSearchRecentIds((current) =>
+        [threadId, ...current.filter((id) => id !== threadId)].slice(0, 5),
+      );
+      openThread(threadId);
+    },
+    [openThread],
+  );
+
+  // Debounced threads.search while the modal is open (HANDOFF §2.4: 120 ms).
+  // The empty query resets synchronously in handleSearchQueryChange, so this
+  // effect never calls setState in its body (react-hooks rules).
+  useEffect(() => {
+    if (!searchModalOpen || client === null) {
+      return undefined;
     }
-    const title = renameValue.trim();
-    setRenaming(false);
-    if (title === '' || title === activeThread.title) {
-      return;
+    const query = searchQuery.trim();
+    if (query === '') {
+      return undefined;
     }
-    try {
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      setSearchPhase('loading');
+      void (async () => {
+        try {
+          const result = await fetchThreads(client, query);
+          if (!cancelled) {
+            setSearchResults(result);
+            setSearchPhase('ready');
+          }
+        } catch {
+          if (!cancelled) {
+            setSearchPhase('error');
+          }
+        }
+      })();
+    }, 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [client, fetchThreads, searchModalOpen, searchQuery, searchRetryNonce]);
+
+  // Best-effort enrichment for the rows the modal shows: joined message text
+  // (content snippets) and the last assistant model ref (model subtitle).
+  // Targets: search results while querying, recents otherwise. Failures keep
+  // the row at title/date only.
+  useEffect(() => {
+    if (!searchModalOpen || client === null) {
+      return undefined;
+    }
+    const targets =
+      searchQuery.trim() === ''
+        ? recentsOrder(searchRecentIds, allThreads ?? [], 20)
+        : searchResults;
+    const missing = targets.filter((thread) => !searchContents.has(thread.id));
+    if (missing.length === 0) {
+      return undefined;
+    }
+    let cancelled = false;
+    void (async () => {
+      for (const thread of missing) {
+        try {
+          const result = messagesListResultSchema.parse(
+            await client.request(MESSAGES_LIST_METHOD, { threadId: thread.id }),
+          );
+          if (cancelled) {
+            return;
+          }
+          const text = joinMessageText(result.messages);
+          const ref = lastAssistantModelRef(result.messages);
+          setSearchContents((current) => new Map(current).set(thread.id, text));
+          setSearchModelRefs((current) => new Map(current).set(thread.id, ref));
+        } catch {
+          // Best-effort cache: skip this thread's enrichment.
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    allThreads,
+    client,
+    searchContents,
+    searchModalOpen,
+    searchQuery,
+    searchRecentIds,
+    searchResults,
+  ]);
+
+  // Model display names for the subtitle (`providerId:modelId` → name),
+  // fetched once per session through the official providers/models lists.
+  useEffect(() => {
+    if (!searchModalOpen || client === null || modelNamesLoadedRef.current) {
+      return undefined;
+    }
+    const refs = [...searchModelRefs.values()].filter((ref): ref is ModelRef => ref !== null);
+    if (refs.length === 0) {
+      return undefined;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const providers = providersListResultSchema.parse(
+          await client.request(PROVIDERS_LIST_METHOD, {}),
+        ).providers;
+        const names = new Map<string, string>();
+        for (const provider of providers) {
+          const models = modelsListResultSchema.parse(
+            await client.request(MODELS_LIST_METHOD, { providerId: provider.id }),
+          ).models;
+          for (const model of models) {
+            names.set(`${provider.id}:${model.id}`, model.displayName);
+          }
+        }
+        if (cancelled) {
+          return;
+        }
+        modelNamesLoadedRef.current = true;
+        setSearchModelNames((current) => {
+          const next = new Map(current);
+          for (const [key, value] of names) {
+            next.set(key, value);
+          }
+          return next;
+        });
+      } catch {
+        // Names stay unknown: rows fall back to title/date only.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [client, searchModalOpen, searchModelRefs]);
+
+  const submitConversationAction = useCallback(async (title: string): Promise<void> => {
+    if (client === null || activeThread === null || conversationDialog === null) {
+      throw new Error('Conversation action is unavailable');
+    }
+    if (conversationDialog === 'rename') {
       threadsRenameResultSchema.parse(
         await client.request(THREADS_RENAME_METHOD, { threadId: activeThread.id, title }),
       );
-      setActionError(null);
-    } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      await refreshThreads();
-    }
-  }, [activeThread, client, refreshThreads, renameValue]);
-
-  const deleteThread = useCallback(async (): Promise<void> => {
-    if (client === null || activeThread === null) {
-      return;
-    }
-    const confirmed = window.confirm(
-      i18n.t('confirmDeleteConversation', { title: activeThread.title }),
-    );
-    if (!confirmed) {
-      return;
-    }
-    try {
+    } else {
       threadsDeleteResultSchema.parse(
         await client.request(THREADS_DELETE_METHOD, { threadId: activeThread.id }),
       );
       setActiveThreadId(null);
-      setActionError(null);
-    } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      await refreshThreads();
+      setNavHistory((current) => clearHistoryThread(current, activeThread.id));
     }
-  }, [activeThread, client, refreshThreads]);
+    setActionError(null);
+    await refreshThreads();
+  }, [activeThread, client, conversationDialog, refreshThreads]);
 
   const sidebarState = resolveSidebarState(narrow, overlayOpen, sidebarCollapsed);
 
@@ -616,15 +857,120 @@ export function App() {
     persist('sidebarCollapsed', next);
   }, [narrow, overlayOpen, persist, sidebarCollapsed]);
 
+  // B.5 panel toggles (V2.4): closing a panel also restores its maximize.
+  const toggleBp = useCallback(() => {
+    const next = !bpOpen;
+    setBpOpen(next);
+    if (!next) {
+      setBpMax(false);
+    }
+  }, [bpOpen]);
+
+  const closeRp = useCallback(() => {
+    setRpOpen(false);
+    setRpDetail(null);
+    setRpMax(false);
+    setRpExplicitCompact(false);
+    if (rpFullscreen) document.querySelector<HTMLElement>('[data-testid="rp-toggle"]')?.focus();
+  }, [rpFullscreen]);
+
+  const toggleRp = useCallback(() => {
+    if (rpVisible) {
+      closeRp();
+    } else {
+      setRpOpen(true);
+      setRpExplicitCompact(!rpDockable);
+    }
+  }, [closeRp, rpDockable, rpVisible]);
+
+  const openDetail = useCallback(
+    (kind: DetailKind) => {
+      setRpDetail((current) => ({ kind, route, wasOpen: current?.wasOpen ?? rpOpen }));
+      setRpOpen(true);
+      setRpExplicitCompact(!rpDockable);
+    },
+    [route, rpDockable, rpOpen],
+  );
+
+  const [codeTabRequest, setCodeTabRequest] = useState<{ tab: RpCodeTabId; nonce: number } | null>(null);
+
+  /** Opens the right panel on the mode content, optionally on a given Code tab. */
+  const openWorkspacePanel = useCallback(
+    (target: 'ctx' | 'files' | 'browser') => {
+      setRpDetail(null);
+      setRpOpen(true);
+      setRpExplicitCompact(!rpDockable);
+      if (target !== 'ctx') {
+        setCodeTabRequest((current) => ({ tab: target, nonce: (current?.nonce ?? 0) + 1 }));
+      }
+    },
+    [rpDockable],
+  );
+
+  // Leaving the page drops its detail and restores the panel as the user had it.
+  // Adjusted during render so the stale detail is never painted.
+  if (rpDetail !== null && rpDetail.route !== route) {
+    setRpDetail(null);
+    setRpOpen(rpDetail.wasOpen);
+    setRpMax(false);
+    setRpExplicitCompact(false);
+  }
+
   const navigate = useCallback(
-    (next: Route) => {
+    (next: Route): void => {
+      advanceDraft();
       setRoute(next);
+      setConversationDialog(null);
+      setNavHistory((current) => pushHistory(current, { route: next, threadId: activeThreadId }));
       if (overlayOpen) {
         setOverlayOpen(false);
       }
     },
-    [overlayOpen],
+    [activeThreadId, advanceDraft, overlayOpen],
   );
+
+  // ---- Navigation history (V2.4 B.2): apply an entry to the live state ----
+  // Mirrors the prototype `restore()`: route and conversation identity come
+  // from the entry; an open conversation mirrors its mode (openThread rule).
+  const applyEntry = useCallback(
+    (entry: HistoryEntry): void => {
+      advanceDraft();
+      setRoute(entry.route);
+      setActiveThreadId(entry.threadId);
+      setConversationDialog(null);
+      if (entry.threadId !== null) {
+        const thread = allThreads?.find((candidate) => candidate.id === entry.threadId);
+        if (thread !== undefined && thread.mode !== mode) {
+          changeMode(thread.mode);
+        }
+      }
+    },
+    [advanceDraft, allThreads, changeMode, mode],
+  );
+
+  const goBack = useCallback((): void => {
+    if (!canGoBack(navHistory)) {
+      return;
+    }
+    const next = backHistory(navHistory);
+    setNavHistory(next);
+    applyEntry(currentEntry(next));
+    if (overlayOpen) {
+      setOverlayOpen(false);
+    }
+  }, [applyEntry, navHistory, overlayOpen]);
+
+  const goForward = useCallback((): void => {
+    if (!canGoForward(navHistory)) {
+      return;
+    }
+    const next = forwardHistory(navHistory);
+    setNavHistory(next);
+    applyEntry(currentEntry(next));
+    if (overlayOpen) {
+      setOverlayOpen(false);
+    }
+  }, [applyEntry, navHistory, overlayOpen]);
 
   // Esc closes the floating sidebar (prototype rule).
   useEffect(() => {
@@ -678,24 +1024,67 @@ export function App() {
     changeTheme(THEME_CYCLE[(index + 1) % THEME_CYCLE.length] ?? 'light');
   }, [changeTheme, themePref]);
 
-  const openSettings = useCallback(() => {
+  const [initialProviderId, setInitialProviderId] = useState<string | undefined>();
+  const openSettings = useCallback((initial?: SettingsCategoryId, providerId?: string): void => {
+    setInitialProviderId(providerId);
+    setSettingsCategory(initial);
     setSettingsOpen(true);
   }, []);
+
+  const openProvidersSettings = useCallback(() => openSettings('providers'), [openSettings]);
+
+  const openDiagnostics = useCallback(() => {
+    setBpTab('diag');
+    setBpOpen(true);
+  }, []);
+
+  const openTerminal = useCallback(() => {
+    setBpTab('terminal');
+    setBpOpen(true);
+  }, []);
+
+  const openProvider = useCallback((id: string) => openSettings('providers', id), [openSettings]);
 
   const closeSettings = useCallback(() => {
     setSettingsOpen(false);
   }, []);
 
-  // Keyboard shortcuts (NAVEGACION.md §7 + R0-UX.2): Ctrl+B sidebar,
-  // Ctrl+1/2/3 mode, Ctrl+Shift+L theme, Ctrl++/-/0 zoom presets. While the
-  // settings modal is open they are inert: the modal owns Escape and the
-  // keyboard (R0-UX.3), and no shortcut may act on the content behind it.
+  // Keyboard shortcuts (NAVEGACION.md §7 + R0-UX.2 + V2.4 B.2): Ctrl+B
+  // sidebar, Ctrl+1/2/3 mode, Ctrl+Shift+L theme, Ctrl++/-/0 zoom presets,
+  // Ctrl+N new conversation, Ctrl+K search, Ctrl+, settings, Ctrl+Shift+P/E
+  // plugins/engines and Alt+←/→ navigation history. While the settings modal
+  // is open they are inert: the modal owns Escape and the keyboard
+  // (R0-UX.3), and no shortcut may act on the content behind it.
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
-      if (settingsOpen) {
+      if (settingsOpen || searchModalOpen || conversationDialog !== null) {
         return;
       }
-      if (!event.ctrlKey || event.altKey || event.metaKey) {
+      // A projected form is modal too: no shortcut acts on the content behind it.
+      if (document.querySelector('dialog[open]') !== null) {
+        return;
+      }
+      // Alt+←/→: navigation history (NAVEGACION.md §7).
+      if (event.altKey) {
+        // Ctrl+Alt+B toggles the context panel (V2.4, prototype keydown).
+        if (event.ctrlKey && !event.metaKey && (event.key === 'b' || event.key === 'B')) {
+          event.preventDefault();
+          toggleRp();
+          return;
+        }
+        if (event.ctrlKey || event.metaKey) {
+          return;
+        }
+        if (event.key === 'ArrowLeft') {
+          event.preventDefault();
+          goBack();
+        } else if (event.key === 'ArrowRight') {
+          event.preventDefault();
+          goForward();
+        }
+        return;
+      }
+      if (!event.ctrlKey || event.metaKey) {
         return;
       }
       if (event.key === 'b' || event.key === 'B') {
@@ -703,9 +1092,31 @@ export function App() {
         toggleSidebar();
         return;
       }
+      // Ctrl+J toggles the bottom panel (V2.4; Shift allowed, prototype).
+      if (event.key === 'j' || event.key === 'J') {
+        event.preventDefault();
+        toggleBp();
+        return;
+      }
       if (event.shiftKey && (event.key === 'l' || event.key === 'L')) {
         event.preventDefault();
         cycleTheme();
+        return;
+      }
+      // Ctrl+, opens settings (V2.3: the profile footer owns the entry).
+      if (event.key === ',') {
+        event.preventDefault();
+        openSettings();
+        return;
+      }
+      if (event.shiftKey && (event.key === 'p' || event.key === 'P')) {
+        event.preventDefault();
+        navigate('plugins');
+        return;
+      }
+      if (event.shiftKey && (event.key === 'e' || event.key === 'E')) {
+        event.preventDefault();
+        navigate('engines');
         return;
       }
       if (event.key === '+' || event.key === '=') {
@@ -726,7 +1137,14 @@ export function App() {
       // Ctrl+N starts a new conversation (NAVEGACION.md, R1).
       if (event.key === 'n' || event.key === 'N') {
         event.preventDefault();
-        void createThread();
+        newConversation();
+        return;
+      }
+      // Ctrl+K opens the conversation search (the global modal replaces the
+      // inline box in B.4; the shortcut already matches the sidebar hint).
+      if (event.key === 'k' || event.key === 'K') {
+        event.preventDefault();
+        toggleSearch();
         return;
       }
       if (!event.shiftKey) {
@@ -739,7 +1157,24 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [appearance.zoom, changeMode, changeZoom, createThread, cycleTheme, settingsOpen, toggleSidebar]);
+  }, [
+    appearance.zoom,
+    changeMode,
+    changeZoom,
+    newConversation,
+    conversationDialog,
+    cycleTheme,
+    goBack,
+    goForward,
+    navigate,
+    openSettings,
+    searchModalOpen,
+    settingsOpen,
+    toggleBp,
+    toggleRp,
+    toggleSearch,
+    toggleSidebar,
+  ]);
 
   // Sidebar resize handle (prototype rule): pointer drag between 200 and
   // 420 px, drag left of 140 px collapses to the rail, keyboard arrows step
@@ -821,6 +1256,126 @@ export function App() {
     persist('sidebarCollapsed', false);
   }, [persist]);
 
+  // ---- B.5 panels: viewport tracking, toggles and resizers ----
+
+  // B-36 measures the work area after sidebar and Electron zoom changes.
+  useEffect(() => {
+    const node = workspaceRef.current;
+    if (node === null) return;
+    let lastDockable = canDockContextPanel(node.clientWidth, true);
+    const update = () => {
+      const width = node.clientWidth;
+      const dockable = canDockContextPanel(width, lastDockable);
+      if (dockable !== lastDockable) {
+        setRpMax(false);
+        setRpExplicitCompact(false);
+      }
+      lastDockable = dockable;
+      setWorkspaceWidth(width);
+      setRpDockable(dockable);
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [langReady]);
+
+  useEffect(() => {
+    if (!rpFullscreen) return;
+    document.querySelector<HTMLElement>('[data-testid="rp-close-btn"]')?.focus();
+    const onEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || settingsOpen || searchModalOpen || conversationDialog !== null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeRp();
+    };
+    document.addEventListener('keydown', onEscape, true);
+    return () => document.removeEventListener('keydown', onEscape, true);
+  }, [closeRp, conversationDialog, rpFullscreen, searchModalOpen, settingsOpen]);
+
+  const toggleRpMax = useCallback(() => setRpMax((current) => !current), []);
+
+  const toggleBpMax = useCallback(() => setBpMax((current) => !current), []);
+
+  const onRpResizerPointerDown = useCallback((event: PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const el = event.currentTarget;
+    el.setPointerCapture(event.pointerId);
+    setDragResizer('rp');
+    document.body.style.cursor = 'col-resize';
+    const onMove = (moveEvent: globalThis.PointerEvent): void => {
+      setRpW(rpWFromPointer(window.innerWidth, moveEvent.clientX));
+    };
+    const onUp = (): void => {
+      setDragResizer(null);
+      document.body.style.cursor = '';
+      el.removeEventListener('pointermove', onMove);
+      el.removeEventListener('pointerup', onUp);
+      el.removeEventListener('pointercancel', onUp);
+    };
+    el.addEventListener('pointermove', onMove);
+    el.addEventListener('pointerup', onUp);
+    el.addEventListener('pointercancel', onUp);
+  }, []);
+
+  const onBpResizerPointerDown = useCallback((event: PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const el = event.currentTarget;
+    el.setPointerCapture(event.pointerId);
+    setDragResizer('bp');
+    document.body.style.cursor = 'row-resize';
+    const onMove = (moveEvent: globalThis.PointerEvent): void => {
+      const rect = centerRef.current?.getBoundingClientRect();
+      if (rect === undefined) {
+        return;
+      }
+      setBpH(bpHFromPointer(rect.bottom, moveEvent.clientY, rect.height));
+    };
+    const onUp = (): void => {
+      setDragResizer(null);
+      document.body.style.cursor = '';
+      el.removeEventListener('pointermove', onMove);
+      el.removeEventListener('pointerup', onUp);
+      el.removeEventListener('pointercancel', onUp);
+    };
+    el.addEventListener('pointermove', onMove);
+    el.addEventListener('pointerup', onUp);
+    el.addEventListener('pointercancel', onUp);
+  }, []);
+
+  const onRpResizerKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>): void => {
+    const deltas: Record<string, number> = {
+      ArrowLeft: -RESIZE_STEP,
+      ArrowRight: RESIZE_STEP,
+      ArrowUp: -RESIZE_STEP,
+      ArrowDown: RESIZE_STEP,
+    };
+    const delta = deltas[event.key];
+    if (delta === undefined) {
+      return;
+    }
+    event.preventDefault();
+    setRpW((current) => stepRpW(current, delta));
+  }, []);
+
+  const onBpResizerKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>): void => {
+    const deltas: Record<string, number> = {
+      ArrowLeft: -RESIZE_STEP,
+      ArrowRight: RESIZE_STEP,
+      ArrowUp: -RESIZE_STEP,
+      ArrowDown: RESIZE_STEP,
+    };
+    const delta = deltas[event.key];
+    if (delta === undefined) {
+      return;
+    }
+    event.preventDefault();
+    setBpH((current) => stepBpH(current, delta));
+  }, []);
+
+  const resetRpWidth = useCallback(() => setRpW(RP_DEFAULT_W), []);
+
+  const resetBpHeight = useCallback(() => setBpH(BP_DEFAULT_H), []);
+
   if (!langReady) {
     return null;
   }
@@ -834,64 +1389,20 @@ export function App() {
 
   const appStyle = { '--sbw': `${sbWidth}px` } as CSSProperties;
 
-  // Conversation context for the top bar (R0-UX.2 §3): title with rename and
-  // delete actions while a thread is open on the home route.
-  const conversationContext =
-    activeThread !== null && route === 'inicio' ? (
-      <div className="tb-conv" data-testid="tb-conv">
-        {renaming ? (
-          <form
-            className="tb-rename"
-            data-testid="tb-rename"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void submitRename();
-            }}
-          >
-            <input
-              className="txt tb-rename-input"
-              data-testid="tb-rename-input"
-              aria-label={i18n.t('renameTitle')}
-              value={renameValue}
-              maxLength={200}
-              onChange={(event) => setRenameValue(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  event.preventDefault();
-                  setRenaming(false);
-                }
-              }}
-            />
-          </form>
-        ) : (
-          <>
-            <span className="tb-conv-title" data-testid="tb-conv-title">
-              {activeThread.title}
-            </span>
-            <button
-              type="button"
-              className="ib sm"
-              data-testid="tb-rename-btn"
-              aria-label={i18n.t('renameConversation')}
-              title={i18n.t('renameConversation')}
-              onClick={startRename}
-            >
-              <Icon name="edit" size="sm" />
-            </button>
-            <button
-              type="button"
-              className="ib sm"
-              data-testid="tb-delete-btn"
-              aria-label={i18n.t('deleteConversation')}
-              title={i18n.t('deleteConversation')}
-              onClick={() => void deleteThread()}
-            >
-              <Icon name="trash" size="sm" />
-            </button>
-          </>
-        )}
-      </div>
-    ) : undefined;
+  // «Generando» state of the open conversation (V2.4 h1 tag, B.3).
+  const conversationGenerating = activeThreadId !== null && liveThreadIds.has(activeThreadId);
+
+  // Conversation header data (V2.4 R1 adaptive header): the top bar renders
+  // the title, its menu and the rename/delete actions while a thread is open
+  // on the home route; absent otherwise (integrated screen header).
+  const conversationHeader: ConversationHeader | undefined =
+    activeThread !== null && route === 'inicio'
+      ? {
+          title: activeThread.title,
+          onStartRename: () => setConversationDialog('rename'),
+          onDelete: () => setConversationDialog('delete'),
+        }
+      : undefined;
 
   return (
     <I18nextProvider i18n={i18n}>
@@ -907,14 +1418,17 @@ export function App() {
           onToggleCollapsed={toggleSidebar}
           onNavigate={navigate}
           onOpenSettings={openSettings}
-          threads={threads}
+          onOpenSettingsProviders={openProvidersSettings}
+          canBack={canGoBack(navHistory)}
+          canForward={canGoForward(navHistory)}
+          onBack={goBack}
+          onForward={goForward}
+          threads={allThreads}
           activeThreadId={activeThreadId}
+          liveThreadIds={liveThreadIds}
           onOpenThread={openThread}
-          onCreateThread={() => void createThread()}
-          searchOpen={searchOpen}
-          searchQuery={searchQuery}
-          onToggleSearch={toggleSearch}
-          onSearchQueryChange={setSearchQuery}
+          onCreateThread={newConversation}
+          onOpenSearch={openSearchModal}
         />
         <div
           className={`rz rz-v${resizing ? ' drag' : ''}`}
@@ -937,10 +1451,28 @@ export function App() {
             onModeChange={changeMode}
             sidebarState={sidebarState}
             onToggleSidebar={toggleSidebar}
-            context={conversationContext}
+            canBack={canGoBack(navHistory)}
+            canForward={canGoForward(navHistory)}
+            onBack={goBack}
+            onForward={goForward}
+            conversation={conversationHeader}
+            generating={conversationGenerating}
+            bottomPanelOpen={bpOpen}
+            contextPanelOpen={rpVisible}
+            onToggleBottomPanel={toggleBp}
+            onToggleContextPanel={toggleRp}
           />
-          <div className="body">
-            <div className="center">
+          <div
+            ref={workspaceRef}
+            className={`body${rpMax && rpVisible ? ' rp-max' : ''}${rpFullscreen ? ' rp-full' : ''}`}
+            style={
+              {
+                '--rpw': `${Math.max(RP_MIN_W, Math.min(rpW, workspaceWidth - RP_CENTER_MIN))}px`,
+                '--bph': `${bpH}px`,
+              } as CSSProperties
+            }
+          >
+            <div className={`center${bpMax ? ' bp-max' : ''}`} ref={centerRef} inert={rpFullscreen}>
               <main className="main" id="main" tabIndex={-1} data-testid="main">
                 {status === 'error' || status === 'disconnected' ? (
                   <ConnectionError
@@ -948,25 +1480,93 @@ export function App() {
                     detail={error}
                     onReconnect={reconnect}
                   />
-                ) : route === 'inicio' && activeThread !== null ? (
+                ) : route === 'inicio' ? (
                   <ChatView
-                    key={activeThread.id}
+                    key={activeThread === null || (promotedDraft?.threadId === activeThread.id && promotedDraft.revision === draftRevision)
+                      ? `draft-${draftRevision}`
+                      : activeThread.id}
                     client={client}
                     thread={activeThread}
+                    draftMode={mode}
+                    focusDraft={draftRevision > 0}
+                    onCreateThread={createThread}
+                    settingsOpen={settingsOpen}
                     chatWidth={appearance.chatWidth}
                     modelRef={modelRef}
                     onModelRefChange={changeModelRef}
                     getLiveRun={getLiveRun}
                     onOpenSettings={openSettings}
-                    interactive={!settingsOpen && !overlayOpen}
+                    onOpenProvider={openProvider}
+                    interactive={!settingsOpen && !overlayOpen && !searchModalOpen && conversationDialog === null && !rpFullscreen}
+                    toolActions={{
+                      onOpenPanel: openWorkspacePanel,
+                      onOpenTerminal: openTerminal,
+                      onOpenTeam: () => navigate('agents'),
+                    }}
                   />
-                ) : route === 'inicio' ? (
-                  <Home mode={mode} />
                 ) : (
-                  <PlaceholderPage route={route} />
+                  <ProjectedPage
+                    key={route}
+                    route={route}
+                    openProviders={openProvidersSettings}
+                    openSearch={openSearchModal}
+                    client={client}
+                    openDetail={openDetail}
+                    navigate={navigate}
+                    openSettings={openSettings}
+                    openDiagnostics={openDiagnostics}
+                  />
                 )}
               </main>
+              <div
+                className={`rz rz-h${dragResizer === 'bp' ? ' drag' : ''}`}
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label={i18n.t('resizeBottomPanel')}
+                aria-valuenow={bpH}
+                aria-valuemin={BP_MIN_H}
+                tabIndex={0}
+                hidden={!bpOpen}
+                data-testid="bp-resizer"
+                onPointerDown={onBpResizerPointerDown}
+                onKeyDown={onBpResizerKeyDown}
+                onDoubleClick={resetBpHeight}
+              />
+              <BottomPanel
+                open={bpOpen}
+                tab={bpTab}
+                max={bpMax}
+                onTabChange={setBpTab}
+                onToggleMax={toggleBpMax}
+                onClose={toggleBp}
+              />
             </div>
+            <div
+              className={`rz rz-v${dragResizer === 'rp' ? ' drag' : ''}`}
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={i18n.t('resizeContextPanel')}
+              aria-valuenow={rpW}
+              aria-valuemin={RP_MIN_W}
+              tabIndex={0}
+              hidden={!rpVisible || rpFullscreen}
+              data-testid="rp-resizer"
+              onPointerDown={onRpResizerPointerDown}
+              onKeyDown={onRpResizerKeyDown}
+              onDoubleClick={resetRpWidth}
+            />
+            <ContextPanel
+              open={rpVisible}
+              fullscreen={rpFullscreen}
+              max={rpMax || rpFullscreen}
+              hasConversation={activeThread !== null}
+              variant={mode === 'chat' ? 'ctx' : mode}
+              detail={rpDetail?.route === route ? rpDetail.kind : null}
+              codeTabRequest={codeTabRequest}
+              onOpenMemory={() => navigate('memory')}
+              onToggleMax={toggleRpMax}
+              onClose={closeRp}
+            />
           </div>
         </div>
         {narrow && overlayOpen && (
@@ -980,7 +1580,54 @@ export function App() {
             onAppearanceChange={changeAppearance}
             onResetAppearance={resetAppearance}
             onClose={closeSettings}
+            initialCategory={settingsCategory}
+            initialProviderId={initialProviderId}
+            language={langPref}
+            onLanguage={(language) => {
+              setLangPref(language);
+              persist('lang', language);
+            }}
+            onNavigate={(next) => {
+              closeSettings();
+              navigate(next);
+            }}
+            onOpenDiagnostics={() => {
+              closeSettings();
+              openDiagnostics();
+            }}
             client={client}
+            selectedModelRef={modelRef}
+            onSelectedModelChange={changeModelRef}
+          />
+        )}
+        {conversationDialog !== null && activeThread !== null && (
+          <ConversationDialog
+            action={conversationDialog}
+            title={activeThread.title}
+            generating={conversationGenerating}
+            onClose={() => setConversationDialog(null)}
+            onSubmit={submitConversationAction}
+          />
+        )}
+        {searchModalOpen && (
+          <SearchModal
+            threads={allThreads ?? []}
+            recentIds={searchRecentIds}
+            query={searchQuery}
+            phase={searchPhase}
+            results={searchResults}
+            contents={searchContents}
+            modelRefs={searchModelRefs}
+            modelNames={searchModelNames}
+            themeIsDark={resolveEffectiveTheme(themePref, systemPrefersDark()) === 'dark'}
+            onQueryChange={handleSearchQueryChange}
+            onOpenThread={openThreadFromSearch}
+            onNewChat={newConversation}
+            onOpenSettings={() => openSettings()}
+            onOpenProviders={() => openSettings('providers')}
+            onCycleTheme={cycleTheme}
+            onClose={closeSearchModal}
+            onRetry={() => setSearchRetryNonce((nonce) => nonce + 1)}
           />
         )}
         <p className="sr" role="status" data-testid="status" data-status={status}>

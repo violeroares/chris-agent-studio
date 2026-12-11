@@ -1,22 +1,26 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ZOOM_LEVELS,
   type ChatWidth,
   type CodeFontId,
   type ContrastPref,
+  type ModelRef,
   type MotionPref,
   type UiFontId,
 } from '@cas/protocol';
 import type { AppearancePrefs } from '../appearance';
-import { visibleSettingsCategories, type SettingsCategoryId } from '../settingsCategories';
+import { SETTINGS_CATEGORIES, type SettingsCategoryId } from '../settingsCategories';
 import type { ThemePreference } from '../theme';
-import { Icon } from './icons';
+import { Icon, type IconName } from './icons';
+import type { Route } from '../routes';
+import { SettingsRow } from './SettingsRow';
+import { ProjectedSettings } from './ProjectedSettings';
 import { ProvidersCategory, type ProvidersClient } from './ProvidersCategory';
 
 const THEME_OPTIONS: readonly {
   value: ThemePreference;
-  icon: 'sun' | 'moon' | 'monitor';
+  icon: Extract<IconName, 'sun' | 'moon' | 'monitor'>;
   labelKey: string;
 }[] = [
   { value: 'light', icon: 'sun', labelKey: 'themeLight' },
@@ -112,21 +116,9 @@ function AppearanceCategory({
     labelFor?: string,
     wide?: boolean,
   ) => (
-    <div className="set-row" data-testid={testId}>
-      <div className="set-row-text">
-        {labelFor === undefined ? (
-          <span className="set-row-name" id={`${testId}-label`}>
-            {t(nameKey)}
-          </span>
-        ) : (
-          <label className="set-row-name" htmlFor={labelFor}>
-            {t(nameKey)}
-          </label>
-        )}
-        {descKey !== null && <span className="set-row-desc muted">{t(descKey)}</span>}
-      </div>
-      <div className={`set-row-control${wide ? ' wide' : ''}`}>{control}</div>
-    </div>
+    <SettingsRow testId={testId} name={t(nameKey)} description={descKey === null ? undefined : t(descKey)} labelFor={labelFor} wide={wide}>
+      {control}
+    </SettingsRow>
   );
 
   return (
@@ -186,7 +178,7 @@ function AppearanceCategory({
         {row(
           'row-response-font',
           'responseFont',
-          'appliesInR1',
+          'setChatAppearanceHelp',
           <select
             className="sel"
             id="setting-response-font"
@@ -229,7 +221,7 @@ function AppearanceCategory({
         {row(
           'row-chat-width',
           'chatWidth',
-          'appliesInR1',
+          'setChatAppearanceHelp',
           segment('chat-width', 'row-chat-width-label', CHAT_WIDTH_OPTIONS, appearance.chatWidth, (value) =>
             onAppearanceChange({ chatWidth: value as ChatWidth }),
           ),
@@ -355,6 +347,16 @@ interface SettingsModalProps {
   readonly onClose: () => void;
   /** Core host bridge for the providers category (R1 block 4); null = no client. */
   readonly client: ProvidersClient | null;
+  /** Global default model for new conversations (B.7 §3.2/§3.5). */
+  readonly selectedModelRef: ModelRef | null;
+  readonly onSelectedModelChange: (ref: ModelRef) => void;
+  /** Deep link from the profile menu (V2.4 B.2): opens on this category. */
+  readonly language?: 'es' | 'en' | 'auto';
+  readonly onLanguage?: (language: 'es' | 'en' | 'auto') => void;
+  readonly onNavigate?: (route: Route) => void;
+  readonly onOpenDiagnostics?: () => void;
+  readonly initialProviderId?: string | undefined;
+  readonly initialCategory?: SettingsCategoryId | undefined;
 }
 
 /**
@@ -391,10 +393,24 @@ export function SettingsModal({
   onResetAppearance,
   onClose,
   client,
+  selectedModelRef,
+  onSelectedModelChange,
+  initialCategory,
+  initialProviderId,
+  language,
+  onLanguage,
+  onNavigate,
+  onOpenDiagnostics,
 }: SettingsModalProps) {
   const { t } = useTranslation();
-  const categories = visibleSettingsCategories();
-  const [categoryId, setCategoryId] = useState<SettingsCategoryId>(categories[0]?.id ?? 'appearance');
+  const categories = SETTINGS_CATEGORIES;
+  const [categoryId, setCategoryId] = useState<SettingsCategoryId>(() => {
+    const fallback = 'appearance';
+    return initialCategory !== undefined &&
+      categories.some((category) => category.id === initialCategory)
+      ? initialCategory
+      : fallback;
+  });
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
 
@@ -468,7 +484,11 @@ export function SettingsModal({
     }
     if (next >= 0) {
       event.preventDefault();
-      setCategoryId(ids[next] as SettingsCategoryId);
+      const nextId = ids[next];
+      if (nextId !== undefined) {
+        setCategoryId(nextId);
+        dialogRef.current?.querySelector<HTMLElement>(`#set-tab-${nextId}`)?.focus();
+      }
     }
   };
 
@@ -509,7 +529,11 @@ export function SettingsModal({
               aria-label={t('settingsNav')}
               onKeyDown={onTabListKeyDown}
             >
-              {categories.map((category) => (
+              {categories.map((category, index) => (
+                <Fragment key={category.id}>
+                {(index === 0 || categories[index - 1]?.group !== category.group) && (
+                  <div className="set-group">{t(category.group === 'available' ? 'setAvailableGroup' : 'setProjectedGroup')}</div>
+                )}
                 <button
                   key={category.id}
                   type="button"
@@ -525,6 +549,7 @@ export function SettingsModal({
                   <Icon name={category.icon} />
                   <span>{t(category.labelKey)}</span>
                 </button>
+                </Fragment>
               ))}
             </div>
             <div className="set-cat-select-row">
@@ -554,8 +579,13 @@ export function SettingsModal({
               data-testid="settings-panel"
             >
               {categoryId === 'providers' ? (
-                <ProvidersCategory client={client} />
-              ) : (
+                <ProvidersCategory
+                  initialProviderId={initialProviderId}
+                  client={client}
+                  selectedModelRef={selectedModelRef}
+                  onSelectedModelChange={onSelectedModelChange}
+                />
+              ) : categoryId === 'appearance' ? (
                 <AppearanceCategory
                   themePreference={themePreference}
                   onThemeChange={onThemeChange}
@@ -563,6 +593,9 @@ export function SettingsModal({
                   onAppearanceChange={onAppearanceChange}
                   onResetAppearance={onResetAppearance}
                 />
+              ) : (
+                <ProjectedSettings category={categoryId} language={language} onLanguage={onLanguage}
+                  navigate={onNavigate} openDiagnostics={onOpenDiagnostics} />
               )}
             </div>
           </div>

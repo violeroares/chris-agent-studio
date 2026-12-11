@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { newEntityId } from '@cas/protocol';
-import { applyLiveRunEvent, type LiveRunState } from './live-runs';
+import { applyLiveRunEvent, liveRunMembershipDelta, type LiveRunState } from './live-runs';
 
 const THREAD_ID = newEntityId('thr');
 const RUN_ID = newEntityId('run');
@@ -90,5 +90,60 @@ describe('applyLiveRunEvent (R1-UX1-D9)', () => {
     expect(live.size).toBe(0);
     applyLiveRunEvent(live, 'run.created', { nonsense: true });
     expect(live.size).toBe(0);
+  });
+});
+
+describe('liveRunMembershipDelta (B.3)', () => {
+  it('marks membership on created and removes it on terminal events', () => {
+    expect(liveRunMembershipDelta('run.created', createdPayload())).toEqual({
+      threadId: THREAD_ID,
+      live: true,
+    });
+    expect(
+      liveRunMembershipDelta('run.completed', {
+        runId: RUN_ID,
+        threadId: THREAD_ID,
+        status: 'completed',
+        assistantMessageId: newEntityId('msg'),
+        usage: null,
+        durationMs: 5,
+      }),
+    ).toEqual({ threadId: THREAD_ID, live: false });
+    expect(
+      liveRunMembershipDelta('run.failed', {
+        runId: RUN_ID,
+        threadId: THREAD_ID,
+        error: { code: 'TIMEOUT', message: 'm', retryable: true },
+      }),
+    ).toEqual({ threadId: THREAD_ID, live: false });
+  });
+
+  it('only adopts streaming states carrying a model ref', () => {
+    const statePayload = (status: string, withRef: boolean): Record<string, unknown> => ({
+      runId: RUN_ID,
+      threadId: THREAD_ID,
+      status,
+      ...(withRef ? { modelRef: { providerId: newEntityId('prv'), modelId: 'qwen4' } } : {}),
+      at: '2026-12-10T12:00:00.000Z',
+    });
+    expect(liveRunMembershipDelta('run.state', statePayload('streaming', true))).toEqual({
+      threadId: THREAD_ID,
+      live: true,
+    });
+    expect(liveRunMembershipDelta('run.state', statePayload('streaming', false))).toBeNull();
+    expect(liveRunMembershipDelta('run.state', statePayload('completed', false))).toBeNull();
+  });
+
+  it('ignores deltas and invalid payloads', () => {
+    expect(
+      liveRunMembershipDelta('run.delta', {
+        runId: RUN_ID,
+        threadId: THREAD_ID,
+        part: 'text',
+        text: 'x',
+      }),
+    ).toBeNull();
+    expect(liveRunMembershipDelta('run.created', { runId: RUN_ID })).toBeNull();
+    expect(liveRunMembershipDelta('run.completed', {})).toBeNull();
   });
 });

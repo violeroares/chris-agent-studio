@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   CHAT_SEND_METHOD,
@@ -29,9 +29,14 @@ import {
   type ThreadMode,
   type ThreadSummary,
 } from '@cas/protocol';
+import { formatContextWindow, formatCount } from '../chat-format';
 import { appendLiveDelta, type LiveRunState } from '../live-runs';
 import { MarkdownBody } from '../markdown';
+import type { SettingsCategoryId } from '../settingsCategories';
+import { Home } from './Home';
+import { ConversationTools, type ConversationToolsProps } from './WorkspaceControls';
 import { Icon } from './icons';
+import { Menu, type MenuEntry } from './Menu';
 
 /**
  * Real conversation screen (R1 block 5). One thread = one ChatView instance
@@ -50,7 +55,15 @@ import { Icon } from './icons';
  *
  * Honesty rules: no simulated replies, no fake suggestions. When no provider
  * has discoverable models the composer says so and offers the settings modal.
- * Token metrics come from the persisted message (exact vs estimate, R1-D10).
+ * Token metrics come from the persisted message (exact vs estimate, R1-D10);
+ * metrics the contract does not carry (tok/s, duration) are omitted.
+ *
+ * Visual structure: V2.4 conversation surface (HANDOFF-R1-UX.md §4). The
+ * model selector is a pill opening a provider-grouped menu (`.mdl-h`/
+ * `.mdl-sub`); reasoning renders as the `.rsn` fold (open while streaming);
+ * failures render as the `.card.errc` alert with the honest action per code
+ * (§5.3). There is no per-message reasoning control: `chat.send` carries no
+ * reasoning parameter (registered as a B.3 deviation).
  */
 
 export interface ChatClient {
@@ -60,7 +73,12 @@ export interface ChatClient {
 
 interface ChatViewProps {
   readonly client: ChatClient | null;
-  readonly thread: ThreadSummary;
+  readonly thread: ThreadSummary | null;
+  readonly draftMode?: ThreadSummary['mode'];
+  readonly focusDraft?: boolean;
+  readonly settingsOpen?: boolean;
+  readonly onCreateThread?: () => Promise<ThreadSummary>;
+  readonly onOpenProvider?: (id: string) => void;
   readonly chatWidth: ChatWidth;
   readonly modelRef: ModelRef | null;
   readonly onModelRefChange: (ref: ModelRef) => void;
@@ -70,9 +88,11 @@ interface ChatViewProps {
    * mount instead of losing them with the previously unmounted view.
    */
   readonly getLiveRun?: ((threadId: string) => LiveRunState | null) | undefined;
-  readonly onOpenSettings: () => void;
+  readonly onOpenSettings: (category?: SettingsCategoryId) => void;
   /** false while a modal/overlay owns the keyboard (settings, sidebar overlay). */
   readonly interactive: boolean;
+  /** Panel and navigation actions offered by the Work/Code conversation header. */
+  readonly toolActions?: Omit<ConversationToolsProps, 'mode'>;
 }
 
 type Phase = 'idle' | 'sending' | 'streaming' | 'cancelling';
@@ -88,6 +108,8 @@ interface Notice {
   readonly kind: 'cancelled' | 'error';
   readonly code?: string;
   readonly message?: string;
+  /** Ref of the failed run/cancel attempt: resolves the provider name (B.3). */
+  readonly modelRef?: ModelRef | null;
 }
 
 interface FlatModel {
@@ -114,6 +136,17 @@ const RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   'E_TRANSPORT',
 ]);
 
+/**
+ * Error title per code (HANDOFF-R1-UX.md §5.3). Codes outside the table keep
+ * the generic title with the code always visible in the card.
+ */
+const ERROR_TITLE_KEYS: Readonly<Record<string, string>> = {
+  AUTH_INVALID: 'errTitleAuthInvalid',
+  CONNECTIVITY: 'errTitleConnectivity',
+  RATE_LIMITED: 'errTitleRateLimited',
+  PROVIDER_UNAVAILABLE: 'errTitleProviderUnavailable',
+};
+
 function errorMessage(cause: unknown): string {
   if (cause instanceof Error) {
     return cause.message;
@@ -137,17 +170,104 @@ function codeOf(cause: unknown): string {
   return 'E_INTERNAL';
 }
 
+/**
+ * Reasoning fold (V2.4 `.rsn`): open while the reasoning is streaming
+ * (shimmer label + caret), collapsed otherwise; a cancelled run keeps its
+ * partial reasoning labelled as interrupted. The contract carries no
+ * reasoning duration, so no seconds are rendered (registered deviation).
+ */
+function ReasoningFold({
+  text,
+  live = false,
+  stopped = false,
+}: {
+  readonly text: string;
+  readonly live?: boolean | undefined;
+  readonly stopped?: boolean | undefined;
+}): ReactElement {
+  const { t } = useTranslation();
+  const regionId = useId();
+  const [userOpen, setUserOpen] = useState(false);
+  const open = live || userOpen;
+  const label = live
+    ? t('reasoningLive')
+    : stopped
+      ? t('reasoningInterrupted')
+      : t('reasoningLabel');
+  return (
+    <div className={`rsn${open ? ' open' : ''}`}>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={regionId}
+        onClick={() => setUserOpen((current) => !current)}
+      >
+        <Icon name="chevR" size="xs" />
+        <Icon name="bulb" size="sm" />
+        {live ? <span className="shimmer">{label}</span> : <span>{label}</span>}
+      </button>
+      <div
+        id={regionId}
+        className="rsn-b"
+        role="region"
+        aria-label={t('reasoningRegion')}
+        aria-live={live ? 'off' : undefined}
+      >
+        {text}
+        {live ? <span className="cursor" aria-hidden="true" /> : null}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Honest token metric of a persisted assistant message (R1-D10): the exact
+ * count, or an estimate marked with `≈`. Only the output count exists in
+ * `MessageDTO`; tok/s and duration are omitted (no data in the contract).
+ */
+function MessageMetrics({
+  id,
+  tokenCount,
+  kind,
+}: {
+  readonly id: string;
+  readonly tokenCount: number;
+  readonly kind: MessageDTO['tokenCountKind'];
+}): ReactElement {
+  const { t, i18n } = useTranslation();
+  const exact = kind === 'exact';
+  const n = formatCount(tokenCount, i18n.language);
+  const detail = t(exact ? 'metricDetailExact' : 'metricDetailEstimate', { n });
+  return (
+    <span
+      className="gen-met"
+      data-testid={`tokens-${id}`}
+      tabIndex={0}
+      title={detail}
+      aria-label={t('metricsAria', { detail })}
+    >
+      {t(exact ? 'metricTokens' : 'metricTokensEstimate', { n })}
+    </span>
+  );
+}
+
 export function ChatView({
   client,
   thread,
+  draftMode = 'chat',
+  focusDraft = false,
+  settingsOpen = false,
+  onCreateThread,
+  onOpenProvider,
   chatWidth,
   modelRef,
   onModelRefChange,
   getLiveRun,
   onOpenSettings,
   interactive,
+  toolActions,
 }: ChatViewProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [messages, setMessages] = useState<MessageDTO[] | null>(null);
   const [cancellations, setCancellations] = useState<ReturnType<typeof messagesListResultSchema.parse>['cancellations']>([]);
   const [unconfirmedRun, setUnconfirmedRun] = useState<string | null>(null);
@@ -163,7 +283,14 @@ export function ChatView({
   // H03): null while the initial discovery is in flight.
   const [interrupted, setInterrupted] = useState<RunDTO[] | null>(null);
   const [runActionError, setRunActionError] = useState<string | null>(null);
+  const [modelMenuAnchor, setModelMenuAnchor] = useState<HTMLElement | null>(null);
+  // Ref of the adopted/last run: `run.failed` carries no modelRef, so the
+  // error card resolves the provider name from here (B.3).
+  const activeRefRef = useRef<ModelRef | null>(null);
 
+  const threadId = thread?.id ?? null;
+  const workingThreadId = useRef(threadId);
+  const sendPending = useRef(false);
   const runIdRef = useRef<string | null>(null);
   const terminalRunId = useRef<string | null>(null);
   // Guards message ordering (R1-UX1-D9): only the latest issued load may
@@ -174,7 +301,9 @@ export function ChatView({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const atBottomRef = useRef(true);
 
-  const placeholderKey = PLACEHOLDER_KEYS[thread.mode];
+  useEffect(() => {
+    if (focusDraft && threadId === null) textareaRef.current?.focus();
+  }, [focusDraft, threadId]);
 
   const flatModels = useMemo<FlatModel[]>(() => {
     const out: FlatModel[] = [];
@@ -215,19 +344,85 @@ export function ChatView({
     [flatModels],
   );
 
+  // V2.4 model menu (HANDOFF-R1-UX.md §4.3): provider-grouped entries with
+  // honest context details. Providers without usable models get one disabled
+  // explanatory item. The contract carries no connection status, so no status
+  // dot is rendered (registered deviation).
+  const modelEntries = useMemo<MenuEntry[]>(() => {
+    const entries: MenuEntry[] = [];
+    for (const provider of providers ?? []) {
+      const models = modelsByProvider[provider.id] ?? [];
+      entries.push({
+        kind: 'header',
+        id: `provider-${provider.id}`,
+        label: provider.name,
+        icon: provider.location === 'local' ? 'laptop' : 'cloud',
+      });
+      if (!provider.enabled) {
+        entries.push({
+          kind: 'item',
+          id: `provider-${provider.id}-unavailable`,
+          label: models.length > 0 ? t('noModelsEnabled') : t('noModelsDiscovered'),
+          disabled: true,
+        });
+        continue;
+      }
+      if (models.length === 0) {
+        entries.push({
+          kind: 'item',
+          id: `provider-${provider.id}-empty`,
+          label: t('noModelsDiscovered'),
+          disabled: true,
+        });
+        continue;
+      }
+      for (const model of models) {
+        const isSelected =
+          modelRef !== null &&
+          model.providerId === modelRef.providerId &&
+          model.id === modelRef.modelId;
+        const details: string[] = [];
+        const context = formatContextWindow(model.contextWindow, i18n.language);
+        if (context !== null) {
+          details.push(t('contextMetric', { v: context }));
+        }
+        if (model.capabilities.includes('reasoning')) {
+          details.push(t('reasoningCap'));
+        }
+        entries.push({
+          kind: 'item',
+          id: `model-${provider.id}-${model.id}`,
+          label: model.displayName,
+          sub: details.length > 0 ? details.join(' · ') : undefined,
+          checked: isSelected,
+          onSelect: () => onModelRefChange({ providerId: provider.id, modelId: model.id }),
+        });
+      }
+    }
+    entries.push({ kind: 'divider', id: 'div-models' });
+    entries.push({
+      kind: 'item',
+      id: 'providers-settings',
+      label: `${t('providersAndModels')}…`,
+      icon: 'sliders',
+      onSelect: () => onOpenSettings('providers'),
+    });
+    return entries;
+  }, [i18n.language, modelRef, modelsByProvider, onModelRefChange, onOpenSettings, providers, t]);
+
   // Fetch-only helper (no setState): the mount effect calls it inside an async
   // IIFE with a cancellation guard (the App.tsx / ProvidersCategory pattern).
   const fetchData = useCallback(
     async (activeClient: ChatClient, receiveSnapshot: (snapshot: ReturnType<typeof messagesListResultSchema.parse>) => void) => {
       const [, providersResult, runsResult] = await Promise.all([
-        activeClient.request(MESSAGES_LIST_METHOD, { threadId: thread.id }).then((result) => {
+        threadId === null ? null : activeClient.request(MESSAGES_LIST_METHOD, { threadId }).then((result) => {
           receiveSnapshot(messagesListResultSchema.parse(result));
         }),
         providersListResultSchema.parse(await activeClient.request(PROVIDERS_LIST_METHOD, {})),
         // Recovery discovery (R1 block 6): interrupted runs of this thread —
         // the resume/discard UI input after an unexpected shutdown (H03).
-        runsListResultSchema.parse(
-          await activeClient.request(RUNS_LIST_METHOD, { threadId: thread.id, status: 'interrupted' }),
+        threadId === null ? null : runsListResultSchema.parse(
+          await activeClient.request(RUNS_LIST_METHOD, { threadId, status: 'interrupted' }),
         ),
       ]);
       const models: Record<string, ProviderModel[]> = {};
@@ -246,10 +441,10 @@ export function ChatView({
       return {
         providers: providersResult.providers,
         models,
-        interrupted: runsResult.runs,
+        interrupted: runsResult?.runs ?? [],
       };
     },
-    [thread.id],
+    [threadId],
   );
 
   const applySnapshot = useCallback((result: ReturnType<typeof messagesListResultSchema.parse>) => {
@@ -273,13 +468,14 @@ export function ChatView({
   }, []);
 
   const reloadMessages = useCallback(async () => {
-    if (client === null) {
+    const id = workingThreadId.current;
+    if (client === null || id === null) {
       return;
     }
     const seq = ++loadSeqRef.current;
     try {
       const result = messagesListResultSchema.parse(
-        await client.request(MESSAGES_LIST_METHOD, { threadId: thread.id }),
+        await client.request(MESSAGES_LIST_METHOD, { threadId: id }),
       );
       if (seq === loadSeqRef.current) {
         applySnapshot(result);
@@ -287,10 +483,10 @@ export function ChatView({
     } catch {
       // The next terminal event refreshes again; keep the current view.
     }
-  }, [applySnapshot, client, thread.id]);
+  }, [applySnapshot, client]);
 
   useEffect(() => {
-    if (client === null) {
+    if (client === null || settingsOpen) {
       return undefined;
     }
     let cancelled = false;
@@ -310,9 +506,10 @@ export function ChatView({
         setInterrupted(data.interrupted);
         // Adoption (R1-UX1-D9): a run still streaming on this thread keeps
         // its identity, partial text and stop control across navigation.
-        const live = getLiveRun?.(thread.id) ?? null;
+        const live = threadId === null ? null : getLiveRun?.(threadId) ?? null;
         if (live !== null && runIdRef.current === null && live.runId !== terminalRunId.current) {
           runIdRef.current = live.runId;
+          activeRefRef.current = live.ref;
           setStream({
             runId: live.runId,
             ref: live.ref,
@@ -333,7 +530,7 @@ export function ChatView({
     return () => {
       cancelled = true;
     };
-  }, [applySnapshot, client, fetchData, getLiveRun, t, thread.id]);
+  }, [applySnapshot, client, fetchData, getLiveRun, settingsOpen, t, threadId]);
 
   // Bus events for this thread. Handlers only run asynchronously (never in the
   // effect body), so the react-hooks state rules do not apply to them.
@@ -341,7 +538,7 @@ export function ChatView({
     if (client === null) {
       return undefined;
     }
-    const matches = (threadId: string): boolean => threadId === thread.id;
+    const matches = (id: string): boolean => id === workingThreadId.current;
     const offs: (() => void)[] = [
       client.onEvent('run.created', (raw) => {
         const parsed = runCreatedPayloadSchema.safeParse(raw);
@@ -349,6 +546,7 @@ export function ChatView({
           return;
         }
         runIdRef.current = parsed.data.runId;
+        activeRefRef.current = parsed.data.modelRef;
         setStream({ runId: parsed.data.runId, ref: parsed.data.modelRef, text: '', reasoning: '' });
         setPhase('streaming');
         setNotice(null);
@@ -370,6 +568,7 @@ export function ChatView({
         }
         terminalRunId.current = null;
         runIdRef.current = parsed.data.runId;
+        activeRefRef.current = parsed.data.modelRef ?? null;
         setStream((current) =>
           current !== null && current.runId === parsed.data.runId
             ? current
@@ -439,6 +638,7 @@ export function ChatView({
           kind: 'error',
           code: parsed.data.error.code,
           message: parsed.data.error.message,
+          modelRef: activeRefRef.current,
         });
         if (parsed.data.persistenceUnconfirmed === true) {
           setUnconfirmedRun(parsed.data.runId);
@@ -451,7 +651,7 @@ export function ChatView({
         off();
       }
     };
-  }, [client, thread.id, reloadMessages]);
+  }, [client, reloadMessages]);
 
   // Auto-scroll: follow new content while the user stays near the bottom.
   useEffect(() => {
@@ -468,23 +668,28 @@ export function ChatView({
       return;
     }
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
   }, [draft]);
 
   const send = useCallback(async () => {
-    if (client === null || phase !== 'idle' || selected === undefined || unconfirmedRun !== null) {
+    if (client === null || sendPending.current || phase !== 'idle' || selected === undefined || unconfirmedRun !== null) {
       return;
     }
     const text = draft.trim();
     if (text === '') {
       return;
     }
+    sendPending.current = true;
     setPhase('sending');
     setNotice(null);
     try {
+      if (workingThreadId.current === null) {
+        if (onCreateThread === undefined) throw new Error(t('noClient'));
+        workingThreadId.current = (await onCreateThread()).id;
+      }
       const result = chatSendResultSchema.parse(
         await client.request(CHAT_SEND_METHOD, {
-          threadId: thread.id,
+          threadId: workingThreadId.current,
           text,
           modelRef: { providerId: selected.provider.id, modelId: selected.model.id },
         }),
@@ -495,6 +700,7 @@ export function ChatView({
         return;
       }
       runIdRef.current = result.runId;
+      activeRefRef.current = { providerId: selected.provider.id, modelId: selected.model.id };
       // The run.created event normally already moved the phase forward; the
       // functional updates below only fill gaps (event raced or was missed).
       setPhase((current) => (current === 'cancelling' ? current : 'streaming'));
@@ -509,9 +715,16 @@ export function ChatView({
       await reloadMessages();
     } catch (cause) {
       setPhase('idle');
-      setNotice({ kind: 'error', code: codeOf(cause), message: errorMessage(cause) });
+      setNotice({
+        kind: 'error',
+        code: codeOf(cause),
+        message: errorMessage(cause),
+        modelRef: { providerId: selected.provider.id, modelId: selected.model.id },
+      });
+    } finally {
+      sendPending.current = false;
     }
-  }, [client, phase, selected, draft, thread.id, reloadMessages, unconfirmedRun]);
+  }, [client, phase, selected, draft, onCreateThread, reloadMessages, t, unconfirmedRun]);
 
   const cancelRun = useCallback(async () => {
     if (client === null) {
@@ -535,7 +748,12 @@ export function ChatView({
       await reloadMessages();
     } catch (cause) {
       setPhase('idle');
-      setNotice({ kind: 'error', code: codeOf(cause), message: errorMessage(cause) });
+      setNotice({
+        kind: 'error',
+        code: codeOf(cause),
+        message: errorMessage(cause),
+        modelRef: activeRefRef.current,
+      });
     }
   }, [client, phase, reloadMessages]);
 
@@ -570,6 +788,7 @@ export function ChatView({
           return;
         }
         runIdRef.current = run.id;
+        activeRefRef.current = run.modelRef;
         setStream({ runId: run.id, ref: run.modelRef, text: '', reasoning: '' });
         setPhase('streaming');
         setNotice(null);
@@ -603,7 +822,7 @@ export function ChatView({
   // regeneration — the resent user message is visible in the history
   // (decision R1-B6-2, docs/desarrollo/R1-PROGRESO.md).
   const retryLastUser = useCallback(async () => {
-    if (client === null || selected === undefined || phase !== 'idle' || unconfirmedRun !== null) {
+    if (client === null || threadId === null || selected === undefined || phase !== 'idle' || unconfirmedRun !== null) {
       return;
     }
     const lastUser = [...(messages ?? [])].reverse().find((entry) => entry.role === 'user');
@@ -615,7 +834,7 @@ export function ChatView({
     try {
       const result = chatSendResultSchema.parse(
         await client.request(CHAT_SEND_METHOD, {
-          threadId: thread.id,
+          threadId,
           text: lastUser.text,
           modelRef: { providerId: selected.provider.id, modelId: selected.model.id },
         }),
@@ -625,6 +844,7 @@ export function ChatView({
         return;
       }
       runIdRef.current = result.runId;
+      activeRefRef.current = { providerId: selected.provider.id, modelId: selected.model.id };
       setPhase((current) => (current === 'cancelling' ? current : 'streaming'));
       setStream((current) =>
         current ?? {
@@ -637,9 +857,14 @@ export function ChatView({
       await reloadMessages();
     } catch (cause) {
       setPhase('idle');
-      setNotice({ kind: 'error', code: codeOf(cause), message: errorMessage(cause) });
+      setNotice({
+        kind: 'error',
+        code: codeOf(cause),
+        message: errorMessage(cause),
+        modelRef: { providerId: selected.provider.id, modelId: selected.model.id },
+      });
     }
-  }, [client, messages, phase, reloadMessages, selected, thread.id, unconfirmedRun]);
+  }, [client, messages, phase, reloadMessages, selected, threadId, unconfirmedRun]);
 
   // Esc stops the generation of the open conversation (NAVEGACION.md §109);
   // inert while a modal/overlay owns the keyboard (App passes `interactive`).
@@ -675,16 +900,6 @@ export function ChatView({
     [send],
   );
 
-  const onModelChange = useCallback(
-    (event: ChangeEvent<HTMLSelectElement>) => {
-      const entry = flatModels[Number(event.target.value)];
-      if (entry !== undefined) {
-        onModelRefChange({ providerId: entry.provider.id, modelId: entry.model.id });
-      }
-    },
-    [flatModels, onModelRefChange],
-  );
-
   const copyMessage = useCallback((message: MessageDTO) => {
     void navigator.clipboard
       ?.writeText(message.text)
@@ -707,11 +922,54 @@ export function ChatView({
   const modelsLoaded = providers !== null;
   const streaming = phase === 'streaming' || phase === 'cancelling';
 
-  return (
-    <div className={`chat chat-w-${chatWidth}`} data-testid="chat">
-      <div className="chat-scroll" ref={scrollRef} onScroll={onScroll} data-testid="chat-scroll">
+  // V2.4 composer pill + honest placeholders (HANDOFF-R1-UX.md §4.2).
+  const pillLabel = selected !== undefined ? selected.model.displayName : t('selectModel');
+  const pillUnusable = modelsLoaded && modelRef !== null && selected === undefined;
+  const pillTitle =
+    selected !== undefined
+      ? `${selected.model.displayName} · ${selected.provider.name} · ${t(selected.provider.location === 'local' ? 'locationLocal' : 'locationCloud')}`
+      : t('selectModel');
+  const placeholder =
+    modelsLoaded && modelRef !== null && selected === undefined
+      ? t('placeholderModelUnavailable')
+      : t(PLACEHOLDER_KEYS[thread?.mode ?? draftMode]);
+
+  // Message list derivations (acts-row visibility, regenerate, meta lines).
+  const messageList = messages ?? [];
+  const lastIndex = messageList.length - 1;
+  const canRegenerate =
+    phase === 'idle' &&
+    unconfirmedRun === null &&
+    selected !== undefined &&
+    messageList.some((entry) => entry.role === 'user');
+  const metaFor = (ref: ModelRef | null): string | undefined => {
+    if (ref === null) {
+      return undefined;
+    }
+    const name = modelLabel(ref);
+    const providerName = (providers ?? []).find((entry) => entry.id === ref.providerId)?.name;
+    return providerName !== undefined && providerName !== '' ? `${name} · ${providerName}` : name;
+  };
+  const activeStreamRef: ModelRef | null = stream?.ref ?? null;
+  const streamProviderName =
+    activeStreamRef !== null
+      ? (providers ?? []).find((entry) => entry.id === activeStreamRef.providerId)?.name
+      : undefined;
+  const errorRef: ModelRef | null = notice?.modelRef ?? null;
+  const errorProviderName =
+    errorRef !== null
+      ? (providers ?? []).find((entry) => entry.id === errorRef.providerId)?.name
+      : undefined;
+  const errorTitleKey =
+    notice !== null && notice.code !== undefined ? ERROR_TITLE_KEYS[notice.code] : undefined;
+
+  const draftView = thread === null;
+  const conversation = (
+    <div className={`chat chat-w-${chatWidth}${draftView ? ' chat-draft' : ''}`} data-testid="chat">
+      {!draftView && draftMode !== 'chat' && <ConversationTools {...toolActions} mode={draftMode} />}
+      <div className="chat-scroll" ref={scrollRef} onScroll={onScroll} data-testid="chat-scroll" hidden={draftView && notice === null && loadError === null}>
         <div className="chat-col">
-          {messages === null && (
+          {!draftView && messages === null && (
             <p className="chat-status muted" role="status" data-testid="chat-loading">
               {t('threadLoading')}
             </p>
@@ -722,16 +980,39 @@ export function ChatView({
               <span>{loadError}</span>
             </div>
           )}
-          <div className="chat-messages" role="log" aria-label={thread.title}>
-            {(messages ?? []).map((message) =>
+          <div className="chat-messages" role="log" aria-label={thread?.title ?? t('newChat')}>
+            {messageList.map((message, index) =>
               message.role === 'user' ? (
                 <article key={message.id} className="msg msg-user" data-testid={`msg-${message.id}`}>
                   <div className="bubble">{message.text}</div>
-                  {cancellations.filter((entry) => entry.triggerMessageId === message.id).map((entry) => (
-                    <p className="msg-stopped muted" data-testid={'stopped-run-' + entry.runId} key={entry.runId}>
-                      {t('generationStopped')}
-                    </p>
-                  ))}
+                  {cancellations
+                    .filter((entry) => entry.triggerMessageId === message.id)
+                    .map((entry) => (
+                      <div
+                        className="stopnote"
+                        role="status"
+                        data-testid={'stopped-run-' + entry.runId}
+                        key={entry.runId}
+                      >
+                        <Icon name="stop" size="xs" />
+                        <span className="grow">{t('generationStopped')}</span>
+                      </div>
+                    ))}
+                  <div className="acts-row">
+                    <button
+                      type="button"
+                      className="ib"
+                      data-testid={`copy-${message.id}`}
+                      aria-label={t('copyMessage')}
+                      title={copiedId === message.id ? t('copied') : t('copyMessage')}
+                      onClick={() => copyMessage(message)}
+                    >
+                      <Icon name={copiedId === message.id ? 'check' : 'copy'} />
+                    </button>
+                    <button type="button" className="ib sm" disabled title={t('projectedEditMessage')} aria-label={t('projectedEditMessage')}>
+                      <Icon name="edit" />
+                    </button>
+                  </div>
                 </article>
               ) : (
                 <article
@@ -740,40 +1021,54 @@ export function ChatView({
                   data-testid={`msg-${message.id}`}
                 >
                   {message.reasoning !== null && message.reasoning !== '' && (
-                    <details className="fold">
-                      <summary>
-                        <Icon name="bulb" size="sm" />
-                        <span>{t('reasoningLabel')}</span>
-                      </summary>
-                      <div className="fold-body">{message.reasoning}</div>
-                    </details>
+                    <ReasoningFold
+                      text={message.reasoning}
+                      stopped={message.status === 'cancelled'}
+                    />
                   )}
                   <MarkdownBody text={message.text} />
-                  <footer className="msg-foot">
-                    {message.status === 'cancelled' && (
-                      <span className="msg-stopped muted" data-testid={`stopped-${message.id}`}>
-                        {t('generationStopped')}
-                      </span>
-                    )}
-                    <span className="msg-model muted">{modelLabel(message.modelRef)}</span>
-                    {message.tokenCount !== null && (
-                      <span className="msg-tokens muted" data-testid={`tokens-${message.id}`}>
-                        {message.tokenCountKind === 'exact'
-                          ? t('tokensExact', { n: message.tokenCount })
-                          : t('tokensEstimate', { n: message.tokenCount })}
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      className="ib sm"
-                      data-testid={`copy-${message.id}`}
-                      aria-label={t('copyMessage')}
-                      title={copiedId === message.id ? t('copied') : t('copyMessage')}
-                      onClick={() => copyMessage(message)}
-                    >
-                      <Icon name={copiedId === message.id ? 'check' : 'copy'} size="sm" />
-                    </button>
-                  </footer>
+                  {message.status === 'cancelled' && (
+                    <div className="stopnote" role="status" data-testid={`stopped-${message.id}`}>
+                      <Icon name="stop" size="xs" />
+                      <span className="grow">{t('generationStopped')}</span>
+                    </div>
+                  )}
+                  {!streaming && (
+                    <div className={`acts-row${index === lastIndex ? ' show' : ''}`}>
+                      <button
+                        type="button"
+                        className="ib"
+                        data-testid={`copy-${message.id}`}
+                        aria-label={t('copyResponse')}
+                        title={copiedId === message.id ? t('copied') : t('copyResponse')}
+                        onClick={() => copyMessage(message)}
+                      >
+                        <Icon name={copiedId === message.id ? 'check' : 'copy'} />
+                      </button>
+                      {index === lastIndex && canRegenerate && (
+                        <button
+                          type="button"
+                          className="ib"
+                          data-testid={`regenerate-${message.id}`}
+                          aria-label={t('regenerate')}
+                          title={t('regenerate')}
+                          onClick={() => void retryLastUser()}
+                        >
+                          <Icon name="refresh" />
+                        </button>
+                      )}
+                      {metaFor(message.modelRef) !== undefined && (
+                        <span className="meta">{metaFor(message.modelRef)}</span>
+                      )}
+                      {message.tokenCount !== null && (
+                        <MessageMetrics
+                          id={message.id}
+                          tokenCount={message.tokenCount}
+                          kind={message.tokenCountKind}
+                        />
+                      )}
+                    </div>
+                  )}
                 </article>
               ),
             )}
@@ -781,28 +1076,19 @@ export function ChatView({
               <article
                 className="msg msg-assistant msg-streaming"
                 data-testid="chat-streaming"
+                aria-label={t('assistantResponse', { model: modelLabel(stream.ref) })}
                 aria-busy="true"
               >
-                {stream.reasoning !== '' && (
-                  <details className="fold">
-                    <summary>
-                      <Icon name="bulb" size="sm" />
-                      <span>{t('reasoningLabel')}</span>
-                    </summary>
-                    <div className="fold-body">{stream.reasoning}</div>
-                  </details>
+                {stream.reasoning !== '' && <ReasoningFold text={stream.reasoning} live />}
+                {stream.text !== '' && <MarkdownBody text={stream.text} />}
+                {stream.text === '' && stream.reasoning === '' && (
+                  <div className="gen-live" role="status">
+                    <span className="spin" aria-hidden="true" />
+                    {streamProviderName !== undefined
+                      ? t('waitingFirstResponse', { provider: streamProviderName })
+                      : t('generating')}
+                  </div>
                 )}
-                {stream.text !== '' ? (
-                  <MarkdownBody text={stream.text} />
-                ) : (
-                  <p className="muted chat-generating" role="status">
-                    {t('generating')}
-                    <span className="caret" aria-hidden="true" />
-                  </p>
-                )}
-                <footer className="msg-foot">
-                  <span className="msg-model muted">{modelLabel(stream.ref)}</span>
-                </footer>
               </article>
             )}
           </div>
@@ -821,15 +1107,23 @@ export function ChatView({
             </p>
           )}
           {notice !== null && notice.kind === 'error' && (
-            <div className="chat-notice err" role="alert" data-testid="chat-error">
-              <Icon name="alert" size="sm" />
-              <span>
-                {t('runFailed', { code: notice.code ?? '', message: notice.message ?? '' })}
-              </span>
+            <div className="card errc" role="alert" data-testid="chat-error">
+              <div className="row">
+                <Icon name="alert" size="sm" />
+                <b>
+                  {errorProviderName !== undefined ? `${errorProviderName}: ` : ''}
+                  {errorTitleKey !== undefined ? t(errorTitleKey) : t('errTitleGeneric')}
+                </b>
+                {notice.code !== undefined && <span className="tag mono">{notice.code}</span>}
+              </div>
+              <p>
+                {notice.message !== undefined && `${notice.message} `}
+                {t('messageSaved')}
+              </p>
               {notice.code === 'CONTEXT_OVERFLOW' && (
-                <span className="chat-notice-hint muted">{t('contextOverflowHint')}</span>
+                <p className="chat-notice-hint muted">{t('contextOverflowHint')}</p>
               )}
-              <span className="chat-notice-actions">
+              <div className="row actions">
                 {notice.code !== undefined &&
                   RETRYABLE_ERROR_CODES.has(notice.code) &&
                   selected !== undefined && (
@@ -840,28 +1134,40 @@ export function ChatView({
                       disabled={phase !== 'idle'}
                       onClick={() => void retryLastUser()}
                     >
-                      {t('retry')}
+                      <Icon name="refresh" size="xs" />
+                      <span>{t('retry')}</span>
                     </button>
                   )}
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  data-testid="chat-error-change-model"
+                  onClick={(event) => setModelMenuAnchor(event.currentTarget)}
+                >
+                  <span>{t('changeModel')}</span>
+                </button>
                 {notice.code !== undefined && SETTINGS_ERROR_CODES.has(notice.code) && (
                   <button
                     type="button"
-                    className="btn sec sm"
+                    className="btn ghost sm"
                     data-testid="chat-error-settings"
-                    onClick={onOpenSettings}
+                    onClick={() => {
+                      if (errorRef !== null && onOpenProvider !== undefined) onOpenProvider(errorRef.providerId);
+                      else onOpenSettings('providers');
+                    }}
                   >
-                    <Icon name="sliders" size="sm" />
-                    <span>{t('openProviderSettings')}</span>
+                    <Icon name="sliders" size="xs" />
+                    <span>{t('reviewProvider')}</span>
                   </button>
                 )}
-              </span>
+              </div>
             </div>
           )}
         </div>
       </div>
 
-      <div className="chat-composer-wrap">
-        <div className="chat-col">
+      <div className="composer-dock">
+        <div className="dock-col">
           {interrupted !== null && interrupted.length > 0 && (
             <div className="chat-interrupted" role="status" data-testid="chat-interrupted">
               {interrupted.map((run) => (
@@ -901,62 +1207,81 @@ export function ChatView({
               )}
             </div>
           )}
-          {modelsLoaded && flatModels.length === 0 && (
+          {!draftView && modelsLoaded && flatModels.length === 0 && (
             <div className="chat-nomodels" role="status" data-testid="chat-no-models">
               <span>{t('noModelsConfigured')}</span>
-              <button type="button" className="btn sec sm" data-testid="chat-open-settings" onClick={onOpenSettings}>
+              <button
+                type="button"
+                className="btn sec sm"
+                data-testid="chat-open-settings"
+                onClick={() => onOpenSettings('providers')}
+              >
                 <Icon name="sliders" size="sm" />
                 <span>{t('openProviderSettings')}</span>
               </button>
             </div>
           )}
           <div className="cmp" data-testid="chat-composer">
+            <label className="sr" htmlFor="cmp-input">
+              {t('message')}
+            </label>
             <textarea
               ref={textareaRef}
+              id="cmp-input"
               className="cmp-input"
               data-testid="cmp-input"
               rows={1}
               value={draft}
-              placeholder={t(placeholderKey)}
-              aria-label={t(placeholderKey)}
+              placeholder={placeholder}
+              aria-label={placeholder}
               disabled={client === null}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={onComposerKeyDown}
             />
             <div className="cmp-bar">
-              <div className="cmp-model">
-                <label className="cmp-model-label muted" htmlFor="cmp-model">
-                  {t('model')}
-                </label>
-                <select
-                  id="cmp-model"
-                  className="sel sm"
-                  data-testid="cmp-model"
-                  value={selectedIndex}
-                  disabled={flatModels.length === 0}
-                  onChange={onModelChange}
-                >
-                  {selectedIndex === -1 && (
-                    <option value={-1} disabled hidden>
-                      {t('selectModel')}
-                    </option>
-                  )}
-                  {flatModels.map((entry, index) => (
-                    <option key={`${entry.model.providerId}:${entry.model.id}`} value={index}>
-                      {entry.provider.name} — {entry.model.displayName}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <button type="button" className="ib sm" disabled title={t('projectedAttach')} aria-label={t('projectedAttach')}>
+                <Icon name="clip" />
+              </button>
+              <button type="button" className="ib sm" disabled title={t('projectedTools')} aria-label={t('projectedTools')}>
+                <Icon name="tools" />
+              </button>
+              <button
+                type="button"
+                className="pill cmp-model"
+                data-testid="cmp-model"
+                aria-haspopup="menu"
+                aria-expanded={modelMenuAnchor !== null}
+                aria-label={t('modelAria', { name: pillLabel })}
+                title={pillTitle}
+                onClick={(event) => setModelMenuAnchor(event.currentTarget)}
+              >
+                <Icon name={selected?.provider.location === 'local' ? 'laptop' : 'cloud'} size="sm" />
+                <span className="pl">{pillLabel}</span>
+                {pillUnusable && (
+                  <span className="pv-st err" aria-hidden="true">
+                    <i />
+                  </span>
+                )}
+                <Icon name="chevD" size="xs" />
+              </button>
+              {selected?.model.capabilities.includes('reasoning') && (
+                <button type="button" className="pill" disabled title={t('projectedReasoningHelp')}>
+                  <Icon name="bulb" size="sm" /><span>{t('projectedReasoning')}</span>
+                </button>
+              )}
               {phase === 'sending' && (
                 <span className="cmp-phase muted" role="status" data-testid="chat-sending">
                   {t('sending')}
                 </span>
               )}
+              <span className="grow" />
+              <button type="button" className="ib sm" disabled title={t('projectedDictation')} aria-label={t('projectedDictation')}>
+                <Icon name="mic" />
+              </button>
               {streaming ? (
                 <button
                   type="button"
-                  className="ib cmp-stop"
+                  className="send stop"
                   data-testid="cmp-stop"
                   aria-label={t('stopGeneration')}
                   title={t('stopGeneration')}
@@ -968,7 +1293,7 @@ export function ChatView({
               ) : (
                 <button
                   type="button"
-                  className="ib cmp-send"
+                  className="send"
                   data-testid="cmp-send"
                   aria-label={t('send')}
                   title={t('send')}
@@ -980,8 +1305,23 @@ export function ChatView({
               )}
             </div>
           </div>
+          <p className="dock-note">{t('dockNote')}</p>
         </div>
       </div>
+      <Menu
+        anchorEl={modelMenuAnchor}
+        entries={modelEntries}
+        width={320}
+        ariaLabel={t('model')}
+        onClose={() => setModelMenuAnchor(null)}
+      />
     </div>
   );
+  return draftView ? (
+    <Home mode={draftMode} noUsableModels={modelsLoaded && flatModels.length === 0}
+      onOpenProviders={() => onOpenSettings('providers')}
+      onSuggest={(message) => { setDraft(message); textareaRef.current?.focus(); }}>
+      {conversation}
+    </Home>
+  ) : conversation;
 }

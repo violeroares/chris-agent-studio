@@ -189,23 +189,33 @@ export class OpenAICompatibleProvider implements ModelProvider {
       }
       throw new DomainError('INTERNAL', 'Model listing response is not valid JSON');
     }
-    const data = (parsed as { data?: unknown }).data;
+    const data = typeof parsed === 'object' && parsed !== null ? (parsed as { data?: unknown }).data : undefined;
     if (!Array.isArray(data)) {
       throw new DomainError('INTERNAL', 'Model listing response has no data array');
     }
     const models: ModelInfo[] = [];
-    for (const entry of data) {
-      const id = (entry as { id?: unknown }).id;
-      if (typeof id === 'string' && id.length > 0) {
-        models.push({
-          id,
-          displayName: id,
-          contextWindow: null,
-          maxOutputTokens: null,
-          capabilities: ['streaming'],
-          source: 'provider_api',
-        });
-      }
+    for (const entry of data as unknown[]) {
+      if (typeof entry !== 'object' || entry === null) continue;
+      const model = entry as {
+        id?: unknown;
+        meta?: { n_ctx?: unknown } | null;
+        architecture?: { input_modalities?: unknown } | null;
+      };
+      const id = model.id;
+      if (typeof id !== 'string' || id.length === 0 || id.length > 200) continue;
+      const context = model.meta?.n_ctx;
+      const modalities = model.architecture?.input_modalities;
+      const acceptsImages = Array.isArray(modalities) &&
+        modalities.every((value: unknown) => typeof value === 'string') &&
+        modalities.includes('image');
+      models.push({
+        id,
+        displayName: id,
+        contextWindow: typeof context === 'number' && Number.isSafeInteger(context) && context > 0 ? context : null,
+        maxOutputTokens: null,
+        capabilities: acceptsImages ? ['streaming', 'vision'] : ['streaming'],
+        source: 'provider_api',
+      });
     }
     return models;
   }

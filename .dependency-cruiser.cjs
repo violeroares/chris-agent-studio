@@ -125,6 +125,15 @@ module.exports = {
       from: { path: '^(apps|packages|e2e|tools)/' },
       to: { path: '^@cas/[a-z-]+/.+' },
     },
+    {
+      name: 'no-docs-imports',
+      comment:
+        'apps/ and packages/ never import from docs/: graphics reach the code only as ' +
+        'generated *.generated.ts modules (HANDOFF-ICON-SYSTEM.md §9).',
+      severity: 'error',
+      from: { path: '^(apps|packages)/' },
+      to: { path: '^docs/' },
+    },
   ],
   options: {
     // TypeScript files: use the TypeScript AST (the default acorn pipeline

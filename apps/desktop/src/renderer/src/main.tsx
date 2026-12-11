@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { applyTheme } from './theme';
 import './styles.css';
+import './projected.css';
 
 // Apply the default (light) theme before the first paint; the persisted
 // preference arrives through the bridge and re-applies in App.

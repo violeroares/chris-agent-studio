@@ -1,0 +1,382 @@
+[
+  {
+    "name": "chat",
+    "action": "home",
+    "width": 1920,
+    "height": 920,
+    "zoom": 100,
+    "theme": "light",
+    "lang": "es",
+    "actual": {
+      "width": 1920,
+      "height": 920,
+      "scale": 1,
+      "sidebar": "open",
+      "contextOpen": false,
+      "bottomOpen": false,
+      "contextMaximized": false,
+      "bottomMaximized": false
+    }
+  },
+  {
+    "name": "work",
+    "action": "work",
+    "width": 1366,
+    "height": 860,
+    "zoom": 100,
+    "theme": "dark",
+    "lang": "es",
+    "actual": {
+      "width": 1366,
+      "height": 860,
+      "scale": 1,
+      "sidebar": "open",
+      "contextOpen": false,
+      "bottomOpen": false,
+      "contextMaximized": false,
+      "bottomMaximized": false
+    }
+  },
+  {
+    "name": "code",
+    "action": "code",
+    "width": 1280,
+    "height": 820,
+    "zoom": 100,
+    "theme": "light",
+    "lang": "en",
+    "actual": {
+      "width": 1280,
+      "height": 820,
+      "scale": 1,
+      "sidebar": "open",
+      "contextOpen": false,
+      "bottomOpen": false,
+      "contextMaximized": false,
+      "bottomMaximized": false
+    }
+  },
+  {
+    "name": "code-panels",
+    "action": "code-panels",
+    "width": 1600,
+    "height": 900,
+    "zoom": 100,
+    "theme": "dark",
+    "lang": "es",
+    "actual": {
+      "width": 1600,
+      "height": 900,
+      "scale": 1,
+      "sidebar": "open",
+      "contextOpen": true,
+      "bottomOpen": true,
+      "contextMaximized": false,
+      "bottomMaximized": false
+    }
+  },
+  {
+    "name": "work-max",
+    "action": "work-max",
+    "width": 1280,
+    "height": 800,
+    "zoom": 100,
+    "theme": "auto",
+    "lang": "en",
+    "actual": {
+      "width": 1280,
+      "height": 800,
+      "scale": 1,
+      "sidebar": "open",
+      "contextOpen": true,
+      "bottomOpen": true,
+      "contextMaximized": false,
+      "bottomMaximized": true
+    }
+  },
+  {
+    "name": "configuration",
+    "action": "settings",
+    "width": 1024,
+    "height": 800,
+    "zoom": 125,
+    "theme": "dark",
+    "lang": "es",
+    "actual": {
+      "width": 819,
+      "height": 640,
+      "scale": 1.25,
+      "sidebar": "hidden",
+      "contextOpen": false,
+      "bottomOpen": false,
+      "contextMaximized": false,
+      "bottomMaximized": false
+    }
+  },
+  {
+    "name": "search",
+    "action": "search",
+    "width": 650,
+    "height": 800,
+    "zoom": 90,
+    "theme": "light",
+    "lang": "en",
+    "actual": {
+      "width": 722,
+      "height": 888,
+      "scale": 0.8999999761581421,
+      "sidebar": "hidden",
+      "contextOpen": false,
+      "bottomOpen": false,
+      "contextMaximized": false,
+      "bottomMaximized": false
+    }
+  },
+  {
+    "name": "more",
+    "action": "more",
+    "width": 500,
+    "height": 760,
+    "zoom": 150,
+    "theme": "dark",
+    "lang": "es",
+    "actual": {
+      "width": 333,
+      "height": 507,
+      "scale": 1.5,
+      "sidebar": "over",
+      "contextOpen": false,
+      "bottomOpen": false,
+      "contextMaximized": false,
+      "bottomMaximized": false
+    }
+  },
+  {
+    "name": "projects",
+    "action": "projects",
+    "width": 1366,
+    "height": 900,
+    "zoom": 100,
+    "theme": "light",
+    "lang": "es",
+    "actual": {
+      "width": 1366,
+      "height": 900,
+      "scale": 1,
+      "sidebar": "open",
+      "contextOpen": false,
+      "bottomOpen": false,
+      "contextMaximized": false,
+      "bottomMaximized": false
+    }
+  },
+  {
+    "name": "artifacts",
+    "action": "artifacts",
+    "width": 1366,
+    "height": 900,
+    "zoom": 100,
+    "theme": "light",
+    "lang": "es",
+    "actual": {
+      "width": 1366,
+      "height": 900,
+      "scale": 1,
+      "sidebar": "open",
+      "contextOpen": false,
+      "bottomOpen": false,
+      "contextMaximized": false,
+      "bottomMaximized": false
+    }
+  },
+  {
+    "name": "agents",
+    "action": "agents",
+    "width": 1366,
+    "height": 900,
+    "zoom": 100,
+    "theme": "light",
+    "lang": "es",
+    "actual": {
+      "width": 1366,
+      "height": 900,
+      "scale": 1,
+      "sidebar": "open",
+      "contextOpen": false,
+      "bottomOpen": false,
+      "contextMaximized": false,
+      "bottomMaximized": false
+    }
+  },
+  {
+    "name": "tasks",
+    "action": "tasks",
+    "width": 1366,
+    "height": 900,
+    "zoom": 100,
+    "theme": "light",
+    "lang": "es",
+    "actual": {
+      "width": 1366,
+      "height": 900,
+      "scale": 1,
+      "sidebar": "open",
+      "contextOpen": false,
+      "bottomOpen": false,
+      "contextMaximized": false,
+      "bottomMaximized": false
+    }
+  },
+  {
+    "name": "plugins",
+    "action": "plugins",
+    "width": 1366,
+    "height": 900,
+    "zoom": 100,
+    "theme": "light",
+    "lang": "es",
+    "actual": {
+      "width": 1366,
+      "height": 900,
+      "scale": 1,
+      "sidebar": "open",
+      "contextOpen": false,
+      "bottomOpen": false,
+      "contextMaximized": false,
+      "bottomMaximized": false
+    }
+  },
+  {
+    "name": "skills",
+    "action": "skills",
+    "width": 1366,
+    "height": 900,
+    "zoom": 100,
+    "theme": "light",
+    "lang": "es",
+    "actual": {
+      "width": 1366,
+      "height": 900,
+      "scale": 1,
+      "sidebar": "open",
+      "contextOpen": false,
+      "bottomOpen": false,
+      "contextMaximized": false,
+      "bottomMaximized": false
+    }
+  },
+  {
+    "name": "engines",
+    "action": "engines",
+    "width": 1366,
+    "height": 900,
+    "zoom": 100,
+    "theme": "light",
+    "lang": "es",
+    "actual": {
+      "width": 1366,
+      "height": 900,
+      "scale": 1,
+      "sidebar": "open",
+      "contextOpen": false,
+      "bottomOpen": false,
+      "contextMaximized": false,
+      "bottomMaximized": false
+    }
+  },
+  {
+    "name": "memory",
+    "action": "memory",
+    "width": 1366,
+    "height": 900,
+    "zoom": 100,
+    "theme": "light",
+    "lang": "es",
+    "actual": {
+      "width": 1366,
+      "height": 900,
+      "scale": 1,
+      "sidebar": "open",
+      "contextOpen": false,
+      "bottomOpen": false,
+      "contextMaximized": false,
+      "bottomMaximized": false
+    }
+  },
+  {
+    "name": "approvals",
+    "action": "approvals",
+    "width": 1366,
+    "height": 900,
+    "zoom": 100,
+    "theme": "light",
+    "lang": "es",
+    "actual": {
+      "width": 1366,
+      "height": 900,
+      "scale": 1,
+      "sidebar": "open",
+      "contextOpen": false,
+      "bottomOpen": false,
+      "contextMaximized": false,
+      "bottomMaximized": false
+    }
+  },
+  {
+    "name": "tools",
+    "action": "tools",
+    "width": 1366,
+    "height": 900,
+    "zoom": 100,
+    "theme": "light",
+    "lang": "es",
+    "actual": {
+      "width": 1366,
+      "height": 900,
+      "scale": 1,
+      "sidebar": "open",
+      "contextOpen": false,
+      "bottomOpen": false,
+      "contextMaximized": false,
+      "bottomMaximized": false
+    }
+  },
+  {
+    "name": "usage",
+    "action": "usage",
+    "width": 1366,
+    "height": 900,
+    "zoom": 100,
+    "theme": "light",
+    "lang": "es",
+    "actual": {
+      "width": 1366,
+      "height": 900,
+      "scale": 1,
+      "sidebar": "open",
+      "contextOpen": false,
+      "bottomOpen": false,
+      "contextMaximized": false,
+      "bottomMaximized": false
+    }
+  },
+  {
+    "name": "activity",
+    "action": "activity",
+    "width": 1366,
+    "height": 900,
+    "zoom": 100,
+    "theme": "light",
+    "lang": "es",
+    "actual": {
+      "width": 1366,
+      "height": 900,
+      "scale": 1,
+      "sidebar": "open",
+      "contextOpen": false,
+      "bottomOpen": false,
+      "contextMaximized": false,
+      "bottomMaximized": false
+    }
+  }
+]

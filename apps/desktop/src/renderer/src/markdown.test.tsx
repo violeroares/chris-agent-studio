@@ -85,11 +85,43 @@ describe('MarkdownBody (safe rendering)', () => {
   it('renders fenced code with language label and copy control', () => {
     renderMarkdown('```python\nprint(1)\n```');
     expect(screen.getByTestId('md-code-block')).toBeTruthy();
-    expect(screen.getByText('python')).toBeTruthy();
+    expect(screen.getByText('Python')).toBeTruthy();
     expect(screen.getByTestId('md-copy-code')).toBeTruthy();
     expect(screen.getByTestId('md-code-block').querySelector('pre code')?.textContent).toBe(
       'print(1)',
     );
+  });
+
+  it('highlights tokens with tk-* classes and keeps the text intact', () => {
+    const { container } = renderMarkdown('```ts\n// nota\nconst v = foo("s", 2);\n```');
+    const code = container.querySelector('pre code');
+    expect(code?.textContent).toBe('// nota\nconst v = foo("s", 2);');
+    expect(code?.querySelector('.tk-c')?.textContent).toBe('// nota');
+    expect(code?.querySelector('.tk-k')?.textContent).toBe('const');
+    expect(code?.querySelector('.tk-s')?.textContent).toBe('"s"');
+    expect(code?.querySelector('.tk-n')?.textContent).toBe('2');
+    expect(code?.querySelector('.tk-f')?.textContent).toBe('foo');
+  });
+
+  it('labels regex fences and skips highlighting', () => {
+    const { container } = renderMarkdown('```regex\n\\d+const\n```');
+    expect(screen.getByText('Expresión regular')).toBeTruthy();
+    expect(container.querySelector('pre code .tk-k')).toBeNull();
+    expect(container.querySelector('pre code')?.textContent).toBe('\\d+const');
+  });
+
+  it('renders the V2.4 code structure: group label, mono lang, visible copy, scrollable pre', () => {
+    renderMarkdown('```python\nprint(1)\n```');
+    const block = screen.getByTestId('md-code-block');
+    expect(block.getAttribute('role')).toBe('group');
+    expect(block.getAttribute('aria-label')).toBe('Bloque de código Python');
+    expect(block.querySelector('.code-h .lang')?.textContent).toBe('Python');
+    const copy = screen.getByTestId('md-copy-code');
+    expect(copy.textContent).toContain('Copiar');
+    expect(copy.getAttribute('aria-label')).toBe('Copiar código');
+    const pre = block.querySelector('pre');
+    expect(pre?.getAttribute('tabindex')).toBe('0');
+    expect(pre?.getAttribute('aria-label')).toBe('Código');
   });
 
   it('falls back to the generic code label without language', () => {

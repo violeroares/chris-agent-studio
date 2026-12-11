@@ -240,7 +240,32 @@ afterEach(() => {
 });
 
 describe('ChatView', () => {
-  it('renders the persisted history with metrics, reasoning fold and model label', async () => {
+  it('shows a draft composer and creates one conversation only on its first valid send', async () => {
+    const client = fakeClient();
+    const create = vi.fn(async () => thread);
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ChatView client={client} thread={null} draftMode="work" chatWidth="normal"
+          modelRef={MODEL_REF} onModelRefChange={vi.fn()} onOpenSettings={vi.fn()}
+          onCreateThread={create} interactive />
+      </I18nextProvider>,
+    );
+    expect(screen.getByTestId('home')).toBeTruthy();
+    expect(screen.getByTestId('home-work-note')).toBeTruthy();
+    expect(create).not.toHaveBeenCalled();
+    expect(client.requests.some(({ method }) => method === 'messages.list' || method === 'runs.list')).toBe(false);
+
+    fireEvent.change(screen.getByTestId('cmp-input'), { target: { value: 'Primer mensaje' } });
+    await waitFor(() => expect(screen.getByTestId('cmp-send')).not.toHaveProperty('disabled', true));
+    fireEvent.click(screen.getByTestId('cmp-send'));
+    await waitFor(() => expect(client.requests).toContainEqual({
+      method: 'chat.send',
+      params: { threadId: thread.id, text: 'Primer mensaje', modelRef: MODEL_REF },
+    }));
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders the persisted history with metrics, reasoning fold and model meta', async () => {
     const client = fakeClient({
       messages: [
         message(),
@@ -261,9 +286,10 @@ describe('ChatView', () => {
     expect(screen.getByText('Listo')).toBeTruthy();
     expect(screen.getByText('Razonamiento')).toBeTruthy();
     expect(screen.getByText('pensando un poco')).toBeTruthy();
-    expect(screen.getByTestId(`tokens-${MSG_ASSISTANT}`).textContent).toContain('42 tokens');
-    expect(screen.getByTestId(`tokens-${MSG_ASSISTANT}`).textContent).toContain('exactos');
-    expect(screen.getAllByText('Qwen4 35B').length).toBeGreaterThan(0);
+    const metrics = screen.getByTestId(`tokens-${MSG_ASSISTANT}`);
+    expect(metrics.textContent).toContain('42 tokens');
+    expect(metrics.getAttribute('aria-label')).toContain('exactos');
+    expect(screen.getByText(/Qwen4 35B · Basalt/)).toBeTruthy();
   });
 
   it('distinguishes estimated token counts from exact ones', async () => {
@@ -280,7 +306,9 @@ describe('ChatView', () => {
     });
     renderChat(client);
     await loadChat();
-    expect(screen.getByTestId(`tokens-${MSG_ASSISTANT}`).textContent).toContain('estimados');
+    const metrics = screen.getByTestId(`tokens-${MSG_ASSISTANT}`);
+    expect(metrics.textContent).toContain('≈');
+    expect(metrics.getAttribute('aria-label')).toContain('estimado');
   });
 
   it('marks cancelled partial messages with the stopped-generation badge', async () => {
@@ -343,7 +371,7 @@ describe('ChatView', () => {
     client.emit('run.delta', { runId: RUN_ID, threadId: THREAD_ID, part: 'text', text: 'respondo' });
     const streaming = screen.getByTestId('chat-streaming');
     expect(streaming.textContent).toContain('respondo');
-    expect(streaming.querySelector('.fold-body')?.textContent).toBe('pienso');
+    expect(streaming.querySelector('.rsn-b')?.textContent).toBe('pienso');
   });
 
   it('cancels the run and shows the stopped notice without consolidating text', async () => {
@@ -398,6 +426,8 @@ describe('ChatView', () => {
     });
     const notice = screen.getByTestId('chat-error');
     expect(notice.textContent).toContain('AUTH_INVALID');
+    expect(notice.textContent).toContain('La clave de API fue rechazada');
+    expect(notice.textContent).toContain('Basalt');
     expect(notice.textContent).toContain('clave invalida');
     expect(screen.queryByTestId('chat-streaming')).toBeNull();
   });
@@ -518,7 +548,7 @@ describe('ChatView', () => {
     const { onOpenSettings } = renderChat(client);
     await loadChat();
     expect(screen.getByTestId('chat-no-models')).toBeTruthy();
-    expect((screen.getByTestId('cmp-model') as HTMLSelectElement).disabled).toBe(true);
+    expect(screen.getByTestId('cmp-model').textContent).toContain('Selecciona un modelo');
     expect((screen.getByTestId('cmp-send') as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByTestId('chat-open-settings'));
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
@@ -537,7 +567,8 @@ describe('ChatView', () => {
     const client = fakeClient();
     const { onModelRefChange } = renderChat(client);
     await loadChat();
-    fireEvent.change(screen.getByTestId('cmp-model'), { target: { value: '0' } });
+    fireEvent.click(screen.getByTestId('cmp-model'));
+    fireEvent.click(screen.getByTestId(`menu-item-model-${PROV_ID}-${model.id}`));
     expect(onModelRefChange).toHaveBeenCalledWith(MODEL_REF);
   });
 
@@ -545,7 +576,9 @@ describe('ChatView', () => {
     const client = fakeClient({ providers: [{ ...provider, enabled: false }] });
     renderChat(client, { modelRef: MODEL_REF });
     await loadChat();
-    expect((screen.getByTestId('cmp-model') as HTMLSelectElement).value).toBe('-1');
+    const pill = screen.getByTestId('cmp-model');
+    expect(pill.textContent).toContain('Selecciona un modelo');
+    expect(pill.querySelector('.pv-st.err')).toBeTruthy();
     fireEvent.change(screen.getByTestId('cmp-input'), { target: { value: 'hola' } });
     expect((screen.getByTestId('cmp-send') as HTMLButtonElement).disabled).toBe(true);
   });
@@ -554,7 +587,7 @@ describe('ChatView', () => {
     const client = fakeClient({ models: [] });
     renderChat(client, { modelRef: MODEL_REF });
     await loadChat();
-    expect((screen.getByTestId('cmp-model') as HTMLSelectElement).value).toBe('-1');
+    expect(screen.getByTestId('cmp-model').querySelector('.pv-st.err')).toBeTruthy();
     fireEvent.change(screen.getByTestId('cmp-input'), { target: { value: 'hola' } });
     expect((screen.getByTestId('cmp-send') as HTMLButtonElement).disabled).toBe(true);
   });
@@ -688,10 +721,10 @@ describe('ChatView', () => {
       error: { code: 'AUTH_INVALID', message: 'clave invalida', retryable: false },
     });
     const settingsButton = screen.getByTestId('chat-error-settings');
-    expect(settingsButton.textContent).toContain('Configurar proveedores');
+    expect(settingsButton.textContent).toContain('Revisar proveedor');
     expect(screen.queryByTestId('chat-error-retry')).toBeNull();
     fireEvent.click(settingsButton);
-    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    expect(onOpenSettings).toHaveBeenCalledWith('providers');
   });
 
   it('offers a retry that resends the last user message for transient failures', async () => {
@@ -769,5 +802,98 @@ describe('R1-UX.1 A.2 conversation recovery', () => {
     const marker = await screen.findByTestId('stopped-run-' + RUN_ID);
     expect(screen.getByTestId('msg-' + MSG_USER).contains(marker)).toBe(true);
     expect(screen.queryByTestId('msg-' + MSG_ASSISTANT)).toBeNull();
+  });
+});
+
+describe('R1-UX1-B.3 V2.4 conversation surface', () => {
+  it('opens the provider-grouped model menu from the pill and selects a model', async () => {
+    const client = fakeClient();
+    const { onModelRefChange, onOpenSettings } = renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    fireEvent.click(screen.getByTestId('cmp-model'));
+    const pop = screen.getByTestId('menu-pop');
+    expect(pop.querySelector('.mh')?.textContent).toBe('Basalt');
+    expect(pop.querySelector('.mh svg.ic')).toBeTruthy();
+    const item = screen.getByTestId(`menu-item-model-${PROV_ID}-${model.id}`);
+    expect(item.getAttribute('aria-checked')).toBe('true');
+    expect(item.querySelector('.mdl-sub')?.textContent).toBe('contexto 192K');
+    fireEvent.click(screen.getByTestId('menu-item-providers-settings'));
+    expect(onOpenSettings).toHaveBeenCalledWith('providers');
+    fireEvent.click(screen.getByTestId('cmp-model'));
+    fireEvent.click(screen.getByTestId(`menu-item-model-${PROV_ID}-${model.id}`));
+    expect(onModelRefChange).toHaveBeenCalledWith(MODEL_REF);
+  });
+
+  it('marks an unavailable restored selection with the error dot and the explanatory placeholder', async () => {
+    const client = fakeClient({ models: [] });
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    const pill = screen.getByTestId('cmp-model');
+    expect(pill.querySelector('.pv-st.err')).toBeTruthy();
+    expect((screen.getByTestId('cmp-input') as HTMLTextAreaElement).placeholder).toBe(
+      'El modelo no está disponible. Elige otro o revisa el proveedor.',
+    );
+    fireEvent.click(pill);
+    expect(screen.getByText('Sin modelos descubiertos')).toBeTruthy();
+  });
+
+  it('regenerates the last user message from the last assistant response', async () => {
+    const client = fakeClient({
+      messages: [
+        message({ text: 'mensaje original' }),
+        message({ id: MSG_ASSISTANT, role: 'assistant', text: 'respuesta', modelRef: MODEL_REF }),
+      ],
+    });
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    fireEvent.click(screen.getByTestId(`regenerate-${MSG_ASSISTANT}`));
+    await waitFor(() => {
+      const sends = client.requests.filter((entry) => entry.method === 'chat.send');
+      expect(sends).toHaveLength(1);
+      expect(sends[0]?.params).toMatchObject({ text: 'mensaje original', modelRef: MODEL_REF });
+    });
+  });
+
+  it('shows the waiting state with the provider name while the run has no output yet', async () => {
+    const client = fakeClient();
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    await startStreaming(client);
+    expect(screen.getByTestId('chat-streaming').textContent).toContain(
+      'Esperando la primera respuesta de Basalt…',
+    );
+  });
+
+  it('toggles the reasoning fold of a persisted message', async () => {
+    const client = fakeClient({
+      messages: [
+        message({
+          id: MSG_ASSISTANT,
+          role: 'assistant',
+          text: 'listo',
+          reasoning: 'pensando',
+          modelRef: MODEL_REF,
+        }),
+      ],
+    });
+    renderChat(client);
+    await loadChat();
+    const label = screen.getByText('Razonamiento');
+    const fold = label.closest('.rsn');
+    const button = label.closest('button');
+    expect(fold?.classList.contains('open')).toBe(false);
+    expect(button?.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(label as HTMLElement);
+    expect(fold?.classList.contains('open')).toBe(true);
+    expect(button?.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('renders the honest dock note under the composer', async () => {
+    const client = fakeClient();
+    renderChat(client);
+    await loadChat();
+    expect(
+      screen.getByText('Los agentes pueden equivocarse. Revisa los cambios antes de aceptarlos.'),
+    ).toBeTruthy();
   });
 });
