@@ -1,0 +1,192 @@
+import { describe, expect, it } from 'vitest';
+import { newEntityId, type OperationView } from '@cas/protocol';
+import {
+  AgentRepository,
+  ApprovalRepository,
+  CheckpointRepository,
+  createSqlDriver,
+  JournalRepository,
+  migrate,
+  PermissionRuleRepository,
+  ProjectRepository,
+  ToolCallRepository,
+  type SqlBackend,
+} from './index';
+
+const VIEW: OperationView = { title: 'Run command', target: 'npm test', cwd: 'C:\\p', lines: [], preview: null, warnings: ['n2_full_permissions'] };
+const PRJ = newEntityId('prj');
+const LEGACY = newEntityId('agt');
+const DIGEST = 'a'.repeat(64);
+
+async function setup(backend?: SqlBackend) {
+  const driver = await createSqlDriver({ path: ':memory:', ...(backend ? { backend } : {}) });
+  migrate(driver);
+  return {
+    driver,
+    calls: new ToolCallRepository(driver),
+    approvals: new ApprovalRepository(driver),
+    journal: new JournalRepository(driver),
+    rules: new PermissionRuleRepository(driver),
+    checkpoints: new CheckpointRepository(driver),
+    projects: new ProjectRepository(driver),
+    agents: new AgentRepository(driver),
+  };
+}
+
+function seedRun(driver: Awaited<ReturnType<typeof setup>>['driver']) {
+  const threadId = newEntityId('thr');
+  const runId = newEntityId('run');
+  const messageId = newEntityId('msg');
+  driver.run(`INSERT INTO threads (id, title, mode, created_at, updated_at) VALUES (?, 't', 'chat', 1, 1)`, [threadId]);
+  driver.run(
+    `INSERT INTO runs (id, thread_id, trigger_message_id, model_ref_json, placement_json, status, started_at) VALUES (?, ?, ?, '{}', '{}', 'streaming', 1)`,
+    [runId, threadId, messageId],
+  );
+  return { threadId, runId };
+}
+
+describe('R3 persistence', () => {
+  it('stores tool calls and cascades them with the run', async () => {
+    const { driver, calls } = await setup();
+    const { threadId, runId } = seedRun(driver);
+    const call = calls.create({
+      runId, threadId, providerCallId: 'call_1', toolName: 'fs.read_file', toolVersion: '1.0.0', trustLevel: 'N1',
+      effects: ['read_fs'], status: 'running', inputSummary: '{"path":"a"}',
+    });
+    expect(call.seq).toBe(0);
+    const done = calls.update(call.id, { status: 'succeeded', resultText: 'ok', endedAt: Date.now(), view: VIEW });
+    expect(done).toMatchObject({ status: 'succeeded', resultText: 'ok' });
+    expect(done.durationMs).not.toBeNull();
+    expect(calls.listByThread(threadId)).toHaveLength(1);
+    expect(calls.create({ runId, threadId, providerCallId: 'c2', toolName: 'fs.list', toolVersion: '1', trustLevel: 'N1', effects: [], status: 'running', inputSummary: '{}' }).seq).toBe(1);
+    driver.run('DELETE FROM runs WHERE id = ?', [runId]);
+    expect(calls.listByThread(threadId)).toHaveLength(0);
+    driver.close();
+  });
+
+  it('recovery cancels what was waiting and marks what was running as unknown', async () => {
+    const { driver, calls } = await setup();
+    const { threadId, runId } = seedRun(driver);
+    const base = { runId, threadId, toolVersion: '1', trustLevel: 'N2' as const, effects: ['exec' as const], inputSummary: '{}' };
+    const waiting = calls.create({ ...base, providerCallId: 'a', toolName: 'terminal.run', status: 'pending_approval' });
+    const running = calls.create({ ...base, providerCallId: 'b', toolName: 'terminal.run', status: 'running' });
+    const finished = calls.create({ ...base, providerCallId: 'c', toolName: 'terminal.run', status: 'succeeded' });
+    expect(calls.recoverInterrupted()).toEqual({ cancelled: 1, unknown: 1 });
+    expect(calls.get(waiting.id)).toMatchObject({ status: 'cancelled', errorCode: 'CANCELLED' });
+    expect(calls.get(running.id)).toMatchObject({ status: 'unknown', errorCode: 'RESULT_UNCERTAIN' });
+    expect(calls.get(finished.id)?.status).toBe('succeeded');
+    driver.close();
+  });
+
+  it('an approval is decided once, consumed once, and cannot be decided after it expired', async () => {
+    const { driver, approvals } = await setup();
+    const { threadId, runId } = seedRun(driver);
+    const input = {
+      runId, threadId, projectId: null, toolCallId: newEntityId('tcl'), toolName: 'terminal.run', toolVersion: '1.0.0',
+      trustLevel: 'N2' as const, effects: ['exec' as const], view: VIEW, operationDigest: DIGEST, dataLeavesDevice: false, rulePattern: null,
+      expiresAt: Date.now() + 60_000,
+    };
+    const a = approvals.create(input);
+    expect(a.status).toBe('pending');
+    expect(approvals.decide(a.id, 'allow_once')).toBe(true);
+    expect(approvals.decide(a.id, 'deny')).toBe(false); // a second click cannot flip it
+    expect(approvals.get(a.id)).toMatchObject({ status: 'allowed', decision: 'allow_once' });
+    expect(approvals.consume(a.id)).toBe(true);
+    expect(approvals.consume(a.id)).toBe(false); // spent
+    const expired = approvals.create({ ...input, expiresAt: Date.now() - 1 });
+    expect(approvals.decide(expired.id, 'allow_once')).toBe(false);
+    expect(approvals.expire(expired.id)).toBe(true);
+    expect(approvals.get(expired.id)?.status).toBe('expired');
+    const denied = approvals.create(input);
+    approvals.decide(denied.id, 'deny');
+    expect(approvals.consume(denied.id)).toBe(false); // a denial authorizes nothing
+    driver.close();
+  });
+
+  it('cancels every pending approval at startup and lists by status', async () => {
+    const { driver, approvals } = await setup();
+    const { threadId, runId } = seedRun(driver);
+    const make = () => approvals.create({
+      runId, threadId, projectId: null, toolCallId: newEntityId('tcl'), toolName: 'fs.write_file', toolVersion: '1', trustLevel: 'N1',
+      effects: ['write_fs'], view: VIEW, operationDigest: DIGEST, dataLeavesDevice: false, rulePattern: null, expiresAt: Date.now() + 60_000,
+    });
+    const first = make();
+    make();
+    approvals.decide(first.id, 'allow_once');
+    expect(approvals.cancelAllPending()).toHaveLength(1);
+    expect(approvals.list({ status: 'pending' })).toHaveLength(0);
+    expect(approvals.list({ status: 'cancelled' })).toHaveLength(1);
+    expect(approvals.list({ threadId })).toHaveLength(2);
+    driver.close();
+  });
+
+  it('the journal pairs intent and outcome and reports uncertain operations', async () => {
+    const { driver, journal } = await setup();
+    const { runId } = seedRun(driver);
+    const base = { runId, toolName: 'fs.write_file', summary: 'write a.txt', operationDigest: DIGEST, idempotent: false, trustLevel: 'N1' as const, checkpointId: null, canonicalJson: '{"path":"a"}' };
+    const done = newEntityId('tcl');
+    const crashed = newEntityId('tcl');
+    const unknown = newEntityId('tcl');
+    journal.appendIntent({ ...base, toolCallId: done });
+    journal.appendOutcome(done, 'succeeded');
+    journal.appendIntent({ ...base, toolCallId: crashed });
+    journal.appendIntent({ ...base, toolCallId: unknown });
+    journal.appendOutcome(unknown, 'unknown');
+    expect(journal.getByToolCall(done)).toMatchObject({ outcome: 'succeeded' });
+    expect(journal.uncertain().map((u) => u.entry.toolCallId).sort()).toEqual([crashed, unknown].sort());
+    expect(journal.uncertain().find((u) => u.entry.toolCallId === crashed)?.canonicalJson).toBe('{"path":"a"}');
+    journal.resolve(crashed, 'marked_done');
+    expect(journal.uncertain().map((u) => u.entry.toolCallId)).toEqual([unknown]);
+    expect(() => journal.appendOutcome(newEntityId('tcl'), 'failed')).toThrow(/intent/);
+    driver.close();
+  });
+
+  it('permission rules are per project, deduplicated and deleted with the project', async () => {
+    const { driver, rules, projects } = await setup();
+    const a = projects.create({ name: 'A', description: '', instructions: '', defaultAgentId: null, defaultModelRef: null });
+    const b = projects.create({ name: 'B', description: '', instructions: '', defaultAgentId: null, defaultModelRef: null });
+    const pattern = { kind: 'command' as const, folder: 'C:\\p', command: 'npm test', cwd: 'C:\\p' };
+    const rule = rules.create(a.id, pattern);
+    expect(rules.create(a.id, pattern).id).toBe(rule.id);
+    expect(rules.find(b.id, pattern)).toBeNull();
+    expect(rules.find(a.id, { ...pattern, command: 'npm test ' })).toBeNull();
+    expect(rules.list(a.id)).toHaveLength(1);
+    projects.delete(a.id);
+    expect(rules.list()).toHaveLength(0);
+    driver.close();
+  });
+
+  it('checkpoints keep metadata and retention picks the oldest', async () => {
+    const { driver, checkpoints } = await setup();
+    for (let i = 0; i < 4; i += 1) {
+      checkpoints.create({ id: newEntityId('chk', 1000 + i), projectId: PRJ, threadId: null, runId: null, folderPath: 'C:\\p', reason: 'fs.edit', fileCount: i, bytes: 10, complete: true }, 1000 + i);
+    }
+    expect(checkpoints.list({ projectId: PRJ })).toHaveLength(4);
+    expect(checkpoints.olderThanNewest(PRJ, 2)).toHaveLength(2);
+    const newest = checkpoints.list({ projectId: PRJ })[0];
+    checkpoints.markRestored(newest?.id as string);
+    expect(checkpoints.get(newest?.id as string)?.restoredAt).not.toBeNull();
+    driver.close();
+  });
+
+  it('agents store their tool policy and default to files + terminal', async () => {
+    const { driver, agents } = await setup();
+    const created = agents.create({ name: 'A', role: '', instructions: '', modelRef: null, toolPolicy: { files: true, terminal: false } });
+    expect(created.toolPolicy).toEqual({ files: true, terminal: false });
+    driver.run(`INSERT INTO agents (id, kind, name, created_at, updated_at) VALUES (?, 'own', 'Old', 1, 1)`, [LEGACY]);
+    expect(agents.get(LEGACY)?.toolPolicy).toEqual({ files: true, terminal: true });
+    driver.close();
+  });
+
+  it('folder access can be changed only for an existing folder of that project', async () => {
+    const { driver, projects } = await setup();
+    const p = projects.create({ name: 'A', description: '', instructions: '', defaultAgentId: null, defaultModelRef: null });
+    const other = projects.create({ name: 'B', description: '', instructions: '', defaultAgentId: null, defaultModelRef: null });
+    const withFolder = projects.addFolder(p.id, { path: 'C:\\x', kind: 'folder', access: 'read' });
+    const folderId = withFolder.folders[0]?.id as string;
+    expect(projects.setFolderAccess(other.id, folderId, 'write').folders).toHaveLength(0);
+    expect(projects.get(p.id)?.folders[0]?.access).toBe('read');
+    expect(projects.setFolderAccess(p.id, folderId, 'write').folders[0]?.access).toBe('write');
+    driver.close();
+  });
+});

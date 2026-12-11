@@ -15,6 +15,9 @@ import {
 } from '../shared/ports';
 import { createSecretChannel } from './secrets';
 import { createFolderPicker, type FolderPicker } from './folders';
+import { createWriteAccessConfirmer } from './write-confirm';
+import { dirname, join } from 'node:path';
+import type { WriteAccessConfirmer } from './tools-service';
 import {
   createCoreHostServices,
   forwardBusEvents,
@@ -119,6 +122,7 @@ async function initialize(
   bridge: ChildPort,
   secretsPort: ChildPort,
   pickFolder: FolderPicker,
+  confirmWriteAccess: WriteAccessConfirmer,
 ): Promise<void> {
   driver = await createSqlDriver({ path: dbPath, backend: resolveBackend() });
   migrate(driver);
@@ -127,6 +131,12 @@ async function initialize(
     driver,
     secretChannel,
     pickFolder,
+    tools: {
+      checkpointsDir: join(dirname(dbPath), 'checkpoints'),
+      // The app's own data (database, secrets, snapshots) is never reachable by tools.
+      protectedRoots: [dirname(dbPath)],
+      confirmWriteAccess,
+    },
     appName: APP_NAME,
     appVersion: APP_VERSION,
   });
@@ -140,6 +150,7 @@ async function initialize(
   // MODELO-DATOS §5: runs left in flight by a previous shutdown become
   // interrupted so the UI can offer resume/discard.
   services.runtime.recoverInterruptedRuns();
+  await services.recoverTools();
 }
 
 function start(): void {
@@ -150,6 +161,7 @@ function start(): void {
     return;
   }
   const pickFolder = createFolderPicker(parentPort);
+  const confirmWriteAccess = createWriteAccessConfirmer(parentPort);
   parentPort.on('message', async (event) => {
     const data = event.data as CoreHostControlMessage | null | undefined;
     if (data === null || typeof data !== 'object') {
@@ -181,7 +193,7 @@ function start(): void {
       bridgePort = port;
       bridgePort.start();
       try {
-        await initialize(data.dbPath, port, secretsPort, pickFolder);
+        await initialize(data.dbPath, port, secretsPort, pickFolder, confirmWriteAccess);
       } catch {
         console.error('[core-host] initialization failed');
         process.exit(1);

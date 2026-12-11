@@ -1,0 +1,12 @@
+export { PathGuard, PathDeniedError, assertSafeSyntax, identityOf } from './path-guard';
+export type { PathGuardOptions, PathDeniedReason, ResolvedPath, ResolveOptions } from './path-guard';
+export { createFileTools, createListTool, createReadTool, createSearchTool, createWriteTool, createEditTool } from './fs-tools';
+export type { FileToolsOptions } from './fs-tools';
+export { createTerminalTool, childEnvironment, DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS } from './terminal-tool';
+export type { TerminalToolOptions } from './terminal-tool';
+export { ProcessSupervisor, DEFAULT_MAX_CONCURRENT, MAX_CAPTURED_BYTES } from './process-supervisor';
+export type { SupervisedRun, SupervisedResult, ProcessSupervisorOptions } from './process-supervisor';
+export { CheckpointService, SNAPSHOT_LIMITS } from './checkpoints';
+export type { CaptureRequest, CaptureResult } from './checkpoints';
+export { isReadOnlyCommand, looksDestructive } from './command-classifier';
+export { sha256Hex, canonicalJson } from './util';

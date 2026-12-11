@@ -126,3 +126,5 @@ Convenciones: `id TEXT PRIMARY KEY` (ULID con prefijo), `created_at`/`updated_at
 
 - Cifrado completo de la base (SQLCipher) evaluado como opción para V1+, no antes: los secretos ya están cifrados aparte. **[PENDIENTE]**
 - Embeddings: `sqlite-vec` u otra extensión evaluada en POST. **[PENDIENTE]**
+
+> **Estado R3**: `0011_r3_tools_permissions` agrega `agents.tool_policy_json` y crea `tool_calls` (una fila por llamada del modelo: estado, argumentos resumidos, vista de la operación, resultado ≤ 8.000 caracteres, digest y punto de control), `approvals` (solicitud, estado, decisión, `expires_at`), `operation_journal` (intención y resultado), `permission_rules` (reglas «siempre» por proyecto) y `checkpoints` (instantáneas previas a escribir). `approvals` y `operation_journal` no tienen claves foráneas a propósito: la auditoría sobrevive al borrado de la conversación o del proyecto. Las reglas de sesión no se persisten (viven en memoria por conversación). La migración es aditiva. La tabla `tool_calls` de §3 se materializa con este esquema (ver `packages/persistence/src/migrations.ts`).

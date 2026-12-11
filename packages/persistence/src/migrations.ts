@@ -30,6 +30,12 @@ export interface SqlMigration {
  * - 0009_r2_memory_rejections: suggestions the user rejected (not re-proposed).
  * - 0010_r2_folders_read_only: folder access recorded by R2 is always read-only.
  *
+ * R3 additions (docs/desarrollo/R3-PROGRESO.md):
+ * - 0011_r3_tools_permissions: tool_calls, approvals, operation_journal,
+ *   permission_rules, checkpoints and the agents' tool policy. Approvals and
+ *   the journal deliberately have no foreign keys: the audit trail must
+ *   survive the deletion of the conversation or project it came from.
+ *
  * Conventions (MODELO-DATOS §3): TEXT primary keys (ULID with type prefix),
  * INTEGER epoch-ms timestamps, JSON payloads in *_json TEXT columns.
  * Forward-only: applied migrations are never edited; new changes append.
@@ -275,5 +281,97 @@ CREATE INDEX idx_project_docs_project ON project_docs (project_id);`,
     id: '0010_r2_folders_read_only',
     // R2 grants folders read-only; write access is decided with the tools in R3.
     sql: `UPDATE project_folders SET access = 'read' WHERE access <> 'read';`,
+  },
+  {
+    id: '0011_r3_tools_permissions',
+    sql: `ALTER TABLE agents ADD COLUMN tool_policy_json TEXT NULL;
+CREATE TABLE tool_calls (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  thread_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  provider_call_id TEXT NOT NULL,
+  tool_name TEXT NOT NULL,
+  tool_version TEXT NOT NULL,
+  trust_level TEXT NOT NULL,
+  effects_json TEXT NOT NULL,
+  status TEXT NOT NULL,
+  input_summary TEXT NOT NULL,
+  view_json TEXT NULL,
+  result_text TEXT NULL,
+  result_truncated INTEGER NOT NULL DEFAULT 0,
+  error_code TEXT NULL,
+  approval_id TEXT NULL,
+  operation_digest TEXT NULL,
+  checkpoint_id TEXT NULL,
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER NULL,
+  UNIQUE (run_id, seq)
+);
+CREATE INDEX idx_tool_calls_thread ON tool_calls (thread_id, started_at);
+CREATE TABLE approvals (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  project_id TEXT NULL,
+  tool_call_id TEXT NOT NULL,
+  tool_name TEXT NOT NULL,
+  tool_version TEXT NOT NULL,
+  trust_level TEXT NOT NULL,
+  effects_json TEXT NOT NULL,
+  view_json TEXT NOT NULL,
+  operation_digest TEXT NOT NULL,
+  data_leaves_device INTEGER NOT NULL DEFAULT 0,
+  rule_pattern_json TEXT NULL,
+  status TEXT NOT NULL,
+  decision TEXT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  decided_at INTEGER NULL,
+  consumed_at INTEGER NULL
+);
+CREATE INDEX idx_approvals_status ON approvals (status, created_at);
+CREATE INDEX idx_approvals_thread ON approvals (thread_id);
+CREATE TABLE operation_journal (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  tool_call_id TEXT NOT NULL,
+  tool_name TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  operation_digest TEXT NOT NULL,
+  phase TEXT NOT NULL,
+  idempotent INTEGER NOT NULL,
+  trust_level TEXT NOT NULL,
+  checkpoint_id TEXT NULL,
+  canonical_json TEXT NULL,
+  outcome TEXT NULL,
+  resolution TEXT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX idx_journal_call ON operation_journal (tool_call_id, phase);
+CREATE TABLE permission_rules (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  folder TEXT NOT NULL,
+  command TEXT NULL,
+  cwd TEXT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX idx_rules_project ON permission_rules (project_id);
+CREATE TABLE checkpoints (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NULL,
+  thread_id TEXT NULL,
+  run_id TEXT NULL,
+  folder_path TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  file_count INTEGER NOT NULL,
+  bytes INTEGER NOT NULL,
+  complete INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  restored_at INTEGER NULL
+);
+CREATE INDEX idx_checkpoints_project ON checkpoints (project_id, created_at);`,
   },
 ];

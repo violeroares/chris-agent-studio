@@ -1,0 +1,159 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { i18n, initI18n } from '@cas/ui';
+import type { ApprovalDTO, ToolCallDTO } from '@cas/protocol';
+import { ApprovalCard } from './ApprovalCard';
+import { ToolCallGroup } from './ToolCallGroup';
+import type { ToolsClient } from './data';
+
+const ID = (n: number) => `${'0'.repeat(25)}${String(n)}`;
+const TS = '2026-12-11T10:00:00.000Z';
+
+function approval(over: Partial<ApprovalDTO> = {}): ApprovalDTO {
+  return {
+    id: `apr_${ID(1)}`,
+    runId: `run_${ID(1)}`,
+    threadId: `thr_${ID(1)}`,
+    projectId: `prj_${ID(1)}`,
+    toolCallId: `tcl_${ID(1)}`,
+    toolName: 'fs.write_file',
+    toolVersion: '1',
+    trustLevel: 'N1',
+    effects: ['write_fs'],
+    view: { title: 'Escribir archivo', target: 'C:\\work\\a.txt', cwd: null, lines: [], preview: null, warnings: ['creates_file'] },
+    operationDigest: 'a'.repeat(64),
+    dataLeavesDevice: false,
+    rulePattern: { kind: 'fs_write', folder: 'C:\\work', command: null, cwd: null },
+    status: 'pending',
+    decision: null,
+    createdAt: TS,
+    expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    decidedAt: null,
+    ...over,
+  };
+}
+
+function call(over: Partial<ToolCallDTO> = {}): ToolCallDTO {
+  return {
+    id: `tcl_${ID(2)}`,
+    runId: `run_${ID(1)}`,
+    threadId: `thr_${ID(1)}`,
+    seq: 0,
+    toolName: 'fs.read_file',
+    toolVersion: '1',
+    trustLevel: 'N1',
+    effects: ['read_fs'],
+    status: 'succeeded',
+    inputSummary: '{"path":"a.txt"}',
+    view: null,
+    resultText: 'contenido',
+    resultTruncated: false,
+    errorCode: null,
+    approvalId: null,
+    operationDigest: null,
+    checkpointId: null,
+    startedAt: TS,
+    endedAt: TS,
+    durationMs: 3,
+    ...over,
+  };
+}
+
+function wrap(node: React.ReactNode) {
+  return render(<I18nextProvider i18n={i18n}>{node}</I18nextProvider>);
+}
+
+beforeAll(async () => {
+  await initI18n('es');
+});
+afterEach(cleanup);
+
+describe('ApprovalCard', () => {
+  it('shows what will run and sends only the decision (never the rule)', async () => {
+    const request = vi.fn(async () => ({ approval: approval({ status: 'allowed', decision: 'allow_once' }) }));
+    wrap(<ApprovalCard client={{ request } as unknown as ToolsClient} approval={approval()} />);
+    expect(screen.getByTestId('approval-target').textContent).toBe('C:\\work\\a.txt');
+    fireEvent.click(screen.getByTestId('approval-allow-session'));
+    await waitFor(() => expect(request).toHaveBeenCalled());
+    expect(request).toHaveBeenCalledWith('approvals.decide', { approvalId: `apr_${ID(1)}`, decision: 'allow_session' });
+  });
+
+  it('offers no remembered choice for an operation without a rule pattern', () => {
+    wrap(<ApprovalCard client={{ request: vi.fn() } as unknown as ToolsClient} approval={approval({ rulePattern: null })} />);
+    expect(screen.queryByTestId('approval-allow-session')).toBeNull();
+    expect(screen.queryByTestId('approval-allow-always')).toBeNull();
+    expect(screen.getByTestId('approval-allow-once')).toBeTruthy();
+  });
+
+  it('labels a command as N2 and states it is not a sandbox', () => {
+    wrap(<ApprovalCard client={{ request: vi.fn() } as unknown as ToolsClient} approval={approval({ trustLevel: 'N2', toolName: 'terminal.run', rulePattern: null })} />);
+    const section = screen.getByTestId(`approval-apr_${ID(1)}`);
+    expect(section.getAttribute('data-trust')).toBe('N2');
+    expect(section.textContent?.toLowerCase()).toContain('no es un sandbox');
+  });
+
+  it('shows the failure when the decision cannot be recorded and lets the user retry', async () => {
+    const request = vi.fn(async () => {
+      throw new Error('boom');
+    });
+    wrap(<ApprovalCard client={{ request } as unknown as ToolsClient} approval={approval()} />);
+    fireEvent.click(screen.getByTestId('approval-deny'));
+    await waitFor(() => expect(screen.getByText(/boom/)).toBeTruthy());
+    expect((screen.getByTestId('approval-deny') as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+describe('R3 closing corrections (UX-01, UX-02)', () => {
+  it('translates the fixed words of the approval view but never the target, command or path', () => {
+    wrap(
+      <ApprovalCard
+        client={{ request: vi.fn() } as unknown as ToolsClient}
+        approval={approval({
+          view: {
+            title: 'Create file',
+            target: 'C:\\work\\Read file.txt',
+            cwd: null,
+            lines: [{ label: 'size', value: '13 bytes' }, { label: 'recursive', value: 'true' }, { label: 'change', value: '3 → 5 lines' }],
+            preview: null,
+            warnings: [],
+          },
+        })}
+      />,
+    );
+    const card = screen.getByTestId(`approval-apr_${ID(1)}`);
+    expect(card.textContent).toContain('Crear archivo');
+    expect(card.textContent).toContain('Tamaño');
+    expect(card.textContent).toContain('Sí');
+    expect(card.textContent).toContain('3 → 5 líneas');
+    expect(screen.getByTestId('approval-target').textContent).toBe('C:\\work\\Read file.txt');
+    expect(card.textContent).not.toContain('Create file');
+  });
+
+  it('does not present a call waiting for approval as already executed', () => {
+    wrap(<ToolCallGroup calls={[call({ status: 'pending_approval', resultText: null, endedAt: null, durationMs: null })]} />);
+    const row = screen.getByTestId(`tool-call-tcl_${ID(2)}`);
+    expect(row.textContent).toContain('Leer');
+    expect(row.textContent).not.toContain('Leyó');
+    expect(row.textContent).toContain('Esperando aprobación');
+    cleanup();
+    wrap(<ToolCallGroup calls={[call()]} />);
+    expect(screen.getByTestId(`tool-call-tcl_${ID(2)}`).textContent).toContain('Leyó');
+  });
+});
+
+describe('ToolCallGroup', () => {
+  it('renders nothing without calls and groups the run activity otherwise', () => {
+    const { container } = wrap(<ToolCallGroup calls={[]} />);
+    expect(container.querySelector('[data-testid="tool-group"]')).toBeNull();
+    cleanup();
+    wrap(<ToolCallGroup calls={[call(), call({ id: `tcl_${ID(3)}`, status: 'denied', errorCode: 'PATH_DENIED', resultText: null })]} />);
+    expect(screen.getByTestId('tool-group')).toBeTruthy();
+    expect(screen.getByTestId(`tool-call-tcl_${ID(3)}`).getAttribute('data-status')).toBe('denied');
+  });
+
+  it('keeps the group open while a call waits for approval', () => {
+    wrap(<ToolCallGroup calls={[call({ status: 'pending_approval', resultText: null, endedAt: null, durationMs: null })]} />);
+    expect(screen.getByTestId('tool-group').hasAttribute('open')).toBe(true);
+  });
+});

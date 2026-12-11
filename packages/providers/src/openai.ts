@@ -51,19 +51,45 @@ export interface OpenAIOptions {
   readonly timeouts?: Partial<TransportTimeouts>;
 }
 
-interface WireInput {
-  readonly role: string;
-  readonly content: string;
-}
+type WireInput = Readonly<Record<string, unknown>>;
 
 /**
  * Fixes audit defect A-01: only roles the ModelMessage type allows
  * (system|user|assistant) reach the wire, forwarded verbatim.
  */
 function toInput(request: ModelRequest): WireInput[] {
-  return request.messages.map((message) => ({
-    role: message.role,
-    content: messageText(message),
+  const input: WireInput[] = [];
+  for (const message of request.messages) {
+    if (message.role === 'tool') {
+      for (const part of message.parts) {
+        if (part.type === 'tool_result') {
+          input.push({ type: 'function_call_output', call_id: part.callId, output: part.text });
+        }
+      }
+      continue;
+    }
+    const text = messageText(message);
+    if (text !== '' || message.role !== 'assistant') {
+      input.push({ role: message.role, content: text });
+    }
+    for (const part of message.parts) {
+      if (part.type === 'tool_call') {
+        input.push({ type: 'function_call', call_id: part.id, name: part.name, arguments: part.arguments });
+      }
+    }
+  }
+  return input;
+}
+
+function toTools(request: ModelRequest): Record<string, unknown>[] | undefined {
+  if (request.tools === undefined || request.tools.length === 0) {
+    return undefined;
+  }
+  return request.tools.map((tool) => ({
+    type: 'function',
+    name: tool.name,
+    description: tool.description,
+    parameters: tool.inputSchema,
   }));
 }
 
@@ -215,6 +241,10 @@ export class OpenAIProvider implements ModelProvider {
       input: toInput(request),
       stream: true,
     };
+    const tools = toTools(request);
+    if (tools !== undefined) {
+      body['tools'] = tools;
+    }
     if (request.maxOutputTokens !== undefined) {
       body['max_output_tokens'] = request.maxOutputTokens;
     }
@@ -432,6 +462,22 @@ function* decodeChunk(message: SseMessage): Generator<ModelEvent> {
     }
     return;
   }
+  if (type === 'response.output_item.done') {
+    const item = record['item'];
+    if (item !== null && typeof item === 'object') {
+      const call = item as Record<string, unknown>;
+      if (call['type'] === 'function_call') {
+        const id = call['call_id'];
+        const name = call['name'];
+        const args = call['arguments'];
+        if (typeof id !== 'string' || typeof name !== 'string' || typeof args !== 'string' || id === '' || name === '') {
+          throw new DomainError('PROVIDER_UNAVAILABLE', 'Malformed function call in the response');
+        }
+        yield { type: 'tool_call', id, name, arguments: args };
+      }
+    }
+    return;
+  }
   if (type === 'response.completed' || type === 'response.incomplete') {
     const rawResponse = record['response'];
     if (rawResponse === null || typeof rawResponse !== 'object') {
@@ -461,7 +507,8 @@ function* decodeChunk(message: SseMessage): Generator<ModelEvent> {
     throw mapProtocolError(errorRecord?.['code'], errorRecord?.['type'], 'response');
   }
   // response.created/in_progress, item and part lifecycle events, refusals
-  // and function-call deltas carry no R1 ModelEvent payload (tools: R3).
+  // and function-call argument deltas carry no payload: a call is emitted
+  // once, complete, on `response.output_item.done`.
 }
 
 function toUsageEvent(usage: unknown): ModelEvent | null {

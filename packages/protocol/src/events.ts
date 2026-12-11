@@ -4,6 +4,7 @@ import { entityIdSchema } from './ids';
 import { appReadyPayloadSchema } from './methods';
 import { runPlacementSchema, runStatusSchema, runUsageSchema } from './runs';
 import { modelRefSchema } from './threads';
+import { approvalDtoSchema, approvalResolvedPayloadSchema, toolCallDtoSchema } from './tools';
 
 /**
  * Studio Protocol event topics and payload schemas (CONTRATOS-TECNICOS.md
@@ -29,6 +30,9 @@ export const EVENT_TOPICS = [
   'thread.updated',
   'compaction.state',
   'compaction.created',
+  'tool.call',
+  'approval.requested',
+  'approval.resolved',
 ] as const;
 export type EventTopic = (typeof EVENT_TOPICS)[number];
 export const eventTopicSchema = z.enum(EVENT_TOPICS);
@@ -123,6 +127,10 @@ export const eventPayloadSchemas = {
   'thread.updated': threadUpdatedPayloadSchema,
   'compaction.state': compactionStatePayloadSchema,
   'compaction.created': compactionCreatedPayloadSchema,
+  /** Snapshot of a tool call; every change republishes the whole DTO. */
+  'tool.call': toolCallDtoSchema,
+  'approval.requested': approvalDtoSchema,
+  'approval.resolved': approvalResolvedPayloadSchema,
 } as const satisfies Record<EventTopic, z.ZodType>;
 
 export type EventPayload<T extends EventTopic> = z.infer<(typeof eventPayloadSchemas)[T]>;

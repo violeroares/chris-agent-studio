@@ -19,7 +19,9 @@ import {
   BRIDGE_DISCONNECT_CHANNEL,
   BRIDGE_PORT_CHANNEL,
   CORE_HOST_ATTACH_TYPE,
+  CORE_HOST_CONFIRM_WRITE_TYPE,
   CORE_HOST_FOLDER_PICKED_TYPE,
+  CORE_HOST_WRITE_CONFIRMED_TYPE,
   CORE_HOST_PICK_FOLDER_TYPE,
   CORE_HOST_NAME,
   CORE_HOST_PING_TYPE,
@@ -272,6 +274,49 @@ async function pickFolder(): Promise<string | null> {
   }
 }
 
+const WRITE_CONFIRM_TEXT = {
+  es: {
+    title: 'Permitir escritura',
+    message: '¿Permitir que los agentes escriban en esta carpeta?',
+    detail: (project: string, folder: string): string =>
+      `Proyecto: ${project}\nCarpeta: ${folder}\n\nCada escritura seguirá pidiendo tu aprobación, salvo las reglas que crees tú. Los agentes podrán crear, modificar y reemplazar archivos de esta carpeta.`,
+    allow: 'Permitir escritura',
+    cancel: 'Cancelar',
+  },
+  en: {
+    title: 'Allow writing',
+    message: 'Allow agents to write in this folder?',
+    detail: (project: string, folder: string): string =>
+      `Project: ${project}\nFolder: ${folder}\n\nEach write will still ask for your approval, except for rules you create. Agents will be able to create, modify and replace files in this folder.`,
+    allow: 'Allow writing',
+    cancel: 'Cancel',
+  },
+} as const;
+
+/** Native confirmation (R3): the user, not the renderer, decides to raise a folder to write access. */
+async function confirmWriteAccess(projectName: string, folderPath: string): Promise<boolean> {
+  if (mainWindow === null || mainWindow.isDestroyed()) {
+    return false;
+  }
+  const text = app.getLocale().toLowerCase().startsWith('es') ? WRITE_CONFIRM_TEXT.es : WRITE_CONFIRM_TEXT.en;
+  try {
+    const result = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: text.title,
+      message: text.message,
+      detail: text.detail(projectName, folderPath),
+      buttons: [text.cancel, text.allow],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    return result.response === 1;
+  } catch {
+    console.error('[main] write confirmation dialog failed');
+    return false;
+  }
+}
+
 function startCoreHost(): void {
   if (coreHost !== null) {
     return;
@@ -284,7 +329,18 @@ function startCoreHost(): void {
   // ADR-047: the Core Host asks for the native folder dialog on the control
   // channel; the renderer takes no part in choosing the path.
   coreHost.on('message', (message: unknown) => {
-    const data = message as { type?: unknown; id?: unknown } | null;
+    const data = message as { type?: unknown; id?: unknown; projectName?: unknown; folderPath?: unknown } | null;
+    if (data?.type === CORE_HOST_CONFIRM_WRITE_TYPE && typeof data.id === 'number') {
+      const confirmId = data.id;
+      const projectName = typeof data.projectName === 'string' ? data.projectName.slice(0, 200) : '';
+      const folderPath = typeof data.folderPath === 'string' ? data.folderPath.slice(0, 1_000) : '';
+      void confirmWriteAccess(projectName, folderPath).then((confirmed) => {
+        if (coreHost === (forked as unknown as UtilityChild)) {
+          coreHost.postMessage({ type: CORE_HOST_WRITE_CONFIRMED_TYPE, id: confirmId, confirmed });
+        }
+      });
+      return;
+    }
     if (data?.type !== CORE_HOST_PICK_FOLDER_TYPE || typeof data.id !== 'number') {
       return;
     }

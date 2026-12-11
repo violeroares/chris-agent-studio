@@ -371,3 +371,14 @@ Reemplaza, para R1, la compactación por pasos de V2.3 (§13 y `NAVEGACION.md` �
 - Controles: anillo `:focus-visible` de 2 px `--acc` (solo teclado). En filas dentro de listas con desplazamiento, `outline-offset: -2px`.
 - Regiones desplazables que Chromium hace enfocables (bloques de código): sin anillo con el mouse; con teclado, anillo de 2 px hacia adentro.
 - Las sombras de elevación de diálogos y paneles no son indicadores de foco y se mantienen.
+
+## 18. Correcciones UX de cierre de R3 (11 dic 2026)
+
+Autorizado por Chris exclusivamente para reflejar las correcciones de la aceptación de R3. No cambia identidad, tipografía, colores ni el sistema gráfico.
+
+1. **Textos de herramientas y aprobaciones (UX-01).** La interfaz traduce las palabras fijas de la vista de la operación (título, etiquetas, Sí/No, «N → M líneas») con i18n (es, en). No se traducen rutas, comandos, nombres de herramienta del protocolo ni el contenido de los archivos.
+2. **Estado de la conversación (UX-02).** Una conversación bloqueada por una solicitud de permiso muestra «Esperando aprobación» (etiqueta ámbar en la cabecera y punto ámbar en la lista), no «Generando». Una llamada aún sin ejecutar se rotula en infinitivo («Leer», «Ejecutar») y solo pasa a pasado («Leyó», «Ejecutó») cuando terminó.
+3. **Conversaciones del proyecto (UX-03).** Usa el ancho de página de Aprobaciones y Reglas; el encabezado va a la izquierda y «Nueva conversación» a su derecha; filas y separadores ocupan todo el ancho.
+4. **Detalles del proyecto (UX-04).** Dos columnas (1,2 fr / 1 fr, la derecha con mínimo de 320 px) con las rutas aprovechando el ancho y ajustándose sin desbordar; una sola columna bajo 940 px de contenedor.
+5. **Escala de iconos (UX-05).** Glifos de encabezado, pestañas y acciones de 18 px; filas de lista de 16 px; zonas de interacción sin cambios. Solo iconos oficiales del Icon System 1.0.0.
+6. **Textos vigentes (UX-06).** Nota de carpetas: «Los agentes pueden acceder a las carpetas asociadas según los permisos concedidos. Asociar una carpeta no autoriza automáticamente la lectura, escritura ni ejecución de comandos». La nota de política de herramientas del agente y la introducción de la página Herramientas dejan de decir que no existen.

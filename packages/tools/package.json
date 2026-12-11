@@ -1,0 +1,13 @@
+{
+  "name": "@cas/tools",
+  "version": "0.0.1",
+  "private": true,
+  "license": "UNLICENSED",
+  "description": "Native tools (R3): PathGuard, file tools, terminal.run (N2), process supervisor and checkpoints. Node I/O lives here, never in @cas/core.",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "dependencies": {
+    "@cas/protocol": "workspace:*",
+    "zod": "^4.6.7"
+  }
+}

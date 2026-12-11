@@ -11,6 +11,7 @@ const SECTIONS: Record<ContextSectionKind, { readonly label: string; readonly ke
   instructions: { label: 'v24_partInstructions', key: 'k0' },
   memory: { label: 'memory', key: 'k1' },
   summary: { label: 'r2_partSummary', key: 'k2' },
+  tools: { label: 'r3_partTools', key: 'k4' },
   history: { label: 'v24_partConversation', key: 'k3' },
 };
 

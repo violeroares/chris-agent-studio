@@ -5,6 +5,7 @@
     { "path": "packages/core" },
     { "path": "packages/persistence" },
     { "path": "packages/providers" },
+    { "path": "packages/tools" },
     { "path": "packages/testing" },
     { "path": "packages/ui" }
   ]

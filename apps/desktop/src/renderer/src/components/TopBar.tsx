@@ -41,6 +41,8 @@ interface TopBarProps {
    * of the tag, so this prop must be part of the fit dependencies.
    */
   readonly generating?: boolean | undefined;
+  /** The run waits for the user's decision on a tool request (R3): shown instead of «Generando». */
+  readonly awaitingApproval?: boolean | undefined;
   /** Panel toggles (V2.4 header, prototype `renderTB`): bottom and context
    * panels, always available in both header variants. */
   readonly bottomPanelOpen: boolean;
@@ -74,6 +76,7 @@ export function TopBar({
   context,
   conversation,
   generating = false,
+  awaitingApproval = false,
   bottomPanelOpen,
   contextPanelOpen,
   onToggleBottomPanel,
@@ -368,6 +371,17 @@ export function TopBar({
         {!hasConversation && context}
       </div>
       <div className={hasConversation ? 'tb-right h1-right' : 'tb-right'}>
+        {awaitingApproval && (
+          <span
+            className="tag warn h1-gen"
+            role="status"
+            title={t('r3_awaitingApproval')}
+            data-testid="h1-awaiting"
+          >
+            <span className="dot warn" aria-hidden="true" />
+            <span className="lb">{t('r3_awaitingApproval')}</span>
+          </span>
+        )}
         {generating && (
           <span
             className="tag acc h1-gen"

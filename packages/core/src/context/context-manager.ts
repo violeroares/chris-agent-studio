@@ -56,6 +56,12 @@ export interface ContextPlanInput {
   /** User text of the turn being sent, when it is not persisted yet. */
   readonly pendingText?: string;
   readonly userMaxOutput?: number | undefined;
+  /**
+   * R3: the tools offered to the model. The preamble goes in the system message
+   * and `specTokens` stands for the JSON definitions the provider receives, so
+   * the budget counts what is really sent.
+   */
+  readonly tools?: { readonly preamble: string; readonly specTokens: number } | undefined;
 }
 
 export interface ContextPlan {
@@ -230,7 +236,9 @@ export class ContextManager {
     // Pinned memory always goes in and is counted first; the rest of the memory
     // only gets what is left of the window, so it never crowds out the turn.
     const pinned = pinnedMemories(sources.memories);
-    const instructionsTokens = inflate(estimateTokens(instructions));
+    const toolsText = input.tools?.preamble ?? '';
+    const toolsTokens = input.tools === undefined ? 0 : estimateTokens(toolsText) + input.tools.specTokens;
+    const instructionsTokens = inflate(estimateTokens(instructions) + toolsTokens);
     const pinnedTokens = inflate(
       pinned.length === 0 ? 0 : estimateTokens(`Memory saved by the user:\n${pinned.map(memoryLine).join('\n')}`),
     );
@@ -252,7 +260,7 @@ export class ContextManager {
       memories.length === 0 ? '' : `Memory saved by the user:\n${memories.map(memoryLine).join('\n')}`;
     // Only the user's own configuration is a system instruction; the model-written
     // summary goes with the conversation, in the user role (H5.2).
-    const system = [instructions, memoryText].filter((part) => part !== '').join('\n\n');
+    const system = [instructions, toolsText, memoryText].filter((part) => part !== '').join('\n\n');
     const conversation = withSummary(history, summaryText);
     const messages = system === '' ? conversation : [textMessage('system', system), ...conversation];
 
@@ -276,6 +284,7 @@ export class ContextManager {
     const sections: ContextPlanDTO['sections'] = (
       [
         ['instructions', estimateTokens(instructions)],
+        ['tools', toolsTokens],
         ['memory', estimateTokens(memoryText)],
         ['summary', estimateTokens(summaryText)],
         ['history', estimateMessagesTokens(history)],

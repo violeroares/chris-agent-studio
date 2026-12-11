@@ -11,6 +11,7 @@
       "@cas/core": ["../../packages/core/src"],
       "@cas/persistence": ["../../packages/persistence/src"],
       "@cas/providers": ["../../packages/providers/src"],
+      "@cas/tools": ["../../packages/tools/src"],
       "@cas/testing": ["../../packages/testing/src"],
       "@cas/ui": ["../../packages/ui/src"]
     }

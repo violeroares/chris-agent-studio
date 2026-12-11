@@ -1504,6 +1504,9 @@ details.disclosure > summary::-webkit-details-marker {
 .budget-key.k3 {
   background: var(--acc);
 }
+.budget-key.k4 {
+  background: color-mix(in srgb, var(--acc) 55%, var(--info));
+}
 .budget-key.k5 {
   background: var(--ok);
 }
@@ -1989,4 +1992,39 @@ button.art-it:disabled {
 .ctx-actions .ctx-meta {
   flex: 1 0 100%;
   order: 3;
+}
+
+/* ---------- R3 closing corrections (UX-03, UX-04, UX-05) ----------
+ * Project conversations and details use the page width of the other
+ * management screens (Approvals, Rules); icons follow the R2 scale. */
+.list-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 0 0 8px;
+}
+.list-head h2.sec {
+  margin: 0;
+}
+.list-head .btn {
+  margin-left: auto;
+}
+.cols.detail-cols {
+  grid-template-columns: minmax(0, 1.2fr) minmax(320px, 1fr);
+  gap: 40px;
+}
+@container (max-width: 940px) {
+  .cols.detail-cols {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+  }
+}
+.detail-cols .folder-row .mono {
+  overflow-wrap: anywhere;
+}
+/* The panel is a flex column: without this the page shrinks to its content. */
+.proj-panel > .page {
+  width: 100%;
+  box-sizing: border-box;
 }

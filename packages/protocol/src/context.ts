@@ -36,7 +36,7 @@ export const compactionDtoSchema = z.object({
 });
 export type CompactionDTO = z.infer<typeof compactionDtoSchema>;
 
-export const CONTEXT_SECTION_KINDS = ['instructions', 'memory', 'summary', 'history'] as const;
+export const CONTEXT_SECTION_KINDS = ['instructions', 'tools', 'memory', 'summary', 'history'] as const;
 export type ContextSectionKind = (typeof CONTEXT_SECTION_KINDS)[number];
 
 export const contextPlanDtoSchema = z.object({

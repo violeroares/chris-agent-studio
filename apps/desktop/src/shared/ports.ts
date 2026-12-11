@@ -42,6 +42,20 @@ export interface CoreHostFolderPickedData {
   readonly path: string | null;
 }
 
+/**
+ * Write-access confirmation (R3, ADR-051): raising a folder to write access
+ * needs the user's answer in a native dialog opened by main. The Core Host
+ * asks; the renderer takes no part and cannot answer for the user.
+ */
+export const CORE_HOST_CONFIRM_WRITE_TYPE = 'confirm-write-access';
+export const CORE_HOST_WRITE_CONFIRMED_TYPE = 'write-access-confirmed';
+
+export interface CoreHostWriteConfirmedData {
+  readonly type: typeof CORE_HOST_WRITE_CONFIRMED_TYPE;
+  readonly id: number;
+  readonly confirmed: boolean;
+}
+
 export interface CoreHostAttachData {
   readonly type: typeof CORE_HOST_ATTACH_TYPE;
   readonly dbPath: string;
@@ -66,4 +80,5 @@ export type CoreHostControlMessage =
   | CoreHostReplayReadyData
   | CoreHostPingData
   | CoreHostPongData
-  | CoreHostFolderPickedData;
+  | CoreHostFolderPickedData
+  | CoreHostWriteConfirmedData;

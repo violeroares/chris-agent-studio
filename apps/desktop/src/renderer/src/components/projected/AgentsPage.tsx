@@ -4,6 +4,7 @@ import {
   AGENTS_CREATE_METHOD,
   AGENTS_DELETE_METHOD,
   AGENTS_UPDATE_METHOD,
+  DEFAULT_AGENT_TOOL_POLICY,
   agentResultSchema,
   type AgentDTO,
 } from '@cas/protocol';
@@ -92,6 +93,7 @@ function AgentDialog({
   const [role, setRole] = useState(agent?.role ?? '');
   const [instructions, setInstructions] = useState(agent?.instructions ?? '');
   const [model, setModel] = useState(agent?.modelRef ? modelKey(agent.modelRef) : '');
+  const [toolPolicy, setToolPolicy] = useState(agent?.toolPolicy ?? DEFAULT_AGENT_TOOL_POLICY);
 
   const save = async () => {
     // A model that is no longer listed is kept as it was.
@@ -99,7 +101,7 @@ function AgentDialog({
       model === ''
         ? null
         : (models.find((option) => modelKey(option.ref) === model)?.ref ?? agent?.modelRef ?? null);
-    const input = { name: name.trim(), role: role.trim(), instructions, modelRef };
+    const input = { name: name.trim(), role: role.trim(), instructions, modelRef, toolPolicy };
     agentResultSchema.parse(
       agent === null
         ? await client.request(AGENTS_CREATE_METHOD, input)
@@ -145,7 +147,28 @@ function AgentDialog({
         <label htmlFor={`${id}-instructions`}>{t('projectedInstructions')}</label>
         <textarea id={`${id}-instructions`} data-testid="agent-instructions" className="inp" rows={5} maxLength={20000} value={instructions} onChange={(e) => setInstructions(e.target.value)} />
       </div>
-      <Note text="r2_agentScope" />
+      <fieldset className="field" data-testid="agent-tools">
+        <legend className="lbl-s">{t('r3_agentTools')}</legend>
+        <label className="check-row">
+          <input
+            type="checkbox"
+            data-testid="agent-tool-files"
+            checked={toolPolicy.files}
+            onChange={(e) => setToolPolicy({ ...toolPolicy, files: e.target.checked })}
+          />
+          <span>{t('r3_agentToolFiles')}</span>
+        </label>
+        <label className="check-row">
+          <input
+            type="checkbox"
+            data-testid="agent-tool-terminal"
+            checked={toolPolicy.terminal}
+            onChange={(e) => setToolPolicy({ ...toolPolicy, terminal: e.target.checked })}
+          />
+          <span>{t('r3_agentToolTerminal')}</span>
+        </label>
+        <span className="hint">{t('r3_agentToolsHint')}</span>
+      </fieldset>
     </ProjectedDialog>
   );
 }

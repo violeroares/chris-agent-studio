@@ -132,6 +132,25 @@ function buildModelInfo(stored: ProviderModel | null): ModelInfo | null {
   };
 }
 
+export type ToolCallingSupport = 'supported' | 'unsupported' | 'unknown';
+
+/**
+ * Whether a model may be offered tools. Not every model supports them, so the
+ * answer is explicit: the user's override wins, then the provider-reported
+ * capability, then the provider kind (OpenAI and Anthropic APIs define tool
+ * calling for their chat models). Everything else is `unknown` and is not
+ * offered tools until the user enables it for that model.
+ */
+export function toolCallingSupport(kind: ProviderKind, stored: ProviderModel | null): ToolCallingSupport {
+  if (stored?.toolCallingOverride !== null && stored?.toolCallingOverride !== undefined) {
+    return stored.toolCallingOverride ? 'supported' : 'unsupported';
+  }
+  if (stored?.capabilities.includes('tools') === true) {
+    return 'supported';
+  }
+  return kind === 'openai' || kind === 'anthropic' ? 'supported' : 'unknown';
+}
+
 export function createProviderRegistry(deps: ProviderRegistryDeps): ProviderRegistry {
   const cache = new Map<string, CacheEntry>();
 
@@ -214,9 +233,11 @@ export function createProviderRegistry(deps: ProviderRegistryDeps): ProviderRegi
       };
       cache.set(provider.id, cached);
     }
+    const stored = deps.models.get(provider.id, modelRef.modelId);
     const resolved: ResolvedProvider = {
       ...cached.resolved,
-      modelInfo: buildModelInfo(deps.models.get(provider.id, modelRef.modelId)),
+      modelInfo: buildModelInfo(stored),
+      supportsTools: toolCallingSupport(provider.kind, stored) === 'supported',
     };
     deps.logger?.log('debug', 'provider resolved', { providerId: provider.id, modelId: modelRef.modelId });
     return resolved;

@@ -33,6 +33,10 @@ interface SidebarProps {
   readonly onCreateThread: () => void;
   /** Opens the global search modal (B.4); Ctrl+K toggles it from App too. */
   readonly onOpenSearch: () => void;
+  /** Permission requests waiting for the user (R3): marks «Más» and the approvals entry. */
+  readonly pendingApprovals?: number;
+  /** Threads blocked on a permission request (R3). */
+  readonly awaitingThreadIds?: ReadonlySet<string>;
 }
 
 /**
@@ -63,6 +67,8 @@ export function Sidebar({
   onOpenThread,
   onCreateThread,
   onOpenSearch,
+  pendingApprovals = 0,
+  awaitingThreadIds,
 }: SidebarProps) {
   const { t } = useTranslation();
   const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
@@ -93,12 +99,12 @@ export function Sidebar({
       NAV_MORE.map((item) => ({
         kind: 'item' as const,
         id: `more-${item.route}`,
-        label: t(item.labelKey),
+        label: item.route === 'approvals' && pendingApprovals > 0 ? `${t(item.labelKey)} (${pendingApprovals})` : t(item.labelKey),
         icon: item.icon,
         kbd: item.kbd,
         onSelect: () => onNavigate(item.route),
       })),
-    [onNavigate, t],
+    [onNavigate, pendingApprovals, t],
   );
 
   const profileEntries = useMemo<MenuEntry[]>(() => {
@@ -235,6 +241,9 @@ export function Sidebar({
         >
           <Icon name="more" />
           <span>{t('more')}</span>
+          {pendingApprovals > 0 && (
+            <span className="dot warn" role="img" aria-label={t('r3_pendingCount', { count: pendingApprovals })} data-testid="nav-approvals-dot" />
+          )}
         </button>
         {moreAnchor === null && moreCurrent !== undefined && !collapsed && (
           <button
@@ -266,7 +275,16 @@ export function Sidebar({
             onClick={() => onOpenThread(thread.id)}
           >
             <span className="cv-title">{thread.title}</span>
-            {liveThreadIds.has(thread.id) && (
+            {awaitingThreadIds?.has(thread.id) === true && (
+              <span
+                className="dot warn"
+                role="status"
+                aria-label={t('r3_awaitingApproval')}
+                title={t('r3_awaitingApproval')}
+                data-testid={`thread-awaiting-${thread.id}`}
+              />
+            )}
+            {liveThreadIds.has(thread.id) && awaitingThreadIds?.has(thread.id) !== true && (
               <span
                 className="dot run"
                 role="status"

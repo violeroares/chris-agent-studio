@@ -1,11 +1,13 @@
 import {
   agentDtoSchema,
+  agentToolPolicySchema,
+  DEFAULT_AGENT_TOOL_POLICY,
   agentInputSchema,
+  type AgentInputPayload,
   CasError,
   modelRefSchema,
   newEntityId,
   type AgentDTO,
-  type AgentInput,
 } from '@cas/protocol';
 import type { SqlDriver } from './driver';
 import { parseNullableJsonColumn, toIso } from './row-helpers';
@@ -18,11 +20,12 @@ interface AgentRow {
   readonly role: string;
   readonly instructions: string;
   readonly model_preference_json: string | null;
+  readonly tool_policy_json: string | null;
   readonly created_at: number;
   readonly updated_at: number;
 }
 
-const AGENT_SELECT = `SELECT id, kind, name, role, instructions, model_preference_json, created_at, updated_at
+const AGENT_SELECT = `SELECT id, kind, name, role, instructions, model_preference_json, tool_policy_json, created_at, updated_at
 FROM agents`;
 
 function toDto(row: AgentRow): AgentDTO {
@@ -33,6 +36,9 @@ function toDto(row: AgentRow): AgentDTO {
     role: row.role,
     instructions: row.instructions,
     modelRef: parseNullableJsonColumn(modelRefSchema, row.model_preference_json, 'agents.model_preference_json'),
+    toolPolicy:
+      parseNullableJsonColumn(agentToolPolicySchema, row.tool_policy_json, 'agents.tool_policy_json') ??
+      DEFAULT_AGENT_TOOL_POLICY,
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
   });
@@ -55,28 +61,38 @@ export class AgentRepository {
     return row === undefined ? null : toDto(row);
   }
 
-  create(input: AgentInput): AgentDTO {
+  create(input: AgentInputPayload): AgentDTO {
     const value = agentInputSchema.parse(input);
     const now = Date.now();
     const id = newEntityId('agt', now);
     this.driver.run(
-      `INSERT INTO agents (id, kind, name, role, instructions, model_preference_json, created_at, updated_at)
-       VALUES (?, 'own', ?, ?, ?, ?, ?, ?)`,
-      [id, value.name, value.role, value.instructions, value.modelRef && JSON.stringify(value.modelRef), now, now],
+      `INSERT INTO agents (id, kind, name, role, instructions, model_preference_json, tool_policy_json, created_at, updated_at)
+       VALUES (?, 'own', ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        value.name,
+        value.role,
+        value.instructions,
+        value.modelRef && JSON.stringify(value.modelRef),
+        JSON.stringify(value.toolPolicy),
+        now,
+        now,
+      ],
     );
     return this.require(id);
   }
 
-  update(agentId: string, input: AgentInput): AgentDTO {
+  update(agentId: string, input: AgentInputPayload): AgentDTO {
     const value = agentInputSchema.parse(input);
     this.driver.run(
-      `UPDATE agents SET name = ?, role = ?, instructions = ?, model_preference_json = ?, updated_at = ?
+      `UPDATE agents SET name = ?, role = ?, instructions = ?, model_preference_json = ?, tool_policy_json = ?, updated_at = ?
        WHERE id = ?`,
       [
         value.name,
         value.role,
         value.instructions,
         value.modelRef && JSON.stringify(value.modelRef),
+        JSON.stringify(value.toolPolicy),
         Date.now(),
         agentId,
       ],

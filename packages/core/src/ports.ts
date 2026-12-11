@@ -194,6 +194,8 @@ export interface ResolvedProvider {
   readonly settings: ProviderDefaults | null;
   /** Catalog entry for the requested model, when known (null = unknown). */
   readonly modelInfo: ModelInfo | null;
+  /** The model may be offered tools (capability or user override); absent = no. */
+  readonly supportsTools?: boolean;
 }
 
 export interface ProviderRegistryPort {

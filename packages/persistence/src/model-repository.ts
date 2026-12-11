@@ -22,6 +22,8 @@ const MODEL_COLUMNS = `provider_id, model_id, info_json, source, discovered_at, 
 export interface ModelOverrides {
   readonly contextWindow?: number | null;
   readonly maxOutputTokens?: number | null;
+  /** R3: the user's decision on tool calling for this model; absent = the provider kind decides. */
+  readonly toolCalling?: boolean | null;
 }
 
 export interface ModelUpsertInput {
@@ -45,9 +47,13 @@ function parseOverrides(json: string | null): ModelOverrides {
     throw new CasError('E_VALIDATION', 'model user overrides must be an object');
   }
   const record = raw as Record<string, unknown>;
-  const result: { contextWindow?: number | null; maxOutputTokens?: number | null } = {};
+  const result: { contextWindow?: number | null; maxOutputTokens?: number | null; toolCalling?: boolean | null } = {};
   const cw = record['contextWindow'];
   const mo = record['maxOutputTokens'];
+  const tc = record['toolCalling'];
+  if (typeof tc === 'boolean') {
+    result.toolCalling = tc;
+  }
   if (typeof cw === 'number' && Number.isInteger(cw) && cw > 0) {
     result.contextWindow = cw;
   } else if (cw === null) {
@@ -78,6 +84,7 @@ function toProviderModel(row: ModelRow): ProviderModel {
     providerId: row.provider_id,
     contextWindowOverride: overrides.contextWindow ?? null,
     maxOutputTokensOverride: overrides.maxOutputTokens ?? null,
+    toolCallingOverride: overrides.toolCalling ?? null,
   });
   if (!parsed.success) {
     throw new CasError('E_VALIDATION', 'model row failed schema validation', parsed.error.issues);
@@ -144,6 +151,22 @@ export class ModelRepository {
       `DELETE FROM models WHERE provider_id = ? AND model_id NOT IN (${placeholders})`,
       [providerId, ...keepModelIds],
     );
+  }
+
+  /** Sets or clears the tool-calling decision, keeping the limit overrides. */
+  setToolCalling(providerId: string, modelId: string, enabled: boolean | null): void {
+    const row = this.driver.get<{ user_overrides_json: string | null }>(
+      'SELECT user_overrides_json FROM models WHERE provider_id = ? AND model_id = ?',
+      [providerId, modelId],
+    );
+    if (row === undefined) {
+      return;
+    }
+    const current = parseOverrides(row.user_overrides_json);
+    const { toolCalling: _previous, ...rest } = current;
+    void _previous;
+    const next: ModelOverrides = enabled === null ? rest : { ...rest, toolCalling: enabled };
+    this.setOverrides(providerId, modelId, Object.keys(next).length === 0 ? null : next);
   }
 
   /** Applies user limit overrides without touching provider-reported info. */

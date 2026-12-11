@@ -50,11 +50,11 @@ Revisión 3 (2026-12-10); RG-22…RG-28 y PV-19…PV-24 nuevos. Escala: Probabil
 | PV-09 | Strata en Windows | R6 |
 | PV-10 | SDK TypeScript de MCP para 2026-07-28 | Antes de R11 |
 | PV-11 | Firma para persona física en Argentina | Antes de R14 |
-| PV-12 | ripgrep empaquetado o alternativa | R3 |
+| PV-12 | ~~ripgrep empaquetado o alternativa~~ **Resuelto en R3**: búsqueda literal en JavaScript (ADR-060) | — |
 | PV-13 | Medición real de RAM/VRAM de Basalt + Qwen4 (rendimiento ya medido: ENTORNO-DESARROLLO.md §2) | R0–R1 |
 | PV-14 | Licencias exactas de Codex (`openai/codex`), OpenCode y ACP; licencia `MIT` del núcleo frente a D-10 | Antes de R4 |
 | PV-15 | Detalle de permisos del API de OpenCode y de ACP | Antes de R4 |
-| PV-16 | Implementación de Job Objects y revalidación por handle (módulo nativo propio vs. dependencia) | R3 (básico), R14 |
+| PV-16 | Implementación de Job Objects y revalidación por handle (módulo nativo propio vs. dependencia). **R3 (parcial)**: sin Job Objects (`taskkill /T /F`) y sin revalidación por handle (ventana TOCTOU documentada) | R14 |
 | PV-17 | Soporte de Windows 10 en Electron 45 | R0 |
 | PV-18 | Edición y build exactos de Windows del equipo de Chris | R0 |
 | PV-19 | Prueba práctica de `opencode acp` con Basalt en el equipo de Chris | R4 |

@@ -25,7 +25,7 @@ export const entityIdSchema = z
   .regex(ENTITY_ID_PATTERN, 'expected <prefix>_<26-char Crockford base32 ULID>');
 
 /** Known entity prefixes (more arrive with later stages). */
-export const ENTITY_PREFIXES = ['thr', 'msg', 'run', 'stp', 'prv', 'cred', 'sec', 'agt', 'prj', 'fld', 'mem', 'cmp', 'doc'] as const;
+export const ENTITY_PREFIXES = ['thr', 'msg', 'run', 'stp', 'prv', 'cred', 'sec', 'agt', 'prj', 'fld', 'mem', 'cmp', 'doc', 'tcl', 'apr', 'jrn', 'rul', 'chk'] as const;
 export type EntityPrefix = (typeof ENTITY_PREFIXES)[number];
 
 function randomChars(length: number): string {

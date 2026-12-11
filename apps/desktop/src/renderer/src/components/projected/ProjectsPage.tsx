@@ -279,12 +279,14 @@ function ProjectConversations({
   const threads = useThreads(client);
   const own = threads.data?.threads.filter((thread) => thread.projectId === project.id);
   return (
-    <div className="page narrow">
-      <button type="button" className="btn pri sm" data-testid="project-new-conversation" onClick={() => onNewConversation(project.id)}>
-        <Icon name="plus" size="xs" />
-        {t('newChat')}
-      </button>
-      <h2 className="sec">{t('v24_projectConversations')}</h2>
+    <div className="page">
+      <div className="list-head">
+        <h2 className="sec">{t('v24_projectConversations')}</h2>
+        <button type="button" className="btn pri sm" data-testid="project-new-conversation" onClick={() => onNewConversation(project.id)}>
+          <Icon name="plus" size="xs" />
+          {t('newChat')}
+        </button>
+      </div>
       {threads.error !== undefined && <p className="note err" role="alert">{threads.error}</p>}
       {own?.length === 0 && <EmptyState art="projects" text="r2_noProjectConversations" />}
       <div className="list">
@@ -454,7 +456,7 @@ function ProjectDetails({
   const edit = { label: 'r2_editProject', icon: 'edit', onClick: onEdit } as const;
   return (
     <div className="page">
-      <div className="cols">
+      <div className="cols detail-cols">
         <div>
           <h2 className="sec first">{t('projectedDescription')}</h2>
           <p className="muted">{project.description === '' ? t('v24_noDescription') : project.description}</p>

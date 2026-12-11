@@ -57,9 +57,19 @@ const DEFAULT_API_VERSION = '2023-06-01';
 /** Messages API requires max_tokens; conservative default when the runtime does not reserve one. */
 const DEFAULT_MAX_TOKENS = 4096;
 
+type WireBlock = Readonly<Record<string, unknown>>;
 interface WireMessage {
   readonly role: string;
-  readonly content: string;
+  readonly content: string | readonly WireBlock[];
+}
+
+function parseToolInput(raw: string): unknown {
+  try {
+    const parsed: unknown = raw.trim() === '' ? {} : JSON.parse(raw);
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -74,6 +84,29 @@ function toMessages(request: ModelRequest): { system: string | undefined; messag
   for (const message of request.messages) {
     if (message.role === 'system') {
       systemParts.push(messageText(message));
+      continue;
+    }
+    if (message.role === 'tool') {
+      const blocks: WireBlock[] = message.parts.flatMap((part) =>
+        part.type === 'tool_result'
+          ? [{ type: 'tool_result', tool_use_id: part.callId, content: part.text, is_error: part.isError }]
+          : [],
+      );
+      messages.push({ role: 'user', content: blocks });
+      continue;
+    }
+    if (message.parts.some((part) => part.type === 'tool_call')) {
+      const blocks: WireBlock[] = [];
+      const text = messageText(message);
+      if (text !== '') {
+        blocks.push({ type: 'text', text });
+      }
+      for (const part of message.parts) {
+        if (part.type === 'tool_call') {
+          blocks.push({ type: 'tool_use', id: part.id, name: part.name, input: parseToolInput(part.arguments) });
+        }
+      }
+      messages.push({ role: message.role, content: blocks });
       continue;
     }
     messages.push({ role: message.role, content: messageText(message) });
@@ -251,6 +284,13 @@ export class AnthropicProvider implements ModelProvider {
     if (system !== undefined) {
       body['system'] = system;
     }
+    if (request.tools !== undefined && request.tools.length > 0) {
+      body['tools'] = request.tools.map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        input_schema: tool.inputSchema,
+      }));
+    }
     if (request.reasoning?.budgetTokens !== undefined) {
       // Extended thinking: budget_tokens requires temperature 1, so a custom
       // temperature is not forwarded when thinking is enabled (R1 decision).
@@ -302,7 +342,12 @@ export class AnthropicProvider implements ModelProvider {
         outputTokens: null,
         cachedInputTokens: null,
       };
-      const state = { sawMessageStart: false, sawMessageDelta: false, sawMessageStop: false };
+      const state: StreamState = {
+        sawMessageStart: false,
+        sawMessageDelta: false,
+        sawMessageStop: false,
+        toolBlocks: new Map(),
+      };
       let stopReason: StopReason | null = null;
       for await (const message of parseSse(response.body, watchdog.signal)) {
         if (isAborted(signal)) {
@@ -463,6 +508,8 @@ interface StreamState {
   sawMessageStart: boolean;
   sawMessageDelta: boolean;
   sawMessageStop: boolean;
+  /** Tool-use blocks being assembled, keyed by content block index. */
+  toolBlocks: Map<number, { id: string; name: string; json: string }>;
 }
 
 function* decodeChunk(message: SseMessage, usage: StreamUsage, state: StreamState): Generator<ModelEvent> {
@@ -497,9 +544,37 @@ function* decodeChunk(message: SseMessage, usage: StreamUsage, state: StreamStat
     }
     return;
   }
+  if (type === 'content_block_start') {
+    const block = record['content_block'] as { type?: unknown; id?: unknown; name?: unknown } | undefined;
+    if (block !== undefined && block !== null && block.type === 'tool_use') {
+      const index = typeof record['index'] === 'number' ? record['index'] : 0;
+      if (typeof block.id !== 'string' || typeof block.name !== 'string' || block.id === '' || block.name === '') {
+        throw new DomainError('PROVIDER_UNAVAILABLE', 'Malformed tool use in the response');
+      }
+      state.toolBlocks.set(index, { id: block.id, name: block.name, json: '' });
+    }
+    return;
+  }
+  if (type === 'content_block_stop') {
+    const index = typeof record['index'] === 'number' ? record['index'] : 0;
+    const block = state.toolBlocks.get(index);
+    if (block !== undefined) {
+      state.toolBlocks.delete(index);
+      yield { type: 'tool_call', id: block.id, name: block.name, arguments: block.json === '' ? '{}' : block.json };
+    }
+    return;
+  }
   if (type === 'content_block_delta') {
-    const delta = record['delta'] as { type?: unknown; text?: unknown; thinking?: unknown } | undefined;
+    const delta = record['delta'] as { type?: unknown; text?: unknown; thinking?: unknown; partial_json?: unknown } | undefined;
     if (delta === undefined || typeof delta !== 'object') {
+      return;
+    }
+    if (delta['type'] === 'input_json_delta' && typeof delta['partial_json'] === 'string') {
+      const index = typeof record['index'] === 'number' ? record['index'] : 0;
+      const block = state.toolBlocks.get(index);
+      if (block !== undefined) {
+        block.json += delta['partial_json'];
+      }
       return;
     }
     if (delta['type'] === 'text_delta' && typeof delta['text'] === 'string' && delta['text'] !== '') {

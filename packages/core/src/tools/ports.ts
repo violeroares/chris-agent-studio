@@ -1,0 +1,139 @@
+import type {
+  ApprovalDTO,
+  ApprovalDecision,
+  ApprovalStatus,
+  CheckpointDTO,
+  GrantedFolder,
+  JournalEntryDTO,
+  OperationView,
+  PermissionRuleDTO,
+  RulePattern,
+  ToolCallDTO,
+  ToolCallStatus,
+  ToolEffect,
+  ToolErrorCode,
+  TrustLevel,
+  AgentToolPolicy,
+} from '@cas/protocol';
+
+/**
+ * Ports of the tool host. The persistence repositories satisfy the stores
+ * structurally; the Core Host adapts the checkpoint service and the grants.
+ */
+
+export interface ToolCallStorePort {
+  create(input: {
+    readonly runId: string;
+    readonly threadId: string;
+    readonly providerCallId: string;
+    readonly toolName: string;
+    readonly toolVersion: string;
+    readonly trustLevel: TrustLevel;
+    readonly effects: readonly ToolEffect[];
+    readonly status: ToolCallStatus;
+    readonly inputSummary: string;
+    readonly errorCode?: ToolErrorCode | null;
+    readonly resultText?: string | null;
+    readonly endedAt?: number | null;
+  }): ToolCallDTO;
+  update(
+    id: string,
+    update: {
+      readonly status?: ToolCallStatus;
+      readonly view?: OperationView | null;
+      readonly resultText?: string | null;
+      readonly resultTruncated?: boolean;
+      readonly errorCode?: ToolErrorCode | null;
+      readonly approvalId?: string | null;
+      readonly operationDigest?: string | null;
+      readonly checkpointId?: string | null;
+      readonly endedAt?: number | null;
+    },
+  ): ToolCallDTO;
+  get(id: string): ToolCallDTO | null;
+  listByThread(threadId: string): ToolCallDTO[];
+}
+
+export interface ApprovalStorePort {
+  create(input: {
+    readonly runId: string;
+    readonly threadId: string;
+    readonly projectId: string | null;
+    readonly toolCallId: string;
+    readonly toolName: string;
+    readonly toolVersion: string;
+    readonly trustLevel: TrustLevel;
+    readonly effects: readonly ToolEffect[];
+    readonly view: OperationView;
+    readonly operationDigest: string;
+    readonly dataLeavesDevice: boolean;
+    readonly rulePattern: RulePattern | null;
+    readonly expiresAt: number;
+  }): ApprovalDTO;
+  get(id: string): ApprovalDTO | null;
+  list(params?: { status?: ApprovalStatus; threadId?: string; limit?: number }): ApprovalDTO[];
+  decide(id: string, decision: ApprovalDecision): boolean;
+  consume(id: string): boolean;
+  expire(id: string): boolean;
+  cancel(id: string): boolean;
+}
+
+export interface JournalStorePort {
+  appendIntent(input: {
+    readonly runId: string;
+    readonly toolCallId: string;
+    readonly toolName: string;
+    readonly summary: string;
+    readonly operationDigest: string;
+    readonly idempotent: boolean;
+    readonly trustLevel: TrustLevel;
+    readonly checkpointId: string | null;
+    readonly canonicalJson: string;
+  }): string;
+  appendOutcome(toolCallId: string, outcome: 'succeeded' | 'failed' | 'unknown'): void;
+  list(params?: { threadId?: string; uncertainOnly?: boolean; limit?: number }): JournalEntryDTO[];
+  uncertain(): { readonly entry: JournalEntryDTO; readonly canonicalJson: string | null }[];
+  resolve(toolCallId: string, resolution: 'marked_done' | 'dismissed' | 'reconciled'): JournalEntryDTO | null;
+}
+
+export interface RuleStorePort {
+  create(projectId: string, pattern: RulePattern): PermissionRuleDTO;
+  find(projectId: string, pattern: RulePattern): PermissionRuleDTO | null;
+  get(id: string): PermissionRuleDTO | null;
+  list(projectId?: string): PermissionRuleDTO[];
+  delete(id: string): void;
+}
+
+export interface CheckpointCapture {
+  readonly id: string;
+  readonly fileCount: number;
+  readonly bytes: number;
+  readonly complete: boolean;
+}
+
+/** Captures state before a write; the adapter owns the snapshot directory and its metadata row. */
+export interface CheckpointPort {
+  capture(input: {
+    readonly folder: GrantedFolder;
+    readonly mode: { readonly kind: 'files'; readonly files: readonly string[] } | { readonly kind: 'folder' };
+    readonly reason: string;
+    readonly projectId: string | null;
+    readonly threadId: string;
+    readonly runId: string;
+    readonly signal: AbortSignal;
+  }): Promise<CheckpointCapture>;
+  recordAfter(checkpointId: string, absolutePath: string, sha256: string | null): Promise<void>;
+  get(checkpointId: string): CheckpointDTO | null;
+}
+
+/** What a thread may use, read fresh on every call (never cached across operations). */
+export interface ToolScope {
+  readonly projectId: string | null;
+  readonly agentId: string | null;
+  readonly folders: readonly GrantedFolder[];
+  readonly policy: AgentToolPolicy;
+}
+
+export interface ToolScopePort {
+  resolve(threadId: string): ToolScope;
+}

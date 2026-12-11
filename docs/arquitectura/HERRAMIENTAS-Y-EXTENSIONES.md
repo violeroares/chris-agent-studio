@@ -102,3 +102,7 @@ Notificaciones nativas de Windows (API de Electron) para: aprobación requerida,
 ## 11. Artefactos
 
 Tipos: Markdown, código, archivo y HTML interactivo (etapa R10, antes de la beta). Los HTML se renderizan en un `WebContentsView` o `iframe` **sandbox** con origen propio (`cas-artifact://<id>`), CSP estricta, sin Node, sin acceso a la red por defecto y sin acceso a la API del puente. Versionado por `artifact_versions`. Detalle de aislamiento en SEGURIDAD.md.
+
+## Estado R3 (hecho verificado)
+
+Herramientas nativas disponibles: `fs.list`, `fs.read_file`, `fs.search` (literal, JavaScript; cierra PV-12), `fs.write_file`, `fs.edit` (N1) y `terminal.run` (N2). El registro (`tools.list`) las muestra con nivel de confianza, efectos e idempotencia en la página «Herramientas». Conectores, MCP, habilidades y complementos siguen fuera de alcance (R9 en adelante). Ver ADR-054…064.

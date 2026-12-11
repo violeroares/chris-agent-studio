@@ -8,6 +8,7 @@ import type {
   InferenceLocation,
   MessageDTO,
   ModelEvent,
+  ModelMessage,
   ModelRef,
   ModelRequest,
   ProviderLocation,
@@ -40,6 +41,8 @@ import {
 } from '../ports';
 import type { StudioEventBus } from '../event-bus';
 import { ContextManager, type ContextPlan, type ContextPlanInput } from '../context/context-manager';
+import { estimateMessagesTokens } from '../context/tokens';
+import type { OfferedTools, ToolHost } from '../tools/tool-host';
 
 /** Default thread title when the caller does not provide one (data, not UI chrome; the renderer passes localized titles). */
 export const DEFAULT_THREAD_TITLE = 'New conversation';
@@ -78,6 +81,20 @@ export interface ConversationRuntimeOptions {
   readonly compactions?: CompactionStorePort;
   /** Instructions and memory that shape each thread's context. */
   readonly contextSources?: ContextSourcePort;
+  /** Tool execution (R3); without it no tools are ever offered to a model. */
+  readonly tools?: ToolHost;
+}
+
+/** Most model↔tool exchanges one run may chain, and calls honored per exchange. */
+export const MAX_TOOL_ROUNDS = 25;
+export const MAX_TOOL_CALLS_PER_ROUND = 8;
+/** Share of the context window a looping run may fill before it stops. */
+const TOOL_LOOP_WINDOW_SHARE = 0.95;
+
+interface PendingToolCall {
+  readonly id: string;
+  readonly name: string;
+  readonly arguments: string;
 }
 
 /** Mutable state of a run currently being executed (in-memory only). */
@@ -98,6 +115,13 @@ interface ActiveRunRecord {
   stopReason: StopReason | null;
   lastFlushAt: number;
   detachShutdown: (() => void) | null;
+  /** Tools offered for this run (fixed at start), null = none. */
+  readonly offered: OfferedTools | null;
+  /** Assistant tool requests and host results exchanged during this run. */
+  readonly toolMessages: ModelMessage[];
+  pendingCalls: PendingToolCall[];
+  /** Text produced since the last tool round (becomes part of the assistant request). */
+  roundText: string;
 }
 
 function iso(ms: number): string {
@@ -132,11 +156,13 @@ function contextInput(
   threadId: string,
   modelRef: ModelRef,
   resolved: ResolvedProvider,
+  offered: OfferedTools | null = null,
 ): ContextPlanInput {
   return {
     threadId,
     model: { modelRef, provider: resolved.provider, modelInfo: resolved.modelInfo },
     userMaxOutput: resolved.settings?.maxOutputTokens,
+    ...(offered !== null ? { tools: { preamble: offered.preamble, specTokens: offered.specTokens } } : {}),
   };
 }
 
@@ -144,7 +170,8 @@ function buildRequest(record: ActiveRunRecord, plan: ContextPlan): ModelRequest 
   const settings = record.resolved.settings;
   return {
     model: record.modelRef.modelId,
-    messages: plan.messages,
+    messages: record.toolMessages.length === 0 ? plan.messages : [...plan.messages, ...record.toolMessages],
+    ...(record.offered !== null ? { tools: record.offered.specs } : {}),
     ...(plan.maxOutputTokens !== undefined ? { maxOutputTokens: plan.maxOutputTokens } : {}),
     ...(settings?.temperature !== undefined ? { temperature: settings.temperature } : {}),
     ...(settings?.reasoningBudgetTokens !== undefined
@@ -210,6 +237,7 @@ export class ConversationRuntime {
   private readonly shutdownSignal: AbortSignal | undefined;
   private readonly partialFlushMs: number;
   private readonly context: ContextManager;
+  private readonly tools: ToolHost | null;
   private readonly activeRuns = new Map<string, ActiveRunRecord>();
   private disposed = false;
 
@@ -225,6 +253,7 @@ export class ConversationRuntime {
     this.clock = options.clock ?? SYSTEM_CLOCK;
     this.shutdownSignal = options.shutdownSignal;
     this.partialFlushMs = options.partialFlushMs ?? DEFAULT_PARTIAL_FLUSH_MS;
+    this.tools = options.tools ?? null;
     this.context = new ContextManager({
       messages: options.messages,
       compactions: options.compactions,
@@ -334,7 +363,8 @@ export class ConversationRuntime {
       );
     }
     const resolved = await this.providers.resolve(params.modelRef);
-    const input = contextInput(params.threadId, params.modelRef, resolved);
+    const offered = this.offerFor(params.threadId, resolved);
+    const input = contextInput(params.threadId, params.modelRef, resolved, offered);
     const preview = this.context.plan({ ...input, pendingText: params.text });
     // Rejected before persisting only when no compaction could make room.
     if (!preview.fits && (preview.fixedOverflow || !this.context.canCompact(params.threadId, params.text))) {
@@ -392,6 +422,10 @@ export class ConversationRuntime {
       stopReason: null,
       lastFlushAt: startedAt,
       detachShutdown: null,
+      offered,
+      toolMessages: [],
+      pendingCalls: [],
+      roundText: '',
     };
     this.attachShutdown(record);
     this.activeRuns.set(record.runId, record);
@@ -416,6 +450,14 @@ export class ConversationRuntime {
       runId: record.runId,
       userMessageId: persisted.userMessage.id,
     };
+  }
+
+  /** Tools for a thread: only for models that support them, within the project's grants. */
+  private offerFor(threadId: string, resolved: ResolvedProvider): OfferedTools | null {
+    if (this.tools === null || resolved.supportsTools !== true) {
+      return null;
+    }
+    return this.tools.offer(this.tools.scopeFor(threadId));
   }
 
   private assertUsable(): void {
@@ -483,17 +525,31 @@ export class ConversationRuntime {
         payload: { text: '', reasoning: '' },
       });
       record.stepId = step.id;
-      const request = await this.prepareRequest(record);
-      try {
-        await this.streamInto(record, request);
-      } catch (error) {
-        // CONTEXTO-Y-MEMORIA §6: one compaction and one retry on a real
-        // provider overflow, only while nothing has been shown to the user.
-        const retry = await this.recoverFromOverflow(record, error);
-        if (retry === null) {
-          throw error;
+      let request = await this.prepareRequest(record);
+      for (let round = 1; ; round += 1) {
+        record.pendingCalls = [];
+        try {
+          await this.streamInto(record, request);
+        } catch (error) {
+          // CONTEXTO-Y-MEMORIA §6: one compaction and one retry on a real
+          // provider overflow, only while nothing has been shown to the user.
+          const retry = round === 1 ? await this.recoverFromOverflow(record, error) : null;
+          if (retry === null) {
+            throw error;
+          }
+          await this.streamInto(record, retry);
         }
-        await this.streamInto(record, retry);
+        if (record.cancelRequested || signal.aborted || record.pendingCalls.length === 0 || this.tools === null) {
+          break;
+        }
+        if (round >= MAX_TOOL_ROUNDS) {
+          throw new DomainError('INVALID_REQUEST', 'tool round limit reached');
+        }
+        await this.runToolRound(record, round);
+        if (record.cancelRequested || signal.aborted) {
+          break;
+        }
+        request = await this.requestAfterTools(record);
       }
       if (record.cancelRequested || signal.aborted) {
         this.finalizeCancelled(record);
@@ -538,7 +594,7 @@ export class ConversationRuntime {
 
   /** Builds the request, compacting first when the context asks for it. */
   private async prepareRequest(record: ActiveRunRecord): Promise<ModelRequest> {
-    const input = contextInput(record.threadId, record.modelRef, record.resolved);
+    const input = contextInput(record.threadId, record.modelRef, record.resolved, record.offered);
     let plan = this.context.plan(input);
     if (plan.fixedOverflow) {
       // Compacting the history cannot free what instructions and pinned memory take.
@@ -576,7 +632,7 @@ export class ConversationRuntime {
     ) {
       return null;
     }
-    const input = contextInput(record.threadId, record.modelRef, record.resolved);
+    const input = contextInput(record.threadId, record.modelRef, record.resolved, record.offered);
     const compaction = await this.context.compact({
       ...input,
       signal: record.controller.signal,
@@ -589,12 +645,69 @@ export class ConversationRuntime {
     return plan.fits ? buildRequest(record, plan) : null;
   }
 
+  /**
+   * Executes the calls the model asked for, in order, and appends the
+   * assistant request plus the host's results to the run's exchange.
+   */
+  private async runToolRound(record: ActiveRunRecord, round: number): Promise<void> {
+    const host = this.tools;
+    if (host === null) {
+      return;
+    }
+    const calls = record.pendingCalls;
+    record.pendingCalls = [];
+    const roundText = record.roundText;
+    record.roundText = '';
+    const assistantParts: ModelMessage['parts'] = [
+      ...(roundText !== '' ? [{ type: 'text' as const, text: roundText }] : []),
+      ...calls.map((call) => ({ type: 'tool_call' as const, id: call.id, name: call.name, arguments: call.arguments })),
+    ];
+    const results: ModelMessage['parts'] = [];
+    for (const [index, call] of calls.entries()) {
+      let result: { text: string; isError: boolean };
+      if (record.cancelRequested || record.controller.signal.aborted) {
+        result = { text: 'The run was cancelled.', isError: true };
+      } else if (index >= MAX_TOOL_CALLS_PER_ROUND) {
+        result = { text: 'Too many tool calls in one step; this call was not executed.', isError: true };
+      } else {
+        result = await host.invoke({
+          runId: record.runId,
+          threadId: record.threadId,
+          call,
+          signal: record.controller.signal,
+        });
+      }
+      results.push({ type: 'tool_result', callId: call.id, name: call.name, text: result.text, isError: result.isError });
+    }
+    this.logger.log('debug', 'tool round finished', { runId: record.runId, round, calls: calls.length });
+    if (record.text !== '' && !record.text.endsWith('\n')) {
+      this.applyEvent(record, { type: 'text_delta', text: '\n\n' });
+      record.roundText = '';
+    }
+    record.toolMessages.push(
+      { role: 'assistant', parts: assistantParts.length > 0 ? assistantParts : [{ type: 'text', text: '' }] },
+      { role: 'tool', parts: results },
+    );
+  }
+
+  /** Next request of a looping run; stops it before the exchange outgrows the window. */
+  private async requestAfterTools(record: ActiveRunRecord): Promise<ModelRequest> {
+    const plan = this.context.plan(contextInput(record.threadId, record.modelRef, record.resolved, record.offered));
+    const window = plan.dto.contextWindow;
+    const extra = estimateMessagesTokens(record.toolMessages);
+    if (!plan.fits || (window !== null && plan.dto.estimatedInputTokens + extra > window * TOOL_LOOP_WINDOW_SHARE)) {
+      throw this.context.overflowError(plan, record.modelRef.modelId);
+    }
+    record.estimatedInputTokens = plan.dto.estimatedInputTokens + extra;
+    return buildRequest(record, plan);
+  }
+
   /** Context budget of a thread for a given model, without sending anything. */
   async getContextPlan(threadId: string, modelRef: ModelRef): Promise<ContextPlanDTO> {
     this.assertUsable();
     this.requireThread(threadId);
     const resolved = await this.providers.resolve(modelRef);
-    return this.context.plan(contextInput(threadId, modelRef, resolved)).dto;
+    return this.context.plan(contextInput(threadId, modelRef, resolved, this.offerFor(threadId, resolved))).dto;
   }
 
   /** "Compact now": summarizes older turns on user request. */
@@ -629,6 +742,7 @@ export class ConversationRuntime {
     switch (event.type) {
       case 'text_delta':
         record.text += event.text;
+        record.roundText += event.text;
         this.bus.emit('run.delta', {
           runId: record.runId,
           threadId: record.threadId,
@@ -663,6 +777,13 @@ export class ConversationRuntime {
       }
       case 'stop':
         record.stopReason = event.reason;
+        break;
+      case 'tool_call':
+        // Only collected when tools were offered; a call from a model that was
+        // not offered any is ignored, never executed.
+        if (record.offered !== null) {
+          record.pendingCalls.push({ id: event.id, name: event.name, arguments: event.arguments });
+        }
         break;
     }
   }
@@ -949,7 +1070,8 @@ export class ConversationRuntime {
       );
     }
     const resolved = await this.providers.resolve(run.modelRef);
-    const preview = this.context.plan(contextInput(run.threadId, run.modelRef, resolved));
+    const offered = this.offerFor(run.threadId, resolved);
+    const preview = this.context.plan(contextInput(run.threadId, run.modelRef, resolved, offered));
     if (!preview.fits && (preview.fixedOverflow || !this.context.canCompact(run.threadId))) {
       throw this.context.overflowError(preview, run.modelRef.modelId);
     }
@@ -971,6 +1093,10 @@ export class ConversationRuntime {
       stopReason: null,
       lastFlushAt: startedAt,
       detachShutdown: null,
+      offered,
+      toolMessages: [],
+      pendingCalls: [],
+      roundText: '',
     };
     // P2 (audit R1): the status/thread/active checks above ran before the
     // async provider resolve; meanwhile the run may have been resumed by

@@ -25,6 +25,7 @@ import {
   providersTestParamsSchema,
   providersUpsertParamsSchema,
   providersUpsertResultSchema,
+  modelsSetToolCallingParamsSchema,
 } from './providers';
 import {
   messageDtoSchema,
@@ -69,6 +70,34 @@ import {
   projectDocsListParamsSchema,
   projectDocsUpdateParamsSchema,
 } from './project-docs';
+import {
+  approvalsDecideParamsSchema,
+  approvalsListParamsSchema,
+  checkpointsCreateParamsSchema,
+  checkpointsListParamsSchema,
+  checkpointsRestoreParamsSchema,
+  journalListParamsSchema,
+  journalResolveParamsSchema,
+  permissionsListParamsSchema,
+  permissionsRevokeParamsSchema,
+  projectsSetFolderAccessParamsSchema,
+  APPROVALS_DECIDE_METHOD,
+  APPROVALS_LIST_METHOD,
+  CHECKPOINTS_CREATE_METHOD,
+  CHECKPOINTS_LIST_METHOD,
+  CHECKPOINTS_RESTORE_METHOD,
+  JOURNAL_LIST_METHOD,
+  JOURNAL_RESOLVE_METHOD,
+  PERMISSIONS_LIST_METHOD,
+  PERMISSIONS_REVOKE_METHOD,
+  PROJECTS_SET_FOLDER_ACCESS_METHOD,
+  TOOLS_LIST_METHOD,
+  TOOLS_STATUS_METHOD,
+  TOOL_CALLS_LIST_METHOD,
+  toolCallsListParamsSchema,
+  toolsListParamsSchema,
+  toolsStatusParamsSchema,
+} from './tools';
 import {
   compactionsListParamsSchema,
   contextCompactParamsSchema,
@@ -128,6 +157,9 @@ export const PROJECT_DOCS_DELETE_METHOD = 'projectDocs.delete';
 export const CONTEXT_GET_METHOD = 'context.get';
 export const CONTEXT_COMPACT_METHOD = 'context.compact';
 export const COMPACTIONS_LIST_METHOD = 'compactions.list';
+
+// R3 methods (tools, approvals, journal and checkpoints are in tools.ts).
+export const MODELS_SET_TOOL_CALLING_METHOD = 'models.setToolCalling';
 
 export const appInfoParamsSchema = z.object({}).strict();
 export const appInfoResultSchema = z.object({
@@ -363,6 +395,20 @@ export const METHOD_PARAMS_SCHEMAS = {
   [CONTEXT_GET_METHOD]: contextGetParamsSchema,
   [CONTEXT_COMPACT_METHOD]: contextCompactParamsSchema,
   [COMPACTIONS_LIST_METHOD]: compactionsListParamsSchema,
+  [MODELS_SET_TOOL_CALLING_METHOD]: modelsSetToolCallingParamsSchema,
+  [TOOLS_LIST_METHOD]: toolsListParamsSchema,
+  [TOOLS_STATUS_METHOD]: toolsStatusParamsSchema,
+  [TOOL_CALLS_LIST_METHOD]: toolCallsListParamsSchema,
+  [APPROVALS_LIST_METHOD]: approvalsListParamsSchema,
+  [APPROVALS_DECIDE_METHOD]: approvalsDecideParamsSchema,
+  [PERMISSIONS_LIST_METHOD]: permissionsListParamsSchema,
+  [PERMISSIONS_REVOKE_METHOD]: permissionsRevokeParamsSchema,
+  [JOURNAL_LIST_METHOD]: journalListParamsSchema,
+  [JOURNAL_RESOLVE_METHOD]: journalResolveParamsSchema,
+  [CHECKPOINTS_LIST_METHOD]: checkpointsListParamsSchema,
+  [CHECKPOINTS_CREATE_METHOD]: checkpointsCreateParamsSchema,
+  [CHECKPOINTS_RESTORE_METHOD]: checkpointsRestoreParamsSchema,
+  [PROJECTS_SET_FOLDER_ACCESS_METHOD]: projectsSetFolderAccessParamsSchema,
 } as const satisfies Record<string, z.ZodType>;
 
 export type KnownMethod = keyof typeof METHOD_PARAMS_SCHEMAS;

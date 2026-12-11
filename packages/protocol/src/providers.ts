@@ -123,8 +123,15 @@ export const providerModelSchema = modelInfoSchema.extend({
   /** User overrides of contextWindow/maxOutputTokens (MODELO-DATOS). */
   contextWindowOverride: z.number().int().positive().nullable(),
   maxOutputTokensOverride: z.number().int().positive().nullable(),
+  /** User decision on tool calling (R3); null = use what the provider kind implies. */
+  toolCallingOverride: z.boolean().nullable().default(null),
 });
 export type ProviderModel = z.infer<typeof providerModelSchema>;
+
+/** Whether a model may be offered tools; local and compatible models do not all support them. */
+export const modelsSetToolCallingParamsSchema = z
+  .object({ providerId: entityIdSchema, modelId: z.string().min(1).max(200), enabled: z.boolean().nullable() })
+  .strict();
 
 export const modelsListResultSchema = z.object({ models: z.array(providerModelSchema) });
 export const modelsRefreshParamsSchema = z.object({ providerId: entityIdSchema }).strict();

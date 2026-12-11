@@ -137,3 +137,21 @@ Procedimiento obligatorio de `PathGuard` para toda operación N1:
 ## 14. Pruebas de seguridad
 
 Path traversal y reparse points en Windows real (junction, symlink, mount point, hardlink, UNC, ADS, 8.3) incluida una carrera TOCTOU simulada; matriz de políticas y digests (un cambio mínimo invalida la aprobación); árbol de procesos (nietos terminados tras cancelar); límites de salida; fuzzing IPC; inspección de `webPreferences` y fuses en el binario empaquetado; corpus de prompt injection que verifica `ask/deny` por política; recuperación con `intent` sin `outcome`; SecretBroker inaccesible desde el renderer.
+
+## 15. Estado de implementación en R3 (hecho verificado)
+
+Implementado y probado (`packages/tools`, `packages/core/src/tools`, `apps/desktop/src/core-host/tool-host-security.test.ts`, `tools-integration.test.ts`, `e2e/tools.test.ts`):
+
+- `PathGuard` (§5 pasos 1–5 y 7): rechazo de UNC, dispositivo, ADS, nombres reservados y caracteres de control; resolución final con `realpath`; comparación canonizada sin distinguir mayúsculas; no se sigue symlink/junction fuera de la raíz; hardlinks sospechosos para escritura; exclusiones fijas y ubicaciones internas de la app.
+- §6: `operationDigest`, `allow_once` de un solo uso con caducidad de 10 min, recomprobación del digest y de la política tras aprobar y antes de ejecutar; reglas con patrón explícito creadas solo por el Core Host; sin reglas para operaciones sensibles.
+- §7/§8: `ProcessSupervisor` con tiempo máximo, tope de salida (1 MB), concurrencia y cancelación del árbol lanzado por la app.
+- §10: diario de intención/resultado, reconciliación de N1 y recuperación al arrancar; N2 incierta nunca se repite.
+- Una carpeta asociada a un proyecto concede **solo lectura**; subir a escritura requiere confirmación nativa (ADR-063).
+
+**Riesgos residuales aceptados en R3 (no se presentan como garantía):**
+
+1. **TOCTOU (§5 paso 6)**: Node no expone la ruta final de un handle abierto en Windows; la revalidación se hace por ruta antes y después de abrir y con escritura atómica + `expectedSha256`. Queda una ventana en la que un proceso local con los mismos permisos podría cambiar un enlace entre la comprobación y el uso. PV-16 sigue abierto para R14.
+2. **Sin Job Objects**: la cancelación usa `taskkill /T /F` sobre el árbol que la app lanzó; si el Core Host muere, el árbol puede sobrevivir.
+3. **N2 sin contención** (ADR-059): el terminal puede leer/escribir fuera de la carpeta concedida y usar la red. Restringir el cwd **no es un sandbox**.
+4. **Inyección de instrucciones**: el enmarcado de resultados (ADR-062) mitiga, no garantiza; la defensa real es que ninguna salida del modelo concede permisos.
+5. Los puntos de control son parciales en carpetas grandes (límites de ADR-058); las lecturas se limitan a 2 MB; la salida del terminal no se vuelca a archivo (tope de captura 1 MB); las reglas de sesión se pierden al reiniciar la app; `fs.search` es literal (ADR-060).

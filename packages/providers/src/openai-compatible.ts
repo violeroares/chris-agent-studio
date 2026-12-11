@@ -53,7 +53,13 @@ export interface OpenAICompatibleOptions {
 
 interface ChatMessage {
   readonly role: string;
-  readonly content: string;
+  readonly content: string | null;
+  readonly tool_call_id?: string;
+  readonly tool_calls?: readonly {
+    readonly id: string;
+    readonly type: 'function';
+    readonly function: { readonly name: string; readonly arguments: string };
+  }[];
 }
 
 /**
@@ -62,10 +68,75 @@ interface ChatMessage {
  * verbatim, letting internal roles leak into provider requests.
  */
 function toChatMessages(request: ModelRequest): ChatMessage[] {
-  return request.messages.map((message) => ({
-    role: message.role,
-    content: messageText(message),
+  const out: ChatMessage[] = [];
+  for (const message of request.messages) {
+    if (message.role === 'tool') {
+      for (const part of message.parts) {
+        if (part.type === 'tool_result') {
+          out.push({ role: 'tool', tool_call_id: part.callId, content: part.text });
+        }
+      }
+      continue;
+    }
+    const calls = message.parts.flatMap((part) =>
+      part.type === 'tool_call'
+        ? [{ id: part.id, type: 'function' as const, function: { name: part.name, arguments: part.arguments } }]
+        : [],
+    );
+    const text = messageText(message);
+    out.push({
+      role: message.role,
+      content: calls.length > 0 && text === '' ? null : text,
+      ...(calls.length > 0 ? { tool_calls: calls } : {}),
+    });
+  }
+  return out;
+}
+
+function toChatTools(request: ModelRequest): Record<string, unknown>[] | undefined {
+  if (request.tools === undefined || request.tools.length === 0) {
+    return undefined;
+  }
+  return request.tools.map((tool) => ({
+    type: 'function',
+    function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
   }));
+}
+
+/** Accumulates the fragments of streamed tool calls, keyed by their index. */
+type ToolCallAccumulator = Map<number, { id: string; name: string; arguments: string }>;
+
+function absorbToolCallDeltas(acc: ToolCallAccumulator, deltas: unknown): void {
+  if (!Array.isArray(deltas)) {
+    return;
+  }
+  for (const raw of deltas) {
+    if (raw === null || typeof raw !== 'object') {
+      continue;
+    }
+    const delta = raw as { index?: unknown; id?: unknown; function?: { name?: unknown; arguments?: unknown } };
+    const index = typeof delta.index === 'number' ? delta.index : 0;
+    const entry = acc.get(index) ?? { id: '', name: '', arguments: '' };
+    if (typeof delta.id === 'string' && delta.id !== '') entry.id = delta.id;
+    if (typeof delta.function?.name === 'string') entry.name += delta.function.name;
+    if (typeof delta.function?.arguments === 'string') entry.arguments += delta.function.arguments;
+    acc.set(index, entry);
+  }
+}
+
+function* flushToolCalls(acc: ToolCallAccumulator): Generator<ModelEvent> {
+  for (const [index, entry] of [...acc.entries()].sort((a, b) => a[0] - b[0])) {
+    if (entry.name === '') {
+      throw new DomainError('PROVIDER_UNAVAILABLE', 'Malformed tool call in the response');
+    }
+    yield {
+      type: 'tool_call',
+      id: entry.id !== '' ? entry.id : `call_${index}`,
+      name: entry.name,
+      arguments: entry.arguments,
+    };
+  }
+  acc.clear();
 }
 
 function mapFinishReason(reason: string): StopReason {
@@ -224,9 +295,11 @@ export class OpenAICompatibleProvider implements ModelProvider {
     if (isAborted(signal)) {
       throw cancelled('Run cancelled before start');
     }
+    const chatTools = toChatTools(request);
     const body = JSON.stringify({
       model: request.model,
       messages: toChatMessages(request),
+      ...(chatTools !== undefined ? { tools: chatTools } : {}),
       stream: true,
       stream_options: { include_usage: true },
       ...(request.maxOutputTokens !== undefined ? { max_tokens: request.maxOutputTokens } : {}),
@@ -238,6 +311,8 @@ export class OpenAICompatibleProvider implements ModelProvider {
     const watchdog = createStreamWatchdog(signal, this.timeouts);
     let generatedChars = 0;
     let stopSeen = false;
+    let toolCallsSeen = false;
+    const toolCalls: ToolCallAccumulator = new Map();
     try {
       const response = await this.send(
         '/chat/completions',
@@ -278,7 +353,10 @@ export class OpenAICompatibleProvider implements ModelProvider {
         }
         // Some compatible servers emit usage after finish_reason, so the stop
         // event is not necessarily the last one; keep consuming until [DONE].
-        for (const event of decodeChunk(message)) {
+        for (const event of decodeChunk(message, toolCalls)) {
+          if (event.type === 'tool_call') {
+            toolCallsSeen = true;
+          }
           if (event.type === 'stop') {
             if (!stopSeen) {
               watchdog.armTerminal();
@@ -297,13 +375,20 @@ export class OpenAICompatibleProvider implements ModelProvider {
           yield event;
         }
       }
-      if (!stopSeen && (!done || generatedChars === 0) && !isAborted(signal)) {
+      if (!stopSeen && toolCalls.size > 0 && done) {
+        // Servers that close with [DONE] and no finish_reason after tool calls.
+        for (const event of flushToolCalls(toolCalls)) {
+          toolCallsSeen = true;
+          yield event;
+        }
+      }
+      if (!stopSeen && (!done || (generatedChars === 0 && !toolCallsSeen)) && !isAborted(signal)) {
         throw new DomainError('PROVIDER_UNAVAILABLE', 'Stream ended before completion');
       }
       // Servers that signal completion only with [DONE] (no finish_reason) must
       // still terminate the event sequence with a stop event (contract).
       if (!stopSeen && done && !isAborted(signal)) {
-        yield { type: 'stop', reason: 'end_turn' };
+        yield { type: 'stop', reason: toolCallsSeen ? 'tool_use' : 'end_turn' };
       }
     } catch (error) {
       // A fired deadline is a TIMEOUT (the run fails, never succeeds); the
@@ -343,25 +428,38 @@ export class OpenAICompatibleProvider implements ModelProvider {
     if (parsed === null || typeof parsed !== 'object') {
       throw new DomainError('PROVIDER_UNAVAILABLE', 'Invalid completion response');
     }
-    const payload = parsed as { choices?: readonly { message?: { content?: unknown } }[]; error?: unknown };
+    const payload = parsed as {
+      choices?: readonly { message?: { content?: unknown; tool_calls?: unknown } }[];
+      error?: unknown;
+    };
     if (payload.error !== undefined && payload.error !== null) {
       const error = typeof payload.error === 'object' ? payload.error as Record<string, unknown> : {};
       throw mapProtocolError(error['code'], error['type'], 'response');
     }
     const choice = payload.choices?.[0];
     const content = choice?.message?.content;
-    if (typeof content !== 'string') {
+    const rawCalls = choice?.message?.tool_calls;
+    const hasCalls = Array.isArray(rawCalls) && rawCalls.length > 0;
+    if (typeof content !== 'string' && !hasCalls) {
       throw new DomainError('INTERNAL', 'Response without usable message content');
     }
-    if (content !== '') {
+    if (typeof content === 'string' && content !== '') {
       yield { type: 'text_delta', text: content };
+    }
+    if (hasCalls) {
+      const acc: ToolCallAccumulator = new Map();
+      absorbToolCallDeltas(
+        acc,
+        (rawCalls as unknown[]).map((call, index) => ({ index, ...(call as object) })),
+      );
+      yield* flushToolCalls(acc);
     }
     const usage = (parsed as { usage?: Record<string, unknown> }).usage;
     const usageEvent = toUsageEvent(usage);
     if (usageEvent !== null) {
       yield usageEvent;
     }
-    yield { type: 'stop', reason: 'end_turn' };
+    yield { type: 'stop', reason: hasCalls ? 'tool_use' : 'end_turn' };
   }
 
   async healthCheck(signal: AbortSignal): Promise<HealthResult> {
@@ -398,9 +496,10 @@ interface StreamDelta {
   readonly reasoning_content?: unknown;
   readonly reasoning?: unknown;
   readonly finish_reason?: unknown;
+  readonly tool_calls?: unknown;
 }
 
-function* decodeChunk(message: SseMessage): Generator<ModelEvent> {
+function* decodeChunk(message: SseMessage, toolCalls: ToolCallAccumulator): Generator<ModelEvent> {
   let parsed: unknown;
   try {
     parsed = JSON.parse(message.data);
@@ -432,9 +531,11 @@ function* decodeChunk(message: SseMessage): Generator<ModelEvent> {
     if (reasoning !== undefined && reasoning !== '') {
       yield { type: 'reasoning_delta', text: reasoning };
     }
+    absorbToolCallDeltas(toolCalls, streamDelta.tool_calls);
   }
   const finish = delta?.finish_reason;
   if (typeof finish === 'string') {
+    yield* flushToolCalls(toolCalls);
     yield { type: 'stop', reason: mapFinishReason(finish) };
   }
   const usageEvent = toUsageEvent((parsed as { usage?: unknown }).usage);

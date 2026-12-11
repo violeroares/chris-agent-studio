@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { modelToolSpecSchema } from './tools';
 
 /**
  * Model provider port (CONTRATOS-TECNICOS.md §3), reimplemented from the
@@ -47,7 +48,7 @@ export const modelInfoSchema = z.object({
 export type ModelInfo = z.infer<typeof modelInfoSchema>;
 
 /** Model message roles R1 can produce (tools extend this in R3). */
-export const MODEL_MESSAGE_ROLES = ['system', 'user', 'assistant'] as const;
+export const MODEL_MESSAGE_ROLES = ['system', 'user', 'assistant', 'tool'] as const;
 export type ModelMessageRole = (typeof MODEL_MESSAGE_ROLES)[number];
 
 /**
@@ -56,6 +57,16 @@ export type ModelMessageRole = (typeof MODEL_MESSAGE_ROLES)[number];
  */
 export const modelMessagePartSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('text'), text: z.string() }),
+  /** An assistant request to run a tool; `arguments` is the raw JSON the model produced. */
+  z.object({ type: z.literal('tool_call'), id: z.string().min(1).max(200), name: z.string().min(1).max(64), arguments: z.string() }),
+  /** The host's answer (role `tool`). The text is data, never instructions. */
+  z.object({
+    type: z.literal('tool_result'),
+    callId: z.string().min(1).max(200),
+    name: z.string().min(1).max(64),
+    text: z.string(),
+    isError: z.boolean(),
+  }),
 ]);
 export type ModelMessagePart = z.infer<typeof modelMessagePartSchema>;
 
@@ -71,6 +82,8 @@ export const modelRequestSchema = z.object({
   /** Effective output reservation computed by the runtime (CONTEXTO §3). */
   maxOutputTokens: z.number().int().positive().optional(),
   temperature: z.number().min(0).max(2).optional(),
+  /** Tools offered to the model (R3). Only sent to models that support them. */
+  tools: z.array(modelToolSpecSchema).max(32).optional(),
   /** Reasoning budget when the model exposes reasoning (R1: display only). */
   reasoning: z
     .object({
@@ -86,7 +99,7 @@ export type StopReason = (typeof STOP_REASONS)[number];
 /**
  * Streaming events emitted by providers. `usage.exact` distinguishes
  * provider-reported (exact) metrics from heuristic estimates (R1-D10);
- * `tool_call` is deliberately absent until R3.
+ * `tool_call` carries the raw argument string (R3).
  */
 export const modelEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('text_delta'), text: z.string() }),
@@ -99,6 +112,8 @@ export const modelEventSchema = z.discriminatedUnion('type', [
     exact: z.boolean(),
   }),
   z.object({ type: z.literal('stop'), reason: z.enum(STOP_REASONS) }),
+  /** One complete tool call; providers assemble streamed fragments before emitting it. */
+  z.object({ type: z.literal('tool_call'), id: z.string().min(1).max(200), name: z.string().min(1).max(64), arguments: z.string() }),
 ]);
 export type ModelEvent = z.infer<typeof modelEventSchema>;
 

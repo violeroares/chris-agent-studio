@@ -9,6 +9,7 @@ import {
   MESSAGES_LIST_METHOD,
   MODELS_LIST_METHOD,
   MODELS_REFRESH_METHOD,
+  MODELS_SET_TOOL_CALLING_METHOD,
   newEntityId,
   PROVIDERS_DELETE_METHOD,
   PROVIDERS_LIST_METHOD,
@@ -33,6 +34,7 @@ import {
   messagesListParamsSchema,
   modelsListParamsSchema,
   modelsRefreshParamsSchema,
+  modelsSetToolCallingParamsSchema,
   parseHttpUrl,
   providersDeleteParamsSchema,
   providersRemoveCredentialParamsSchema,
@@ -67,7 +69,8 @@ import {
   type SqlDriver,
 } from '@cas/persistence';
 import type { SecretChannel } from '../shared/secrets';
-import { createProviderRegistry, type ProviderFactory } from './provider-registry';
+import { createProviderRegistry, toolCallingSupport, type ProviderFactory } from './provider-registry';
+import { createToolsService, type WriteAccessConfirmer } from './tools-service';
 import { createSecretResolver } from './secrets';
 import type { FolderPicker } from './folders';
 import { createWorkspace } from './workspace-handlers';
@@ -132,6 +135,16 @@ export interface CoreHostServicesOptions {
   readonly providerFactory?: ProviderFactory;
   /** Native folder dialog (main). Without it no folder can be granted. */
   readonly pickFolder?: FolderPicker;
+  /**
+   * R3 tools. Without it no tool is ever offered to a model (tests that do not
+   * need them, and builds where the app data directory is unknown).
+   */
+  readonly tools?: {
+    readonly checkpointsDir: string;
+    readonly protectedRoots: readonly string[];
+    /** Native confirmation in main before a folder is raised to write access. */
+    readonly confirmWriteAccess?: WriteAccessConfirmer;
+  };
 }
 
 export interface CoreHostServices {
@@ -139,6 +152,8 @@ export interface CoreHostServices {
   readonly runtime: ConversationRuntime;
   readonly handlers: Record<string, RequestHandler>;
   readonly dispose: () => void;
+  /** Startup recovery of tool calls, approvals and the operation journal. */
+  readonly recoverTools: () => Promise<void>;
 }
 
 /**
@@ -190,9 +205,29 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     transaction: <T>(work: () => T): T => withTransaction(driver, work),
   };
   const workspace = createWorkspace(driver);
+  const toolsService =
+    options.tools === undefined
+      ? null
+      : createToolsService({
+          driver,
+          bus,
+          checkpointsDir: options.tools.checkpointsDir,
+          protectedRoots: options.tools.protectedRoots,
+          ...(options.tools.confirmWriteAccess !== undefined ? { confirmWriteAccess: options.tools.confirmWriteAccess } : {}),
+          ...(options.logger !== undefined ? { logger: options.logger } : {}),
+          ...(options.clock !== undefined ? { clock: options.clock } : {}),
+          toolSupport: async (modelRef) => {
+            const provider = providersRepo.get(modelRef.providerId);
+            if (provider === null) {
+              throw new DomainError('VALIDATION', `provider "${modelRef.providerId}" not found`);
+            }
+            return toolCallingSupport(provider.kind, modelsRepo.get(provider.id, modelRef.modelId));
+          },
+        });
   const runtime = new ConversationRuntime({
     compactions: workspace.compactions,
     contextSources: workspace.contextSources,
+    ...(toolsService !== null ? { tools: toolsService.host } : {}),
     threads: threadsRepo,
     messages: messagesRepo,
     runs: runsRepo,
@@ -293,6 +328,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     [THREADS_DELETE_METHOD]: (params) => {
       const parsed = threadsDeleteParamsSchema.parse(params ?? {});
       runtime.deleteThread(parsed.threadId);
+      toolsService?.host.rules.forgetThread(parsed.threadId);
       return { ok: true };
     },
     [MESSAGES_LIST_METHOD]: (params) => {
@@ -469,6 +505,13 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
       return { models: await discoverModels(parsed.providerId) };
     },
 
+    [MODELS_SET_TOOL_CALLING_METHOD]: (params) => {
+      const parsed = modelsSetToolCallingParamsSchema.parse(params ?? {});
+      modelsRepo.setToolCalling(parsed.providerId, parsed.modelId, parsed.enabled);
+      return { models: modelsRepo.list(parsed.providerId) };
+    },
+
+    ...(toolsService !== null ? toolsService.handlers() : {}),
     ...workspace.handlers({ runtime, bus, pickFolder: options.pickFolder ?? (async () => null) }),
   };
 
@@ -478,7 +521,16 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     handlers,
     dispose: () => {
       runtime.dispose();
+      if (toolsService !== null) {
+        void toolsService.dispose().catch(() => undefined);
+      }
       bus.clear();
+    },
+    recoverTools: async () => {
+      if (toolsService !== null) {
+        const outcome = await toolsService.recover();
+        options.logger?.log('debug', 'tool recovery finished', { ...outcome });
+      }
     },
   };
 }

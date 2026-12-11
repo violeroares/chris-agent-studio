@@ -23,6 +23,7 @@ describe('R2 contracts: agents', () => {
       role: '',
       instructions: '',
       modelRef: null,
+      toolPolicy: { files: true, terminal: true },
     });
   });
 

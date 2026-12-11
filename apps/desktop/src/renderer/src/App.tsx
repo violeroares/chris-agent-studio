@@ -1,3 +1,4 @@
+import { usePendingApprovals } from './components/tools/data';
 import {
   useCallback,
   useEffect,
@@ -193,6 +194,8 @@ export function App() {
   // sidebar dot). Copied from the cache only on membership transitions, so
   // streaming deltas never re-render the shell.
   const [liveThreadIds, setLiveThreadIds] = useState<ReadonlySet<string>>(new Set());
+  // R3: permission requests waiting for the user, wherever they appear.
+  const { count: pendingApprovals, threadIds: awaitingThreadIds } = usePendingApprovals(client);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [modelRef, setModelRef] = useState<ModelRef | null>(null);
   // R2: project and agent of the conversation being written.
@@ -1442,7 +1445,9 @@ export function App() {
   const appStyle = { '--sbw': `${sbWidth}px` } as CSSProperties;
 
   // «Generando» state of the open conversation (V2.4 h1 tag, B.3).
-  const conversationGenerating = activeThreadId !== null && liveThreadIds.has(activeThreadId);
+  const conversationAwaiting = activeThreadId !== null && awaitingThreadIds.has(activeThreadId);
+  // A run blocked on a permission request is waiting for the user, not generating.
+  const conversationGenerating = activeThreadId !== null && liveThreadIds.has(activeThreadId) && !conversationAwaiting;
 
   // Conversation header data (V2.4 R1 adaptive header): the top bar renders
   // the title, its menu and the rename/delete actions while a thread is open
@@ -1481,6 +1486,8 @@ export function App() {
           onOpenThread={openThread}
           onCreateThread={newConversation}
           onOpenSearch={openSearchModal}
+          pendingApprovals={pendingApprovals}
+          awaitingThreadIds={awaitingThreadIds}
         />
         <div
           className={`rz rz-v${resizing ? ' drag' : ''}`}
@@ -1509,6 +1516,7 @@ export function App() {
             onForward={goForward}
             conversation={conversationHeader}
             generating={conversationGenerating}
+            awaitingApproval={conversationAwaiting}
             bottomPanelOpen={bpOpen}
             contextPanelOpen={rpVisible}
             onToggleBottomPanel={toggleBp}

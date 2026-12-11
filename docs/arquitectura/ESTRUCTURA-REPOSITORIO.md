@@ -99,3 +99,5 @@ Turborepo o Nx se incorporan solo si los tiempos de CI lo justifican (ADR-003).
 - Código en inglés (identificadores, comentarios); documentación de producto en español; textos de interfaz en archivos de i18n.
 - Un archivo de pruebas junto a cada módulo (`*.test.ts`); pruebas de contrato en `packages/testing/contracts/`.
 - Errores tipados de `@cas/protocol/errors`; nunca `throw "string"`.
+
+> **R3**: se añade `packages/tools` (`@cas/tools`): herramientas nativas, `PathGuard`, `ProcessSupervisor` y puntos de control. Depende de `@cas/protocol` únicamente; `@cas/core` no lo importa (lo recibe por inyección desde el Core Host). Ver ADR-054.

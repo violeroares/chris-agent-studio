@@ -56,6 +56,7 @@ describe('R1 migrations', () => {
         '0008_r2_project_docs',
         '0009_r2_memory_rejections',
         '0010_r2_folders_read_only',
+        '0011_r3_tools_permissions',
       ]);
       for (const table of R1_TABLES) {
         expect(tableNames(driver)).toContain(table);
@@ -103,6 +104,7 @@ describe('R1 migrations', () => {
           '0008_r2_project_docs',
           '0009_r2_memory_rejections',
           '0010_r2_folders_read_only',
+          '0011_r3_tools_permissions',
         ]);
         const r1Settings = new SettingsRepository(r1);
         expect(r1Settings.get('theme')).toBe('dark');

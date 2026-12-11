@@ -2,6 +2,7 @@ import i18next, { type i18n as I18nextInstance } from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import { PROJECTED_EN, PROJECTED_ES } from './i18n-projected';
 import { WORKSPACE_EN, WORKSPACE_ES } from './i18n-workspace';
+import { TOOLS_EN, TOOLS_ES } from './i18n-tools';
 
 export type AppLanguage = 'es' | 'en' | 'auto';
 export type ResolvedLanguage = 'es' | 'en';
@@ -11,6 +12,7 @@ export const SEED_RESOURCES = {
     translation: {
       ...PROJECTED_ES,
       ...WORKSPACE_ES,
+      ...TOOLS_ES,
       create: 'Crear',
       search: 'Buscar',
       projects: 'Proyectos',
@@ -654,6 +656,7 @@ export const SEED_RESOURCES = {
     translation: {
       ...PROJECTED_EN,
       ...WORKSPACE_EN,
+      ...TOOLS_EN,
       create: 'Create',
       search: 'Search',
       projects: 'Projects',

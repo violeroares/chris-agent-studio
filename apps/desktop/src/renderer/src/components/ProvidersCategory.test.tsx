@@ -71,6 +71,7 @@ function makeModel(providerId: string, overrides: Partial<ProviderModel> = {}): 
     providerId,
     contextWindowOverride: null,
     maxOutputTokensOverride: null,
+    toolCallingOverride: null,
     ...overrides,
   };
 }

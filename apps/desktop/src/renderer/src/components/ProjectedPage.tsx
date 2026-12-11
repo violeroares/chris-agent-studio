@@ -10,6 +10,7 @@ import { MemoryPage } from './projected/MemoryPage';
 import { PluginsPage } from './projected/PluginsPage';
 import { ProjectsPage } from './projected/ProjectsPage';
 import { TasksPage } from './projected/TasksPage';
+import type { ToolsClient } from './tools/data';
 import type { DetailKind } from './projected/ui';
 
 type ProjectedRoute = Exclude<Route, 'inicio'>;
@@ -72,9 +73,9 @@ export function ProjectedPage({
       case 'memory':
         return <MemoryPage client={client} modelRef={modelRef} />;
       case 'approvals':
-        return <ApprovalsPage openSettings={() => openSettings('security')} />;
+        return <ApprovalsPage client={client as ToolsClient | null} openSettings={() => openSettings('security')} />;
       case 'tools':
-        return <ToolsPage openSettings={() => openSettings('tools')} />;
+        return <ToolsPage client={client as ToolsClient | null} openSettings={() => openSettings('tools')} />;
       case 'usage':
         return <UsagePage />;
       case 'activity':

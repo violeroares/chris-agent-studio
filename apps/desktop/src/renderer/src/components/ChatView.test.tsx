@@ -57,6 +57,7 @@ const model: ProviderModel = {
   source: 'provider_api',
   contextWindowOverride: null,
   maxOutputTokensOverride: null,
+  toolCallingOverride: null,
 };
 
 const MODEL_REF: ModelRef = { providerId: PROV_ID, modelId: model.id };
@@ -917,6 +918,7 @@ describe('ChatView — agent, project and context (R2)', () => {
     role: 'Analista',
     instructions: '',
     modelRef: MODEL_REF,
+    toolPolicy: { files: true, terminal: true },
     createdAt: TS,
     updatedAt: TS,
   };

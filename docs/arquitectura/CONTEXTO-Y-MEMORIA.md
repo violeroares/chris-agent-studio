@@ -123,3 +123,7 @@ Según el resultado se adopta, adapta o reescribe detrás del puerto `ContextMan
 - **Prefijo estable**: Basalt recuperó 158.965 tokens de caché en una segunda petición (ENTORNO-DESARROLLO.md §2). El orden del contexto (instrucciones → memoria fijada → resúmenes → historial reciente) no se reordena entre turnos para aprovechar cachés de prefijo de motores y proveedores.
 - **Motores que ajustan la salida** (*fit max tokens* de Basalt): la reserva adaptativa se mantiene, pero si el motor declara que ajusta la salida al espacio disponible, la app no rechaza la petición por reserva insuficiente; avisa y deja que el motor ajuste.
 - Limitaciones de E5 declaradas por el propio núcleo que la auditoría debe evaluar: estimación de tokens `ceil(chars/3)`, historial solo en memoria, concurrencia global (PLAN-INTEGRACION-NUCLEO.md §0).
+
+## Herramientas en el contexto (R3)
+
+Las definiciones de herramientas ofrecidas y el preámbulo que declara los resultados como datos no confiables entran en el mensaje de sistema y se miden como una sección propia (`tools`) del panel «Contexto y uso». Los argumentos y resultados de las llamadas de la ejecución en curso cuentan en la estimación; no se persisten como mensajes (la tabla `tool_calls` es la auditoría). Un resultado de herramienta nunca se promueve a memoria ni a instrucciones.

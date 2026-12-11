@@ -18,6 +18,7 @@
     "@cas/persistence": "workspace:*",
     "@cas/protocol": "workspace:*",
     "@cas/providers": "workspace:*",
+    "@cas/tools": "workspace:*",
     "@cas/ui": "workspace:*",
     "better-sqlite3": "^13.2.0",
     "i18next": "^27.2.11",

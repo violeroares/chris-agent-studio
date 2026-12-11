@@ -219,6 +219,54 @@ Consecuencias y límites: es una mitigación, no una garantía: un modelo puede 
 Decisión: el plan de contexto (`context.get`) añade `compactionThresholdPercent` (80 %, o `null` sin ventana declarada) y `lastCompactionAt`, ambos aditivos con valor por defecto `null`. El panel los muestra junto al desglose; la frescura de las cifras se toma del momento en que el renderer leyó la respuesta. No cambia el algoritmo de compactación ni se inventan cifras: sin datos de precio el costo es «—».
 Consecuencias: ajustar el umbral y las reservas desde el panel sigue deshabilitado («Ajustar presupuesto» es un control marcado como próximo).
 
+### ADR-054 — Paquete `@cas/tools` y composición de herramientas (R3)
+
+Decisión: las herramientas nativas (archivos, búsqueda, terminal), `PathGuard`, el clasificador de comandos, `ProcessSupervisor` y los puntos de control viven en `packages/tools` (puede usar E/S de Node). El `ToolHost`, el `PolicyEngine`, las reglas de permiso, el enmarcado de resultados y los puertos viven en `@cas/core` sin E/S: reciben las herramientas por inyección (`ToolDefinition`). `apps/desktop/src/core-host/tools-service.ts` es la raíz de composición. Los contratos (`ToolDefinition`, DTOs, métodos, esquemas Zod) están en `@cas/protocol`.
+Consecuencias: `@cas/core` sigue sin importar `electron` ni módulos de E/S; `pnpm deps:check` lo verifica.
+
+### ADR-055 — Autorización: política por defecto «preguntar», reglas solo del usuario (R3)
+
+Decisión: `evaluatePolicy` devuelve `deny` si no hay carpeta concedida vigente, la ruta sale de ella o se necesita escritura sobre una carpeta de solo lectura; `ask` por defecto (incluso lecturas) y para operaciones sensibles; `allow` solo si existe una regla creada por el usuario (de sesión en memoria por conversación, o «siempre» persistida por proyecto). Asociar una carpeta a un proyecto concede lectura, no operaciones. Las reglas las crea únicamente el Core Host a partir del `rulePattern` de la propia aprobación; el renderer envía solo `approvalId` y la decisión (esquemas `.strict()`). Las operaciones sensibles, los comandos destructivos y las que no son de solo lectura sobre N2 no admiten regla persistente.
+Consecuencias: ninguna salida del modelo, memoria, resumen o archivo puede conceder permisos.
+
+### ADR-056 — Aprobación ligada a `operationDigest`, de un solo uso (R3)
+
+Decisión: `operationDigest = sha256(canonicalJson({tool, version, trust, operation}))`. Una aprobación `allow_once` vale solo para ese digest, expira a los 10 minutos y se consume de forma atómica. Tras la aprobación y justo antes de ejecutar, el `ToolHost` vuelve a preparar la operación y a evaluar la política; si el digest cambió (archivo modificado, ruta que ahora resuelve a otro destino) la operación se rechaza con `OPERATION_CHANGED`.
+Consecuencias: no hay reutilización de aprobaciones; la ventana TOCTOU residual se documenta en SEGURIDAD §5.
+
+### ADR-057 — Diario de operaciones y recuperación (R3)
+
+Decisión: cada llamada escribe una fila de intención antes de ejecutar y una de resultado después (`tool_journal`). Es «incierta» si hay intención sin resultado o resultado `unknown`. Solo las N1 se reconcilian (hash del archivo); una N2 interrumpida nunca se adivina: queda `failed`/incierta y se muestra al usuario para resolverla. Al arrancar: aprobaciones pendientes → canceladas, llamadas pendientes → canceladas, en ejecución → `unknown`.
+
+### ADR-058 — Puntos de control antes de escribir (R3)
+
+Decisión: cada escritura de la herramienta de archivos guarda antes una instantánea de los archivos afectados (modo `files`); el terminal que puede modificar guarda una de la carpeta (modo `folder`). Límites: 5.000 archivos, 200 MB, 20 MB por archivo; retención de 50 por proyecto. Si no se puede crear el punto de control, la escritura se rechaza. La restauración es una operación explícita del usuario y se audita.
+Consecuencias: el punto de control es parcial en carpetas grandes (se informa con la advertencia `checkpoint_partial`).
+
+### ADR-059 — Terminal N2 sin contención (R3)
+
+Decisión: `terminal.run` es N2: corre con los permisos completos del usuario, sin aislamiento de sistema de archivos ni de red. Restringir el directorio de trabajo a una carpeta concedida **no** es un sandbox y la interfaz lo dice. Se lanza con `ProcessSupervisor` (tiempo máximo 120 s por defecto, 600 s tope, salida capturada ≤ 1 MB, concurrencia 4, cancelación con `taskkill /T /F` sobre el árbol que la app lanzó). Nunca se detienen procesos que la app no lanzó. No hay Job Objects en R3 (PV-16 parcial): si el Core Host muere, el árbol puede sobrevivir.
+
+### ADR-060 — Búsqueda de texto en JavaScript (cierra PV-12)
+
+Decisión: `fs.search` es una búsqueda literal en JavaScript sobre el árbol validado por `PathGuard` (archivos ≤ 1 MB, binarios omitidos, límites de resultados). No se empaqueta ripgrep. Consecuencias: sin expresiones regulares en R3; menos rendimiento en árboles enormes.
+
+### ADR-061 — Capacidad de herramientas por modelo (R3)
+
+Decisión: un modelo recibe herramientas solo si `toolCallingSupport` lo permite: ajuste del usuario → capacidades declaradas → proveedores `openai`/`anthropic` → si no, `unknown` y no se ofrecen hasta que el usuario lo active por modelo (`models.setToolCalling`). Una llamada de un modelo al que no se ofrecieron herramientas se ignora.
+
+### ADR-062 — Resultados de herramientas como datos no confiables (R3)
+
+Decisión: el resultado se entrega al modelo entre `<<tool-result TOKEN tool=… status=…>>` y `<<end-tool-result TOKEN>>` con un token aleatorio de 24 hex por llamada, tope de 24.000 caracteres (se guarda ≤ 8.000), y el prompt de sistema declara que su contenido es dato. Es una mitigación, no una garantía; la seguridad no depende de ella (ADR-055).
+
+### ADR-063 — Confirmación nativa para elevar a escritura (R3)
+
+Decisión: subir una carpeta de proyecto de lectura a escritura exige un diálogo nativo de `main` (canal de control del Core Host: `confirm-write-access` / `write-access-confirmed`); bajar a lectura no. El renderer no puede omitirlo. El preload no gana superficies.
+
+### ADR-064 — Bucle de herramientas dentro de la ejecución (R3)
+
+Decisión: `ConversationRuntime` itera hasta `MAX_TOOL_ROUNDS = 25` rondas y `MAX_TOOL_CALLS_PER_ROUND = 8`, con guarda de contexto al 95 % de la ventana. Los mensajes de herramienta viven solo durante la ejecución; la tabla `tool_calls` es la auditoría. La cancelación (`AbortSignal`) llega a la herramienta y al proceso hijo.
+
 ---
 
 ## Registro de decisiones de Chris (2026-12-09)

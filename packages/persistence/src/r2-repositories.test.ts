@@ -68,7 +68,7 @@ describe('R2 migrations', () => {
   it('upgrades an R1 database without losing conversations', async () => {
     const driver: SqlDriver = await createSqlDriver({ path: ':memory:' });
     try {
-      const r1 = CORE_MIGRATIONS.filter((migration) => !migration.id.includes('_r2_'));
+      const r1 = CORE_MIGRATIONS.filter((migration) => !/_r[23]_/.test(migration.id));
       migrate(driver, r1);
       driver.run(
         `INSERT INTO threads (id, mode, title, status, created_by, created_at, updated_at)

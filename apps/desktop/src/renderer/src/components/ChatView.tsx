@@ -38,6 +38,9 @@ import { appendLiveDelta, type LiveRunState } from '../live-runs';
 import { MarkdownBody } from '../markdown';
 import type { SettingsCategoryId } from '../settingsCategories';
 import { Home } from './Home';
+import { ApprovalCard } from './tools/ApprovalCard';
+import { useApprovals, useToolCalls, useToolsStatus } from './tools/data';
+import { ToolCallGroup } from './tools/ToolCallGroup';
 import { ConversationTools, type ConversationToolsProps } from './WorkspaceControls';
 import { AssignmentPills, ContextRing } from './workspace/composer';
 import { useAgents, useContextPlan, useProjects } from './workspace/data';
@@ -329,6 +332,17 @@ export function ChatView({
   const projects = useProjects(client).data?.projects ?? [];
   const { data: contextData, reload: reloadContext } = useContextPlan(client, threadId, modelRef);
   const [compacting, setCompacting] = useState(false);
+  // R3: tool activity of the conversation, pending approvals and tool availability.
+  const toolCalls = useToolCalls(client, threadId);
+  const pendingApprovals = useApprovals(threadId === null ? null : client, { status: 'pending', ...(threadId !== null ? { threadId } : {}) });
+  const toolsStatus = useToolsStatus(client, thread?.projectId ? threadId : null, modelRef);
+  const callsByRun = useMemo(() => {
+    const grouped = new Map<string, typeof toolCalls[number][]>();
+    for (const call of toolCalls) {
+      grouped.set(call.runId, [...(grouped.get(call.runId) ?? []), call]);
+    }
+    return grouped;
+  }, [toolCalls]);
 
   useEffect(() => {
     if (client === null) return undefined;
@@ -1093,6 +1107,7 @@ export function ChatView({
                       stopped={message.status === 'cancelled'}
                     />
                   )}
+                  {message.runId !== null && <ToolCallGroup calls={callsByRun.get(message.runId) ?? []} />}
                   <MarkdownBody text={message.text} />
                   {message.status === 'cancelled' && (
                     <div className="stopnote" role="status" data-testid={`stopped-${message.id}`}>
@@ -1139,6 +1154,13 @@ export function ChatView({
                 </article>
               ),
             )}
+            {[...callsByRun.entries()]
+              .filter(([runId]) => runId !== stream?.runId && !messageList.some((entry) => entry.runId === runId))
+              .map(([runId, calls]) => (
+                <article key={runId} className="msg msg-assistant" data-testid={`tool-only-${runId}`}>
+                  <ToolCallGroup calls={calls} />
+                </article>
+              ))}
             {stream !== null && (
               <article
                 className="msg msg-assistant msg-streaming"
@@ -1146,9 +1168,10 @@ export function ChatView({
                 aria-label={t('assistantResponse', { model: modelLabel(stream.ref) })}
                 aria-busy="true"
               >
+                <ToolCallGroup calls={callsByRun.get(stream.runId) ?? []} />
                 {stream.reasoning !== '' && <ReasoningFold text={stream.reasoning} live />}
                 {stream.text !== '' && <MarkdownBody text={stream.text} />}
-                {stream.text === '' && stream.reasoning === '' && (
+                {stream.text === '' && stream.reasoning === '' && !callsByRun.has(stream.runId) && (
                   <div className="gen-live" role="status">
                     <span className="spin" aria-hidden="true" />
                     {streamProviderName !== undefined
@@ -1235,6 +1258,27 @@ export function ChatView({
 
       <div className="composer-dock">
         <div className="dock-col">
+          {client !== null && (pendingApprovals.approvals?.length ?? 0) > 0 && (
+            <div className="chat-approvals" role="region" aria-label={t('r3_approvalWaiting')} data-testid="chat-approvals">
+              {pendingApprovals.approvals?.map((approval) => (
+                <ApprovalCard
+                  key={approval.id}
+                  client={client}
+                  approval={approval}
+                  projectName={projects.find((project) => project.id === approval.projectId)?.name}
+                  onDecided={pendingApprovals.reload}
+                />
+              ))}
+            </div>
+          )}
+          {toolsStatus !== undefined && (
+            <p className="tools-status" role="status" aria-label={t('r3_toolsStatusLabel')} data-testid="tools-status">
+              <Icon name={toolsStatus.available ? 'tools' : 'info'} size="xs" />
+              {toolsStatus.available
+                ? `${t('r3_toolsAvailable')}: ${[toolsStatus.files ? t('r3_toolsAvailableFiles') : null, toolsStatus.terminal ? t('r3_toolsAvailableTerminal') : null].filter((part) => part !== null).join(' · ')}`
+                : toolsStatus.reasons.map((reason) => t(`r3_unavailable_${reason}`)).join(' ')}
+            </p>
+          )}
           {interrupted !== null && interrupted.length > 0 && (
             <div className="chat-interrupted" role="status" data-testid="chat-interrupted">
               {interrupted.map((run) => (

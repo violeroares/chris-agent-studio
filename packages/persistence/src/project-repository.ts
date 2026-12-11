@@ -122,6 +122,12 @@ export class ProjectRepository {
     return this.require(projectId);
   }
 
+  /** Changing the level never creates a grant: only an existing folder of the project. */
+  setFolderAccess(projectId: string, folderId: string, access: FolderAccess): ProjectDTO {
+    this.driver.run('UPDATE project_folders SET access = ? WHERE id = ? AND project_id = ?', [access, folderId, projectId]);
+    return this.require(projectId);
+  }
+
   removeFolder(projectId: string, folderId: string): ProjectDTO {
     this.driver.run('DELETE FROM project_folders WHERE id = ? AND project_id = ?', [folderId, projectId]);
     return this.require(projectId);

@@ -4,6 +4,7 @@ import { Note, SwitchSoon } from './projected/ui';
 import {
   MODELS_LIST_METHOD,
   MODELS_REFRESH_METHOD,
+  MODELS_SET_TOOL_CALLING_METHOD,
   PROVIDERS_DELETE_METHOD,
   PROVIDERS_LIST_METHOD,
   PROVIDERS_REMOVE_CREDENTIAL_METHOD,
@@ -1350,6 +1351,22 @@ export function ProvidersCategory({
     );
   };
 
+  /** Tool calling is per model: the user decides where the provider cannot tell. */
+  const setToolCalling = async (provider: ProviderDTO, model: ProviderModel, value: string) => {
+    if (client === null) return;
+    setStatus(null);
+    try {
+      await client.request(MODELS_SET_TOOL_CALLING_METHOD, {
+        providerId: provider.id,
+        modelId: model.id,
+        enabled: value === 'on' ? true : value === 'off' ? false : null,
+      });
+      await loadProviders();
+    } catch (cause) {
+      setStatus({ text: t('opFailed', { detail: errorMessage(cause) }), tone: 'err' });
+    }
+  };
+
   const renderModelDetail = (provider: ProviderDTO, model: ProviderModel): ReactNode => {
     const isDefault =
       selectedModelRef !== null &&
@@ -1429,6 +1446,22 @@ export function ProvidersCategory({
             )}
           </dl>
           {model.capabilities.includes('vision') && <p className="set-row-desc muted">{t('providerVisionClientHelp')}</p>}
+        </section>
+
+        <section className="set-section" data-testid="prov-model-tools">
+          <h4 className="set-section-title">{t('r3_modelTools')}</h4>
+          <p className="set-row-desc muted">{t('r3_modelToolsHelp')}</p>
+          <select
+            className="sel"
+            data-testid="prov-model-tools-select"
+            aria-label={t('r3_toolsModelLabel', { model: model.displayName })}
+            value={model.toolCallingOverride === null ? 'auto' : model.toolCallingOverride ? 'on' : 'off'}
+            onChange={(event) => void setToolCalling(provider, model, event.target.value)}
+          >
+            <option value="auto">{t('r3_toolsAuto')}</option>
+            <option value="on">{t('r3_toolsOn')}</option>
+            <option value="off">{t('r3_toolsOff')}</option>
+          </select>
         </section>
 
         <section className="set-section" data-testid="prov-model-projected-settings">

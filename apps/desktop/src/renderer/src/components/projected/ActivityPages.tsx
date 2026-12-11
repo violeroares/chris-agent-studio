@@ -3,6 +3,9 @@ import { useTranslation } from 'react-i18next';
 import { Icon, type IconName } from '../icons';
 import { SectionTabs } from '../SectionTabs';
 import { SettingsRow } from '../SettingsRow';
+import { toolsListResultSchema, TOOLS_LIST_METHOD } from '@cas/protocol';
+import { useRemote } from '../workspace/data';
+import type { ToolsClient } from '../tools/data';
 import { Chips, Ghost, NA, Note, PageHeader, SelectSoon, Soon, SwitchSoon } from './ui';
 
 const PERIODS = ['projectedToday', 'projectedWeek', 'projectedMonth'] as const;
@@ -74,18 +77,53 @@ export function UsagePage() {
 
 const TOOLS: readonly (readonly [IconName, string, string])[] = [
   ['globe', 'setWebSearch', 'v24_toolWebHelp'],
-  ['terminal', 'v24_terminalTool', 'v24_toolTerminalHelp'],
   ['app', 'v24_browserTool', 'v24_toolBrowserHelp'],
   ['cursor', 'v24_computerTool', 'v24_toolComputerHelp'],
 ];
 
-export function ToolsPage({ openSettings }: { openSettings: () => void }) {
+const NO_PARAMS = {};
+
+function Registry({ client }: { client: ToolsClient | null }) {
+  const { t } = useTranslation();
+  const tools = useRemote(client, TOOLS_LIST_METHOD, NO_PARAMS, toolsListResultSchema);
+  return (
+    <section aria-labelledby="registry-title" data-testid="tool-registry">
+      <h2 className="sec" id="registry-title">
+        {t('r3_registryTitle')}
+      </h2>
+      <p className="muted">{t('r3_registryIntro')}</p>
+      <div className="list">
+        {tools.data?.tools.map((tool) => (
+          <div className="li" key={tool.name} data-testid={`registry-${tool.name}`}>
+            <span className="tile">
+              <Icon name={tool.group === 'terminal' ? 'terminal' : 'folder'} />
+            </span>
+            <span className="grow">
+              <span className="t mono">{tool.name}</span>
+              <span className="s">{tool.description}</span>
+              <span className="s">
+                {tool.effects.map((effect) => t(`r3_effect_${effect}`)).join(' · ')} · {t(tool.idempotent ? 'r3_idempotent' : 'r3_notIdempotent')}
+              </span>
+            </span>
+            <span className={`tag ${tool.trustLevel === 'N2' ? 'warn' : 'info'}`} title={t(tool.trustLevel === 'N2' ? 'r3_n2Help' : 'r3_n1Help')}>
+              {t(tool.trustLevel === 'N2' ? 'r3_n2' : 'r3_n1')}
+            </span>
+          </div>
+        ))}
+      </div>
+      {tools.error !== undefined && <p className="note err" role="alert">{tools.error}</p>}
+      <Note icon="shield" text="r3_registryNote" />
+    </section>
+  );
+}
+
+export function ToolsPage({ openSettings, client = null }: { openSettings: () => void; client?: ToolsClient | null }) {
   const { t } = useTranslation();
   return (
     <div className="page">
       <PageHeader
         title="projectedTools"
-        description="v24_toolsIntro"
+        description="r3_toolsIntro"
         actions={
           <button type="button" className="btn sec" onClick={openSettings}>
             <Icon name="sliders" size="sm" />
@@ -93,6 +131,7 @@ export function ToolsPage({ openSettings }: { openSettings: () => void }) {
           </button>
         }
       />
+      <Registry client={client} />
       <div className="list">
         {TOOLS.map(([icon, name, help]) => (
           <div className="li" key={name}>

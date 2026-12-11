@@ -28,9 +28,19 @@ export function estimateTokens(text: string): number {
   return Math.ceil(prose / CHARS_PER_ESTIMATED_TOKEN + code / CHARS_PER_ESTIMATED_CODE_TOKEN + cjk);
 }
 
+/** Text of a message including what tools add (call arguments and results). */
+function fullText(message: ModelMessage): string {
+  let extra = '';
+  for (const part of message.parts) {
+    if (part.type === 'tool_call') extra += `${part.name}${part.arguments}`;
+    else if (part.type === 'tool_result') extra += part.text;
+  }
+  return extra === '' ? messageText(message) : `${messageText(message)}${extra}`;
+}
+
 export function estimateMessagesTokens(messages: readonly ModelMessage[]): number {
   return messages.reduce(
-    (total, message) => total + estimateTokens(messageText(message)) + MESSAGE_OVERHEAD_TOKENS,
+    (total, message) => total + estimateTokens(fullText(message)) + MESSAGE_OVERHEAD_TOKENS,
     0,
   );
 }
