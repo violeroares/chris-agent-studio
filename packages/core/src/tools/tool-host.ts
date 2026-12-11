@@ -72,6 +72,19 @@ export interface OfferedTools {
   readonly specTokens: number;
 }
 
+const MAX_PREPARE_ATTEMPTS = 3;
+
+type StablePrepare =
+  | { readonly kind: 'ok'; readonly scope: ToolScope; readonly prepared: PreparedOperation }
+  | { readonly kind: 'disabled' }
+  | { readonly kind: 'unstable' };
+
+/** Everything in a scope that can make an operation lawful or not; compared, never trusted stale. */
+function scopeFingerprint(scope: ToolScope): string {
+  const folders = [...scope.folders].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return JSON.stringify([scope.projectId, scope.agentId, scope.policy, folders]);
+}
+
 interface Waiter {
   readonly settle: () => void;
 }
@@ -222,11 +235,16 @@ export class ToolHost {
     if (params.signal.aborted) {
       return finish('cancelled', 'CANCELLED', 'The run was cancelled.', true);
     }
-    const scope = this.scopes.resolve(params.threadId);
-    if (!scope.policy[tool.group]) {
-      return finish('denied', 'TOOL_DISABLED', 'This tool is disabled for the current agent.', true);
-    }
-
+    // Authorization flow (ADR-052/055, SEGURIDAD §6). Every `await` below can outlive the state that
+    // was read before it, so nothing read before an await is trusted after it:
+    //   1. prepare + policy        -> `prepareStable` re-reads the scope after every prepare
+    //   2. ask the user (if needed)
+    //   3. prepare again           -> same, then digest comparison
+    //   4. early revalidation      -> no side effects yet (cheap exit before the checkpoint)
+    //   5. checkpoint capture      -> the only await between 4 and the commit
+    //   6. COMMIT (synchronous)    -> revalidate against the state in force right now, spend the
+    //                                 approval, activate the reusable rule, write the journal intent
+    //                                 and start `tool.execute`
     const contextFor = (current: ToolScope) => ({
       runId: params.runId,
       threadId: params.threadId,
@@ -236,12 +254,19 @@ export class ToolHost {
       signal: params.signal,
     });
 
-    let prepared: PreparedOperation;
+    let stable: StablePrepare;
     try {
-      prepared = await tool.prepare(raw, contextFor(scope));
+      stable = await this.prepareStable(tool, raw, params, contextFor);
     } catch (error) {
       return this.failFromError(error, finish, 'prepare');
     }
+    if (stable.kind === 'disabled') {
+      return finish('denied', 'TOOL_DISABLED', 'This tool is disabled for the current agent.', true);
+    }
+    if (stable.kind === 'unstable') {
+      return finish('failed', 'OPERATION_CHANGED', 'The permissions changed repeatedly while the operation was prepared; nothing was executed.', true);
+    }
+    const { scope, prepared } = stable;
     const digest = operationDigest(this.hash, tool, prepared.canonical);
     this.update(row.id, { view: prepared.view, operationDigest: digest });
 
@@ -271,51 +296,120 @@ export class ToolHost {
       grantedApproval = outcome.approval;
     }
 
-    // The world may have changed while the user decided (or between prepare and
-    // now): prepare again, compare the digest, re-read the grants, then spend
-    // the approval. Any difference stops the operation (SEGURIDAD §6).
-    const freshScope = this.scopes.resolve(params.threadId);
-    // The agent's tool policy may have changed while the request waited: a previous or
-    // pending approval never outranks the policy in force now. Nothing has run yet.
-    if (!freshScope.policy[tool.group]) {
-      if (approvalId !== null) this.approvals.consume(approvalId);
-      return finish('denied', 'TOOL_DISABLED', 'This tool was disabled for the agent before it could run; nothing was executed.', true);
-    }
-    let fresh: PreparedOperation;
+    // The world may have changed while the user decided: prepare again (against the scope in
+    // force after that wait), compare the digest, then revalidate. Any difference stops the operation.
+    let again: StablePrepare;
     try {
-      fresh = await tool.prepare(raw, contextFor(freshScope));
+      again = await this.prepareStable(tool, raw, params, contextFor);
     } catch (error) {
       return this.failFromError(error, finish, 'prepare');
     }
-    if (operationDigest(this.hash, tool, fresh.canonical) !== digest) {
+    if (again.kind !== 'ok') {
+      if (approvalId !== null) this.approvals.consume(approvalId);
+      return again.kind === 'disabled'
+        ? finish('denied', 'TOOL_DISABLED', 'This tool was disabled for the agent before it could run; nothing was executed.', true)
+        : finish('failed', 'OPERATION_CHANGED', 'The permissions changed repeatedly while the operation was prepared; nothing was executed.', true);
+    }
+    if (operationDigest(this.hash, tool, again.prepared.canonical) !== digest) {
+      if (approvalId !== null) this.approvals.consume(approvalId);
       return finish('failed', 'OPERATION_CHANGED', 'The target changed after it was prepared; nothing was executed.', true);
     }
-    const recheck = evaluatePolicy({
-      classification: fresh.classification,
-      folders: freshScope.folders,
-      rules: this.rules.lookupFor(params.threadId, freshScope.projectId),
-    });
-    if (recheck.kind === 'deny') {
-      return finish('denied', recheck.code, `Denied: ${recheck.reason}.`, true);
+    if (grantedApproval !== null && grantedApproval.projectId !== again.scope.projectId) {
+      this.approvals.consume(grantedApproval.id);
+      return finish('failed', 'OPERATION_CHANGED', 'The project of this conversation changed while the request waited; nothing was executed.', true);
     }
-    if (approvalId !== null) {
-      if (!this.approvals.consume(approvalId)) {
-        return finish('denied', 'APPROVAL_MISMATCH', 'The approval was already used or is no longer valid.', true);
-      }
-    } else if (recheck.kind !== 'allow') {
-      return finish('denied', 'POLICY_DENIED', 'The permission rule that covered this operation no longer applies.', true);
-    }
-    if (params.signal.aborted) {
-      return finish('cancelled', 'CANCELLED', 'The run was cancelled.', true);
-    }
-    // Point of commitment: everything was revalidated and the approval is spent. Only now does a
-    // "session"/"always" choice become a reusable rule. There is no await between the last check
-    // and the activation, so nothing can interleave; if the process dies earlier, no rule exists.
-    if (grantedApproval !== null) {
-      this.activateRule(grantedApproval);
+    const early = this.revalidate({ params, tool, basis: again.scope, prepared: again.prepared, approvalId, commit: false, finish });
+    if (early !== null) {
+      return early;
     }
 
-    return this.execute({ params, tool, prepared: fresh, digest, scope: freshScope, rowId: row.id, approvalId, token, finish });
+    return this.execute({
+      params,
+      tool,
+      prepared: again.prepared,
+      digest,
+      scope: again.scope,
+      rowId: row.id,
+      approvalId,
+      grantedApproval,
+      token,
+      finish,
+    });
+  }
+
+  /**
+   * Prepares the operation against a scope and proves the scope did not change while `prepare` was
+   * awaited; if it did, it prepares again (bounded). The returned scope is the one the prepared
+   * operation is based on, and it was read synchronously right after the last await.
+   */
+  private async prepareStable(
+    tool: ToolDefinition,
+    raw: unknown,
+    params: InvokeParams,
+    contextFor: (scope: ToolScope) => Parameters<ToolDefinition['prepare']>[1],
+  ): Promise<StablePrepare> {
+    for (let attempt = 0; attempt < MAX_PREPARE_ATTEMPTS; attempt += 1) {
+      const scope = this.scopes.resolve(params.threadId);
+      if (!scope.policy[tool.group]) {
+        return { kind: 'disabled' };
+      }
+      const prepared = await tool.prepare(raw, contextFor(scope));
+      if (scopeFingerprint(this.scopes.resolve(params.threadId)) === scopeFingerprint(scope)) {
+        return { kind: 'ok', scope, prepared };
+      }
+    }
+    return { kind: 'unstable' };
+  }
+
+  /**
+   * Synchronous revalidation of everything that can be revoked from outside: the agent's tool
+   * policy, the granted folders, the project, and the permission rules. With `commit` it also
+   * spends the approval. It is called twice: early (no side effects yet) and at the commit point.
+   */
+  private revalidate(input: {
+    params: InvokeParams;
+    tool: ToolDefinition;
+    basis: ToolScope;
+    prepared: PreparedOperation;
+    approvalId: string | null;
+    commit: boolean;
+    finish: (status: ToolCallDTO['status'], code: ToolErrorCode | null, message: string, isError: boolean, extra?: { view?: ToolCallDTO['view']; checkpointId?: string | null }) => InvokeResult;
+    checkpointId?: string | null;
+  }): InvokeResult | null {
+    const { params, tool, basis, prepared, approvalId, finish } = input;
+    const extra = input.checkpointId === undefined ? {} : { checkpointId: input.checkpointId };
+    const spend = (): void => {
+      if (approvalId !== null) this.approvals.consume(approvalId);
+    };
+    if (params.signal.aborted) {
+      spend();
+      return finish('cancelled', 'CANCELLED', 'The run was cancelled.', true, extra);
+    }
+    const current = this.scopes.resolve(params.threadId);
+    if (!current.policy[tool.group]) {
+      spend();
+      return finish('denied', 'TOOL_DISABLED', 'This tool was disabled for the agent before it could run; nothing was executed.', true, extra);
+    }
+    if (scopeFingerprint(current) !== scopeFingerprint(basis)) {
+      spend();
+      return finish('failed', 'OPERATION_CHANGED', 'The folders or permissions changed after the operation was prepared; nothing was executed.', true, extra);
+    }
+    const check = evaluatePolicy({
+      classification: prepared.classification,
+      folders: current.folders,
+      rules: this.rules.lookupFor(params.threadId, current.projectId),
+    });
+    if (check.kind === 'deny') {
+      spend();
+      return finish('denied', check.code, `Denied: ${check.reason}.`, true, extra);
+    }
+    if (approvalId === null && check.kind !== 'allow') {
+      return finish('denied', 'POLICY_DENIED', 'The permission rule that covered this operation no longer applies.', true, extra);
+    }
+    if (input.commit && approvalId !== null && !this.approvals.consume(approvalId)) {
+      return finish('denied', 'APPROVAL_MISMATCH', 'The approval was already used or is no longer valid.', true, extra);
+    }
+    return null;
   }
 
   private async execute(input: {
@@ -326,6 +420,7 @@ export class ToolHost {
     scope: ToolScope;
     rowId: string;
     approvalId: string | null;
+    grantedApproval: ApprovalDTO | null;
     token: string;
     finish: (status: ToolCallDTO['status'], code: ToolErrorCode | null, message: string, isError: boolean, extra?: { view?: ToolCallDTO['view']; checkpointId?: string | null }) => InvokeResult;
   }): Promise<InvokeResult> {
@@ -363,6 +458,18 @@ export class ToolHost {
         // A write whose undo cannot be guaranteed does not run silently.
         return finish('failed', 'TOOL_FAILED', 'A checkpoint could not be created, so the operation was not executed.', true);
       }
+    }
+    // COMMIT. Synchronous from here to the call of `tool.execute`: the state is read again, the
+    // approval is spent and the reusable rule is activated against what is in force right now.
+    // Core Host state (rules, grants, agent policy) lives in one process with a synchronous
+    // SQLite driver, so nothing of it can change inside this block. It does not cover the file
+    // system, which other programs can change at any time (TOCTOU, SEGURIDAD §15).
+    const denied = this.revalidate({ params, tool, basis: scope, prepared, approvalId: input.approvalId, commit: true, finish, checkpointId });
+    if (denied !== null) {
+      return denied;
+    }
+    if (input.grantedApproval !== null) {
+      this.activateRule(input.grantedApproval);
     }
     this.journal.appendIntent({
       runId: params.runId,

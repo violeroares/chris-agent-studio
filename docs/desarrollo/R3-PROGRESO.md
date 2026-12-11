@@ -87,6 +87,33 @@ Validación: `check` verde (97 archivos, 1.218 pruebas, 1 omitida), `build` verd
 
 La verificación independiente (Codex) se repetirá solo sobre H2.2 y H3.2.
 
+## Tercera verificación independiente (Codex) sobre `8474f6b` (2026-12-11)
+
+Resultado: H1, H3 y H3.2 **aprobados**; H2.2 todavía bloqueante (**H2.3**: ventana residual). Más una observación de interfaz sobre H3. H1 y H3 no se reabren (lógica de restauración sin cambios).
+
+**Causa raíz de H2.3.** `invoke` leía la política del agente y las carpetas **antes** de `await tool.prepare` y seguía usando esa lectura después: la decisión inicial usaba el alcance anterior a la preparación; tras la aprobación se releía el alcance, pero la segunda preparación se esperaba con ese alcance y la comprobación posterior usaba carpetas capturadas sin volver a consultar la política. Con el digest intacto, una herramienta deshabilitada o una carpeta revocada/degradada *durante* `prepare` no impedía consumir la aprobación, activar la regla ni ejecutar. Las pruebas de H2.2 cambiaban el estado antes de responder a la aprobación y no cubrían esta ventana. Había además otra espera posterior al compromiso: la captura del punto de restauración (`checkpoints.capture`).
+
+**Flujo anterior → corregido.**
+
+| Paso | Antes | Ahora |
+|---|---|---|
+| 1. prepare + decisión | alcance leído antes del `await` | `prepareStable`: lee el alcance, prepara, vuelve a leerlo; si cambió (política, proyecto, carpetas) prepara de nuevo (máx. 3) y si no se estabiliza deniega (`OPERATION_CHANGED`); si la herramienta está deshabilitada deniega (`TOOL_DISABLED`) |
+| 2. pedir aprobación | igual | igual (la aprobación queda ligada a proyecto y `operationDigest`) |
+| 3. segunda preparación | con alcance leído antes del `await` | `prepareStable` otra vez, comparación de digest y del proyecto de la aprobación |
+| 4. revalidación temprana | solo digest y carpetas | `revalidate` síncrona: cancelación, política del agente, huella del alcance, `evaluatePolicy` con reglas vigentes. Sin efectos laterales |
+| 5. captura del punto de restauración | tras consumir la aprobación y activar la regla | antes del compromiso (única espera entre 4 y 6) |
+| 6. **compromiso** | repartido (consumo y regla antes de la captura) | un único tramo síncrono en `execute`: `revalidate` con consumo de aprobación → `activateRule` → intención del diario → llamada a `tool.execute` |
+
+**Inventario de esperas** y garantía: (a) `tool.prepare` #1 y #2 → alcance releído y comparado tras cada una; (b) espera de la decisión del usuario → todo se repite después; (c) `checkpoints.capture` → el compromiso es posterior y revalida de nuevo; (d) `tool.execute` → ya comprometido (no hay aprobación ni regla pendientes de efecto). Las revocaciones posteriores al compromiso no deshacen una operación en curso (se cancela con la señal de aborto).
+
+**Punto exacto de compromiso**: en `ToolHost.execute`, desde `revalidate({ commit: true })` hasta la llamada a `tool.execute`, sin `await` intermedio. Qué cubre y qué no: el estado propio del Core Host (reglas, concesiones, política del agente) vive en un único proceso con un driver SQLite síncrono, así que no cambia dentro de ese tramo; no se afirma nada sobre el sistema de archivos, que otros programas pueden cambiar en cualquier momento (TOCTOU, SEGURIDAD §15), ni sobre la ejecución ya iniciada. Si la validación del compromiso deniega tras la captura, queda un punto de restauración sin cambios asociados (restaurarlo no modifica nada). No se introducen bloqueos globales.
+
+**Pruebas deterministas** (`tool-host-security.test.ts`, barrera asíncrona dentro de `tool.prepare`, sin sleeps): deshabilitar la herramienta / revocar la carpeta / degradarla a solo lectura mientras la segunda preparación está suspendida, con `allow_once`, `allow_session` y `allow_always` (9 casos: nada se ejecuta, no queda regla, aprobación gastada, sin intención en el diario); deshabilitar durante la primera preparación (ni se pregunta); regla permanente y de sesión revocadas durante la preparación (`POLICY_DENIED`); cancelación durante la preparación; alcance que cambia en cada preparación (`OPERATION_CHANGED`); cambio de proyecto durante la espera; política desactivada durante la captura del punto de restauración; flujo legítimo sin cambios (la regla se crea solo al comprometer). Comprobado que 13 de ellas fallan con el código anterior.
+
+**Validación**: `check` verde (97 archivos, 1.235 pruebas, 1 omitida), `build` verde y `test:e2e` verde (46, 1 omitida), una ejecución de cada una.
+
+**Diálogo de restauración.** Los puntos por archivo (`fs.*`) conservan el texto y la casilla de forzar, ahora mencionando los estados no verificables; los de carpeta completa (terminal y manual) muestran una advertencia propia —sobrescriben los archivos modificados después de la instantánea, incluidos los cambiados por el usuario u otro programa, no se puede deshacer, los archivos nuevos no se eliminan— y no ofrecen la casilla (no tiene efecto en ese modo). Textos en es/en; no se toca el motor de restauración.
+
 ## Correcciones UX de cierre (2026-12-11)
 
 | ID | Corrección |

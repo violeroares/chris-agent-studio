@@ -40,12 +40,17 @@ interface World {
   trust: 'N1' | 'N2';
   /** Classify like terminal.run: a reusable `command` rule instead of a file rule. */
   command: { needsWrite: boolean; shell: 'powershell' | 'cmd'; timeoutSeconds: number } | null;
+  /** Number of `prepare` calls so far, and a barrier a test can hold one of them on. */
+  prepares: number;
+  gate: ((call: number) => Promise<void>) | null;
+  /** When set, the operation needs a restore point and its capture waits on this barrier. */
+  captureGate: (() => Promise<void>) | null;
 }
 
 async function build(overrides: Partial<World> = {}, ttlMs = 60_000) {
   const driver: SqlDriver = await createSqlDriver({ path: ':memory:' });
   migrate(driver);
-  const world: World = { target: 'a.txt', executed: [], failWith: null, reconcile: null, slow: false, sensitive: false, trust: 'N1', command: null, ...overrides };
+  const world: World = { target: 'a.txt', executed: [], failWith: null, reconcile: null, slow: false, sensitive: false, trust: 'N1', command: null, prepares: 0, gate: null, captureGate: null, ...overrides };
   const project = new ProjectRepository(driver).create({ name: 'p', description: '', instructions: '', defaultAgentId: null, defaultModelRef: null });
   const scope: { value: ToolScope } = {
     value: { projectId: project.id, agentId: null, folders: [{ ...FOLDER }], policy: { files: true, terminal: true } },
@@ -65,6 +70,8 @@ async function build(overrides: Partial<World> = {}, ttlMs = 60_000) {
     async prepare(input): Promise<PreparedOperation> {
       const parsed = z.object({ path: z.string() }).strict().safeParse(input);
       if (!parsed.success) throw new DomainError('VALIDATION', 'bad input');
+      world.prepares += 1;
+      await world.gate?.(world.prepares);
       return {
         canonical: { path: `${FOLDER.path}\\${world.target}`, requested: parsed.data.path },
         view: { title: 'Fake', target: `${FOLDER.path}\\${world.target}`, cwd: null, lines: [], preview: null, warnings: [] },
@@ -77,7 +84,7 @@ async function build(overrides: Partial<World> = {}, ttlMs = 60_000) {
             world.command === null
               ? { kind: 'fs_write', folder: FOLDER.path, command: null, cwd: null, shell: null, timeoutSeconds: null }
               : { kind: 'command', folder: FOLDER.path, command: 'npm test', cwd: FOLDER.path, shell: world.command.shell, timeoutSeconds: world.command.timeoutSeconds },
-          checkpoint: { mode: 'none' },
+          checkpoint: world.captureGate === null ? { mode: 'none' } : { mode: 'files', files: [`${FOLDER.path}\\${world.target}`] },
           dataLeavesDevice: false,
         },
         handle: null,
@@ -113,7 +120,17 @@ async function build(overrides: Partial<World> = {}, ttlMs = 60_000) {
     approvals,
     journal,
     ruleStore: new PermissionRuleRepository(driver),
-    checkpoints: null,
+    checkpoints:
+      world.captureGate === null
+        ? null
+        : {
+            capture: async () => {
+              await world.captureGate?.();
+              return { id: newEntityId('chk'), fileCount: 1, bytes: 1, complete: true };
+            },
+            recordAfter: async () => undefined,
+            get: () => null,
+          },
     hash: { sha256Hex: (text) => createHash('sha256').update(text).digest('hex') },
     bus,
     approvalTtlMs: ttlMs,
@@ -487,6 +504,168 @@ describe('ToolHost under hostile conditions', () => {
       const u = await build();
       await Promise.all([u.invoke(), decide(u, 'allow_session')]);
       expect(u.host.rules.list().map((rule) => rule.scope)).toEqual(['session']);
+    });
+  });
+
+  // ---- H2.3: the state read before an await is never trusted after it ----
+
+  /** A barrier: `entered` resolves when the held step starts; the step finishes on `release()`. */
+  function barrier() {
+    let release!: () => void;
+    let enter!: () => void;
+    const entered = new Promise<void>((resolve) => (enter = resolve));
+    const released = new Promise<void>((resolve) => (release = resolve));
+    return { entered, release, hold: async () => { enter(); await released; } };
+  }
+  const holdPrepare = (t: Awaited<ReturnType<typeof build>>, call: number) => {
+    const b = barrier();
+    t.world.gate = async (n) => (n === call ? b.hold() : undefined);
+    return b;
+  };
+  const noRules = (t: Awaited<ReturnType<typeof build>>) => {
+    expect(t.host.rules.list()).toEqual([]);
+    expect(new PermissionRuleRepository(t.driver).list()).toEqual([]);
+  };
+
+  describe('H2.3: revocations that happen while the operation is being prepared', () => {
+    const choices = ['allow_once', 'allow_session', 'allow_always'] as const;
+    const changes: Array<[string, (t: Awaited<ReturnType<typeof build>>) => void]> = [
+      ['the tool is disabled', (t) => { t.scope.value = { ...t.scope.value, policy: { files: false, terminal: true } }; }],
+      ['the folder is revoked', (t) => { t.scope.value = { ...t.scope.value, folders: [] }; }],
+      ['the folder is lowered to read-only', (t) => { t.scope.value = { ...t.scope.value, folders: [{ ...FOLDER, access: 'read' }] }; }],
+    ];
+    for (const [label, change] of changes) {
+      for (const choice of choices) {
+        it(`${label} while the second prepare is suspended: "${choice}" runs nothing and leaves no rule`, async () => {
+          const t = await build();
+          const g = holdPrepare(t, 2);
+          const pending = t.invoke();
+          const approval = await t.nextApproval();
+          t.host.decideApproval(approval.id, choice);
+          await g.entered; // the approval was given and the host is inside tool.prepare
+          change(t);
+          g.release();
+          const result = await pending;
+          expect(result.isError).toBe(true);
+          expect(t.world.executed).toEqual([]);
+          noRules(t);
+          expect((await t.toolCalls.listByThread(t.threadId))[0]?.status).toBe('denied');
+          expect(t.approvals.consume(approval.id)).toBe(false); // spent: it cannot be reused
+          expect(t.journal.list({})).toHaveLength(0); // no intent was written
+        });
+      }
+    }
+
+    it('the tool is disabled while the FIRST prepare is suspended: the user is never even asked', async () => {
+      const t = await build();
+      const g = holdPrepare(t, 1);
+      const pending = t.invoke();
+      await g.entered;
+      t.scope.value = { ...t.scope.value, policy: { files: false, terminal: true } };
+      g.release();
+      const result = await pending;
+      expect(result.isError).toBe(true);
+      expect((await t.toolCalls.listByThread(t.threadId))[0]).toMatchObject({ status: 'denied', errorCode: 'TOOL_DISABLED' });
+      expect(t.world.executed).toEqual([]);
+    });
+
+    it('a rule revoked while the second prepare is suspended no longer authorizes the operation', async () => {
+      const t = await build();
+      await Promise.all([t.invoke(), decide(t, 'allow_always')]);
+      expect(t.world.executed).toHaveLength(1);
+      t.world.prepares = 0;
+      const g = holdPrepare(t, 2);
+      const pending = t.invoke({ path: 'b.txt' }, 'c2'); // covered by the rule: no approval is requested
+      await g.entered;
+      for (const rule of t.host.rules.list()) t.host.rules.revoke(rule.id);
+      g.release();
+      const result = await pending;
+      expect(result.isError).toBe(true);
+      expect(t.world.executed).toHaveLength(1);
+      expect((await t.toolCalls.listByThread(t.threadId)).at(-1)).toMatchObject({ status: 'denied', errorCode: 'POLICY_DENIED' });
+    });
+
+    it('a session rule revoked while the second prepare is suspended no longer authorizes the operation', async () => {
+      const t = await build();
+      await Promise.all([t.invoke(), decide(t, 'allow_session')]);
+      t.world.prepares = 0;
+      const g = holdPrepare(t, 2);
+      const pending = t.invoke({ path: 'b.txt' }, 'c2');
+      await g.entered;
+      for (const rule of t.host.rules.list()) t.host.rules.revoke(rule.id);
+      g.release();
+      expect((await pending).isError).toBe(true);
+      expect(t.world.executed).toHaveLength(1);
+    });
+
+    it('cancelling while the second prepare is suspended runs nothing and leaves no rule', async () => {
+      const t = await build();
+      const g = holdPrepare(t, 2);
+      const pending = t.invoke();
+      const approval = await t.nextApproval();
+      t.host.decideApproval(approval.id, 'allow_always');
+      await g.entered;
+      t.controller.abort();
+      g.release();
+      expect((await pending).isError).toBe(true);
+      expect(t.world.executed).toEqual([]);
+      noRules(t);
+      expect((await t.toolCalls.listByThread(t.threadId))[0]?.status).toBe('cancelled');
+    });
+
+    it('a scope that keeps changing while it is prepared is denied safely instead of trusted', async () => {
+      const t = await build();
+      t.world.gate = async () => {
+        t.scope.value = { ...t.scope.value, folders: [{ ...FOLDER, path: `${FOLDER.path}${t.world.prepares}` }] };
+      };
+      const result = await t.invoke();
+      expect(result.isError).toBe(true);
+      expect((await t.toolCalls.listByThread(t.threadId))[0]).toMatchObject({ status: 'failed', errorCode: 'OPERATION_CHANGED' });
+      expect(t.world.executed).toEqual([]);
+    });
+
+    it('a change of project while the request waited cannot attach a rule to the old project', async () => {
+      const t = await build();
+      const pending = t.invoke();
+      const approval = await t.nextApproval();
+      const other = new ProjectRepository(t.driver).create({ name: 'q', description: '', instructions: '', defaultAgentId: null, defaultModelRef: null });
+      t.scope.value = { ...t.scope.value, projectId: other.id };
+      t.host.decideApproval(approval.id, 'allow_always');
+      expect((await pending).isError).toBe(true);
+      expect(t.world.executed).toEqual([]);
+      noRules(t);
+    });
+
+    it('the policy is switched off while the restore point is being captured: nothing runs, no rule', async () => {
+      const capture = barrier();
+      const t = await build({ captureGate: capture.hold });
+      const pending = t.invoke();
+      const approval = await t.nextApproval();
+      t.host.decideApproval(approval.id, 'allow_always');
+      await capture.entered; // approved, prepared, revalidated: now inside checkpoints.capture
+      t.scope.value = { ...t.scope.value, policy: { files: false, terminal: true } };
+      capture.release();
+      const result = await pending;
+      expect(result.isError).toBe(true);
+      expect(t.world.executed).toEqual([]);
+      noRules(t);
+      expect((await t.toolCalls.listByThread(t.threadId))[0]).toMatchObject({ status: 'denied', errorCode: 'TOOL_DISABLED' });
+      expect(t.journal.list({})).toHaveLength(0);
+      expect(t.approvals.consume(approval.id)).toBe(false);
+    });
+
+    it('with nothing revoked the same flow still runs once and creates the rule only at the commit', async () => {
+      const t = await build();
+      const g = holdPrepare(t, 2);
+      const pending = t.invoke();
+      const approval = await t.nextApproval();
+      t.host.decideApproval(approval.id, 'allow_always');
+      await g.entered;
+      expect(t.host.rules.list()).toEqual([]); // still nothing while the host is mid-flight
+      g.release();
+      expect((await pending).isError).toBe(false);
+      expect(t.world.executed).toHaveLength(1);
+      expect(t.host.rules.list().map((rule) => rule.scope)).toEqual(['always']);
     });
   });
 });

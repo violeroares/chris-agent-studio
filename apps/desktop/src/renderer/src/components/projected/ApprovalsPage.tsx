@@ -309,6 +309,8 @@ function CheckpointRow({ checkpoint, onRestore }: { checkpoint: CheckpointDTO; o
 function RestoreDialog({ client, checkpoint, onDone, onClose }: { client: ToolsClient; checkpoint: CheckpointDTO; onDone: (report: RestoreReport) => void; onClose: () => void }) {
   const { t } = useTranslation();
   const [force, setForce] = useState(false);
+  // Per-file points come from the file tools (`fs.*`); the rest are whole-folder snapshots.
+  const perFile = checkpoint.reason.startsWith('fs.');
   return (
     <ProjectedDialog
       title="r3_restore"
@@ -317,16 +319,23 @@ function RestoreDialog({ client, checkpoint, onDone, onClose }: { client: ToolsC
       onClose={onClose}
       onSubmit={async () => {
         const result = checkpointsRestoreResultSchema.parse(
-          await client.request(CHECKPOINTS_RESTORE_METHOD, { checkpointId: checkpoint.id, force }, { timeoutMs: 10 * 60_000 }),
+          await client.request(CHECKPOINTS_RESTORE_METHOD, { checkpointId: checkpoint.id, force: perFile && force }, { timeoutMs: 10 * 60_000 }),
         );
         onDone(result.report);
       }}
     >
-      <p>{t('r3_restoreConfirm', { folder: checkpoint.folderPath })}</p>
-      <label className="check-row">
-        <input type="checkbox" checked={force} onChange={(event) => setForce(event.target.checked)} />
-        <span>{t('r3_restoreForce')}</span>
-      </label>
+      {perFile ? (
+        <>
+          <p>{t('r3_restoreConfirm', { folder: checkpoint.folderPath })}</p>
+          <label className="check-row">
+            <input type="checkbox" checked={force} onChange={(event) => setForce(event.target.checked)} />
+            <span>{t('r3_restoreForce')}</span>
+          </label>
+        </>
+      ) : (
+        // Whole-folder points (terminal, manual) have no per-file evidence: they overwrite what changed since.
+        <p data-testid="restore-folder-warning">{t('r3_restoreConfirmFolder', { folder: checkpoint.folderPath })}</p>
+      )}
     </ProjectedDialog>
   );
 }

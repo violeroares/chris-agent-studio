@@ -218,6 +218,9 @@ test.describe('R3 tools, permissions and approvals (isolated profile)', () => {
     const row = page.locator('[data-testid^="checkpoint-chk_"]').first();
     await expect(row).toBeVisible();
     await row.getByRole('button', { name: /Restaurar|Restore/ }).click();
+    // A per-file point offers the force option; the whole-folder warning belongs to terminal/manual points.
+    await expect(page.getByTestId('dialog-restore').getByRole('checkbox')).toHaveCount(1);
+    await expect(page.getByTestId('restore-folder-warning')).toHaveCount(0);
     await page.getByTestId('dialog-restore').getByTestId('dialog-submit').click();
     await expect(page.getByTestId('restore-report')).toBeVisible();
     expect(existsSync(join(WORK, 'hello.txt'))).toBe(false); // created by the agent: the undo removes it
