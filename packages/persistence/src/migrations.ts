@@ -35,6 +35,8 @@ export interface SqlMigration {
  *   permission_rules, checkpoints and the agents' tool policy. Approvals and
  *   the journal deliberately have no foreign keys: the audit trail must
  *   survive the deletion of the conversation or project it came from.
+ * - 0012_r3_command_rule_identity: command rules carry shell and timeout; older command
+ *   rules are removed (ambiguous, ADR-055).
  *
  * Conventions (MODELO-DATOS §3): TEXT primary keys (ULID with type prefix),
  * INTEGER epoch-ms timestamps, JSON payloads in *_json TEXT columns.
@@ -373,5 +375,14 @@ CREATE TABLE checkpoints (
   restored_at INTEGER NULL
 );
 CREATE INDEX idx_checkpoints_project ON checkpoints (project_id, created_at);`,
+  },
+  {
+    // R3 independent verification (H1): a command rule is the exact operation, so it now carries
+    // the interpreter and the timeout. Rules saved before have neither and may even cover commands
+    // that write (ADR-055), so they are ambiguous: they are removed and must be granted again.
+    id: '0012_r3_command_rule_identity',
+    sql: `ALTER TABLE permission_rules ADD COLUMN shell TEXT NULL;
+ALTER TABLE permission_rules ADD COLUMN timeout_seconds INTEGER NULL;
+DELETE FROM permission_rules WHERE kind = 'command';`,
   },
 ];

@@ -11,7 +11,9 @@ import {
   ProjectRepository,
   ToolCallRepository,
   type SqlBackend,
+  type SqlDriver,
 } from './index';
+import { CORE_MIGRATIONS } from './migrations';
 
 const VIEW: OperationView = { title: 'Run command', target: 'npm test', cwd: 'C:\\p', lines: [], preview: null, warnings: ['n2_full_permissions'] };
 const PRJ = newEntityId('prj');
@@ -145,7 +147,7 @@ describe('R3 persistence', () => {
     const { driver, rules, projects } = await setup();
     const a = projects.create({ name: 'A', description: '', instructions: '', defaultAgentId: null, defaultModelRef: null });
     const b = projects.create({ name: 'B', description: '', instructions: '', defaultAgentId: null, defaultModelRef: null });
-    const pattern = { kind: 'command' as const, folder: 'C:\\p', command: 'npm test', cwd: 'C:\\p' };
+    const pattern = { kind: 'command' as const, folder: 'C:\\p', command: 'npm test', cwd: 'C:\\p', shell: 'powershell' as const, timeoutSeconds: 120 };
     const rule = rules.create(a.id, pattern);
     expect(rules.create(a.id, pattern).id).toBe(rule.id);
     expect(rules.find(b.id, pattern)).toBeNull();
@@ -153,6 +155,21 @@ describe('R3 persistence', () => {
     expect(rules.list(a.id)).toHaveLength(1);
     projects.delete(a.id);
     expect(rules.list()).toHaveLength(0);
+    driver.close();
+  });
+
+  it('H1: migration 0012 removes command rules saved without interpreter and timeout, and keeps file rules', async () => {
+    const driver: SqlDriver = await createSqlDriver({ path: ':memory:' });
+    const upTo0011 = CORE_MIGRATIONS.filter((migration) => migration.id <= '0011_r3_tools_permissions');
+    migrate(driver, upTo0011);
+    const project = new ProjectRepository(driver).create({ name: 'P', description: '', instructions: '', defaultAgentId: null, defaultModelRef: null });
+    for (const [id, kind, command] of [[newEntityId('rul'), 'command', 'npm test'], [newEntityId('rul'), 'fs_write', null]] as const) {
+      driver.run('INSERT INTO permission_rules (id, project_id, kind, folder, command, cwd, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [id, project.id, kind, 'C:\\p', command, command === null ? null : 'C:\\p', 1]);
+    }
+    migrate(driver);
+    const rules = new PermissionRuleRepository(driver);
+    expect(rules.list(project.id).map((rule) => rule.pattern.kind)).toEqual(['fs_write']);
+    expect(rules.list(project.id)[0]?.pattern).toMatchObject({ shell: null, timeoutSeconds: null });
     driver.close();
   });
 

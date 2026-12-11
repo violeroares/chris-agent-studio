@@ -274,6 +274,12 @@ export class ToolHost {
     // now): prepare again, compare the digest, re-read the grants, then spend
     // the approval. Any difference stops the operation (SEGURIDAD §6).
     const freshScope = this.scopes.resolve(params.threadId);
+    // The agent's tool policy may have changed while the request waited: a previous or
+    // pending approval never outranks the policy in force now. Nothing has run yet.
+    if (!freshScope.policy[tool.group]) {
+      if (approvalId !== null) this.approvals.consume(approvalId);
+      return finish('denied', 'TOOL_DISABLED', 'This tool was disabled for the agent before it could run; nothing was executed.', true);
+    }
     let fresh: PreparedOperation;
     try {
       fresh = await tool.prepare(raw, contextFor(freshScope));
@@ -338,6 +344,10 @@ export class ToolHost {
           signal: params.signal,
         });
         checkpointId = capture.id;
+        if (!capture.complete && classification.checkpoint.mode === 'files') {
+          // The exact files this operation changes could not all be recorded: it cannot be undone.
+          return finish('failed', 'TOOL_FAILED', 'The restore point could not record every file this operation changes, so it was not executed.', true);
+        }
       } catch (error) {
         if (isAbortError(error) || params.signal.aborted) {
           return finish('cancelled', 'CANCELLED', 'The run was cancelled.', true);
@@ -484,7 +494,11 @@ export class ToolHost {
       operationDigest: input.digest,
       dataLeavesDevice: prepared.classification.dataLeavesDevice,
       // Sensitive operations can only be allowed once, whatever the tool says.
-      rulePattern: prepared.classification.sensitive ? null : prepared.classification.rule,
+      // Enforced here, not in the UI: nothing reusable for sensitive operations or for commands that write.
+      rulePattern:
+        prepared.classification.sensitive || (prepared.classification.rule?.kind === 'command' && prepared.classification.needsWrite)
+          ? null
+          : prepared.classification.rule,
       expiresAt: now + this.ttlMs,
     });
     this.update(input.toolCallId, { status: 'pending_approval', approvalId: approval.id });

@@ -148,9 +148,12 @@ export function createTerminalTool(options: TerminalToolOptions): ToolDefinition
           // A command can write anywhere, so a read-only grant only covers commands that provably do not.
           needsWrite: !readOnly,
           sensitive: destructive,
-          rule: destructive
-            ? null
-            : { kind: 'command', folder: cwd.root, command: args.command, cwd: cwd.absolute },
+          // ADR-055: only commands that provably do not write may become a reusable rule.
+          // Anything that writes or looks destructive needs an individual approval every time.
+          rule:
+            destructive || !readOnly
+              ? null
+              : { kind: 'command', folder: cwd.root, command: args.command, cwd: cwd.absolute, shell, timeoutSeconds },
           checkpoint: readOnly ? { mode: 'none' } : { mode: 'folder' },
           dataLeavesDevice: false,
         },

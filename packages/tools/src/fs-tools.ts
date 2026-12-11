@@ -61,7 +61,7 @@ async function guardFor(ctx: ToolContext, options: FileToolsOptions): Promise<Pa
 }
 
 function readRule(resolved: ResolvedPath) {
-  return resolved.sensitive ? null : { kind: 'fs_read' as const, folder: resolved.root, command: null, cwd: null };
+  return resolved.sensitive ? null : { kind: 'fs_read' as const, folder: resolved.root, command: null, cwd: null, shell: null, timeoutSeconds: null };
 }
 
 function warningsFor(resolved: ResolvedPath, extra: OperationWarning[] = []): OperationWarning[] {
@@ -458,7 +458,7 @@ function writeClassification(resolved: ResolvedPath) {
     folderRoot: resolved.root,
     needsWrite: true,
     sensitive: resolved.sensitive,
-    rule: resolved.sensitive ? null : { kind: 'fs_write' as const, folder: resolved.root, command: null, cwd: null },
+    rule: resolved.sensitive ? null : { kind: 'fs_write' as const, folder: resolved.root, command: null, cwd: null, shell: null, timeoutSeconds: null },
     checkpoint: { mode: 'files' as const, files: [resolved.absolute] },
     dataLeavesDevice: false,
   };

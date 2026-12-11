@@ -14,7 +14,7 @@ export function describePattern(t: TFunction, pattern: RulePattern): string {
     case 'fs_write':
       return t('r3_ruleFsWrite', { folder: pattern.folder });
     case 'command':
-      return t('r3_ruleCommand', { command: pattern.command ?? '', cwd: pattern.cwd ?? pattern.folder });
+      return t('r3_ruleCommand', { command: pattern.command ?? '', cwd: pattern.cwd ?? pattern.folder, shell: pattern.shell ?? '?', timeout: pattern.timeoutSeconds ?? '?' });
   }
 }
 

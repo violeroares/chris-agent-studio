@@ -24,7 +24,7 @@ function approval(over: Partial<ApprovalDTO> = {}): ApprovalDTO {
     view: { title: 'Escribir archivo', target: 'C:\\work\\a.txt', cwd: null, lines: [], preview: null, warnings: ['creates_file'] },
     operationDigest: 'a'.repeat(64),
     dataLeavesDevice: false,
-    rulePattern: { kind: 'fs_write', folder: 'C:\\work', command: null, cwd: null },
+    rulePattern: { kind: 'fs_write', folder: 'C:\\work', command: null, cwd: null, shell: null, timeoutSeconds: null },
     status: 'pending',
     decision: null,
     createdAt: TS,

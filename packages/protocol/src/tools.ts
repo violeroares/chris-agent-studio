@@ -165,6 +165,9 @@ export const rulePatternSchema = z.object({
   /** `command` only: exact command line and working directory. */
   command: z.string().max(4_000).nullable(),
   cwd: z.string().max(1_024).nullable(),
+  /** `command` only: the interpreter and the timeout are part of the operation identity. */
+  shell: z.enum(['powershell', 'cmd']).nullable().default(null),
+  timeoutSeconds: z.number().int().positive().max(3_600).nullable().default(null),
 });
 export type RulePattern = z.infer<typeof rulePatternSchema>;
 

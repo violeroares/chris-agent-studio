@@ -56,6 +56,22 @@ Agentes externos (R4), coordinador/hilos/equipos (R5), ejecución paralela (R6),
 | `corepack pnpm test:e2e` | Verde: 46 pruebas (1 omitida: captura comparable previa), incluidas 6 de R3 en `e2e/tools.test.ts` (la sexta comprueba el ancho de Conversaciones/Detalles en claro y oscuro) con perfil y carpeta temporales y proveedor simulado. |
 | Pruebas negativas de seguridad | `tool-host-security.test.ts` (16), `tools-integration.test.ts` (15), `packages/tools` (path-guard, clasificador, terminal, puntos de control), `policy-engine.test.ts`, `canonical.test.ts`, `tools-ui.test.tsx`. |
 
+## Verificación independiente (Codex) sobre `16d2592` — dictamen: no aprobado, 3 hallazgos (2026-12-11)
+
+Los tres hallazgos se verificaron en el código y se confirmaron. Corregidos en una sola intervención, sin tocar ADR ni la aceptación manual.
+
+| ID | Causa raíz | Corrección | Pruebas de regresión |
+|---|---|---|---|
+| H1 | `terminal.run` generaba patrón de regla para todo comando no destructivo (incluidos los que escriben, `needsWrite`), y la coincidencia ignoraba intérprete y timeout. | Solo un comando de solo lectura genera patrón. `ToolHost` lo impone al crear la aprobación (`rulePattern = null` si es un comando que escribe) y `decideApproval` rechaza `allow_session`/`allow_always` sin patrón; `PolicyEngine` nunca permite por regla un comando que escribe ni una regla sin intérprete/timeout. `RulePattern` gana `shell` y `timeoutSeconds` y la coincidencia (memoria y SQLite) los compara. Migración `0012_r3_command_rule_identity`: columnas nuevas y **borrado de las reglas `command` guardadas antes** (ambiguas, sin intérprete/timeout y algunas cubrían comandos que escriben); las reglas de archivos se conservan. | `tool-host-security.test.ts` (4), `policy-engine.test.ts`, `terminal.test.ts`, `tools-integration.test.ts`, `tool-repositories.test.ts` (migración) |
+| H2 | `ToolHost` comprobaba `policy[group]` solo al recibir la llamada; tras la espera releía carpetas pero no la política del agente. | Tras la espera y antes de preparar/consumir/ejecutar se relee la política vigente; si el grupo está deshabilitado se deniega (`TOOL_DISABLED`), se gasta la aprobación para que no pueda reutilizarse y no se ejecuta nada. Aplica a aprobación explícita y a regla (la regla ya se revalida en el mismo punto). | `tool-host-security.test.ts` (3), `tools-integration.test.ts` (política real del agente) |
+| H3 | La captura previa resolvía el destino sin `allowMissingParents`: con directorios padre inexistentes el destino se omitía en silencio y la captura se declaraba completa; la restauración no podía retirar el archivo. | La captura admite padres inexistentes y registra `existed: false`; en modo `files`, un archivo que no se puede registrar marca la captura incompleta y `ToolHost` **no ejecuta** la operación. Restaurar retira solo ese archivo si no cambió después (`changed_since` en otro caso); no toca archivos ajenos ni posteriores. Las carpetas creadas no se eliminan (no previsto en R3). | `checkpoints.test.ts` (3), `tools-integration.test.ts` (extremo a extremo con `createDirectories`) |
+
+**Reglas persistentes existentes**: las `command` previas se eliminan en la migración `0012` (deben concederse de nuevo; solo los comandos de solo lectura pueden recordarse). Las de archivos (`fs_read`, `fs_write`) no cambian.
+
+Validación tras las correcciones: `check` verde (97 archivos, 1.211 pruebas, 1 omitida), `build` verde y `test:e2e` verde (46, 1 omitida). Una primera ejecución completa de e2e falló en `workspace.test.ts` (búsqueda global de proyectos tras reiniciar; no relacionada), pasó aislada y la ejecución completa repetida fue verde.
+
+La verificación independiente (Codex) se repetirá solo sobre H1, H2 y H3 y regresiones relacionadas.
+
 ## Correcciones UX de cierre (2026-12-11)
 
 | ID | Corrección |

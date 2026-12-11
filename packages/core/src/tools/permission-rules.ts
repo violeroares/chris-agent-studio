@@ -4,7 +4,14 @@ import type { ClockPort, } from '../ports';
 import type { RuleStorePort } from './ports';
 
 function sameParts(a: RulePattern, b: RulePattern): boolean {
-  return a.kind === b.kind && a.folder === b.folder && a.command === b.command && a.cwd === b.cwd;
+  return (
+    a.kind === b.kind &&
+    a.folder === b.folder &&
+    a.command === b.command &&
+    a.cwd === b.cwd &&
+    a.shell === b.shell &&
+    a.timeoutSeconds === b.timeoutSeconds
+  );
 }
 
 /**

@@ -377,6 +377,60 @@ describe('tools end to end', () => {
     expect(status.available).toBe(false);
   });
 
+  it('H3: a file created inside folders that do not exist yet is restorable, and the restore leaves foreign files alone', async () => {
+    const folder = tempDir();
+    const ctx = await setup({
+      script: [() => useTool('c1', 'fs__write_file', { path: 'a/b/c/new.txt', content: 'created', createDirectories: true }), () => say('done')],
+    });
+    const { project, thread } = await ctx.project(folder, 'write');
+    ctx.answerApprovals('allow_once');
+    expect((await ctx.runUntilSettled(thread.id, 'create nested')).status).toBe('completed');
+    expect(readFileSync(join(folder, 'a', 'b', 'c', 'new.txt'), 'utf8')).toBe('created');
+    const { checkpoints } = await ctx.call<{ checkpoints: CheckpointDTO[] }>('checkpoints.list', { projectId: project.id });
+    expect(checkpoints).toHaveLength(1);
+    expect(checkpoints[0]?.complete).toBe(true);
+    writeFileSync(join(folder, 'a', 'later.txt'), 'later');
+    await ctx.call('checkpoints.restore', { checkpointId: checkpoints[0]!.id });
+    expect(existsSync(join(folder, 'a', 'b', 'c', 'new.txt'))).toBe(false);
+    expect(readFileSync(join(folder, 'a', 'later.txt'), 'utf8')).toBe('later');
+  });
+
+  it('H1: a command that writes is only ever allowed once, even when the renderer asks for an always-rule', async () => {
+    const folder = tempDir();
+    const ctx = await setup({
+      script: [
+        () => useTool('c1', 'terminal__run', { command: 'node -e "1"' }),
+        () => useTool('c2', 'terminal__run', { command: 'node -e "1"' }),
+        () => say('done'),
+      ],
+    });
+    const { project, thread } = await ctx.project(folder, 'write');
+    const seen = ctx.answerApprovals('allow_always'); // falls back to allow_once: no pattern is offered
+    await ctx.runUntilSettled(thread.id, 'run twice');
+    expect(seen).toHaveLength(2); // asked both times
+    expect(seen.every((approval) => approval.rulePattern === null)).toBe(true);
+    const { rules } = await ctx.call<{ rules: PermissionRuleDTO[] }>('permissions.list', { projectId: project.id });
+    expect(rules).toEqual([]);
+  });
+
+  it('H2: switching a tool group off while its request waits blocks the run even if the user approves afterwards', async () => {
+    const folder = tempDir();
+    const ctx = await setup({ script: [() => useTool('c1', 'fs__write_file', { path: 'x.txt', content: 'x' }), () => say('done')] });
+    const { thread } = await ctx.project(folder, 'write');
+    const { agent } = await ctx.call<{ agent: { id: string } }>('agents.create', { name: 'A', role: '', instructions: '', modelRef: null, toolPolicy: { files: true, terminal: true } });
+    await ctx.call('threads.assign', { threadId: thread.id, agentId: agent.id });
+    ctx.services.bus.on('approval.requested', (event) => {
+      queueMicrotask(async () => {
+        await ctx.call('agents.update', { agentId: agent.id, name: 'A', role: '', instructions: '', modelRef: null, toolPolicy: { files: false, terminal: true } });
+        await ctx.call('approvals.decide', { approvalId: event.payload.id, decision: 'allow_once' });
+      });
+    });
+    await ctx.runUntilSettled(thread.id, 'write it');
+    expect(existsSync(join(folder, 'x.txt'))).toBe(false);
+    const [call] = await ctx.toolCalls(thread.id);
+    expect(call).toMatchObject({ status: 'denied', errorCode: 'TOOL_DISABLED' });
+  });
+
   it('terminal.run executes only after approval and reports the real exit code', async () => {
     const folder = tempDir();
     const ctx = await setup({

@@ -89,10 +89,13 @@ export class CheckpointService {
     let complete = true;
     let counter = 0;
 
-    const addFile = async (absolute: string): Promise<void> => {
-      const resolved = await guard.resolve(absolute, { mustExist: false, expect: 'file' }).catch(() => null);
+    const addFile = async (absolute: string, required = false): Promise<void> => {
+      // A file about to be created may sit in folders that do not exist yet.
+      const resolved = await guard.resolve(absolute, { mustExist: false, expect: 'file', allowMissingParents: true }).catch(() => null);
       if (resolved === null) {
         skipped += 1;
+        // A file the operation will change but that cannot be recorded makes the snapshot insufficient.
+        if (required) complete = false;
         return;
       }
       const rel = relOf(resolved.root, resolved.absolute);
@@ -146,7 +149,7 @@ export class CheckpointService {
 
     if (request.mode.kind === 'files') {
       for (const file of request.mode.files) {
-        await addFile(file);
+        await addFile(file, true);
       }
     } else {
       await walk(request.folder.path);

@@ -70,6 +70,48 @@ describe('checkpoints: files mode', () => {
   });
 });
 
+describe('checkpoints: files created in folders that do not exist yet (H3)', () => {
+  it('records the absence, completes, and the restore removes the created file but nothing else', async () => {
+    const stranger = sb.write('keep/ajeno.txt', 'mine');
+    const id = newEntityId('chk');
+    const created = join(sb.root, 'nuevo', 'a', 'b', 'created.txt');
+    const result = await capture(id, { kind: 'files', files: [created] });
+    expect(result).toMatchObject({ fileCount: 0, complete: true });
+    // What the write operation does: create the folders and the file.
+    mkdirSync(join(sb.root, 'nuevo', 'a', 'b'), { recursive: true });
+    writeFileSync(created, 'new');
+    await service.recordAfter(id, created, sha256Hex('new'));
+    // Something else created later, in the same new folder, is not ours.
+    const later = join(sb.root, 'nuevo', 'a', 'later.txt');
+    writeFileSync(later, 'later');
+    const report = await restore(id);
+    expect(report.removed).toEqual(['nuevo/a/b/created.txt']);
+    expect(existsSync(created)).toBe(false);
+    expect(readFileSync(later, 'utf8')).toBe('later');
+    expect(readFileSync(stranger, 'utf8')).toBe('mine');
+  });
+
+  it('does not remove a file that was changed after the operation', async () => {
+    const id = newEntityId('chk');
+    const created = join(sb.root, 'x', 'y', 'f.txt');
+    await capture(id, { kind: 'files', files: [created] });
+    mkdirSync(join(sb.root, 'x', 'y'), { recursive: true });
+    writeFileSync(created, 'new');
+    await service.recordAfter(id, created, sha256Hex('new'));
+    writeFileSync(created, 'edited by someone else');
+    const report = await restore(id);
+    expect(report.skipped).toEqual([{ path: 'x/y/f.txt', reason: 'changed_since' }]);
+    expect(readFileSync(created, 'utf8')).toBe('edited by someone else');
+  });
+
+  it('never reports a snapshot as complete when a file it must record cannot be recorded', async () => {
+    const id = newEntityId('chk');
+    const outside = join(sb.outside, 'q', 'f.txt');
+    const result = await capture(id, { kind: 'files', files: [outside] });
+    expect(result.complete).toBe(false);
+  });
+});
+
 describe('checkpoints: folder mode', () => {
   it('captures the tree, skips .git, node_modules, sensitive files and links, and reports extras', async () => {
     sb.write('src/a.ts', 'A');

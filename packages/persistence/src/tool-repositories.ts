@@ -523,6 +523,8 @@ interface RuleRow {
   readonly folder: string;
   readonly command: string | null;
   readonly cwd: string | null;
+  readonly shell: string | null;
+  readonly timeout_seconds: number | null;
   readonly created_at: number;
 }
 
@@ -533,7 +535,7 @@ function toRule(row: RuleRow): PermissionRuleDTO {
       id: row.id,
       scope: 'always',
       projectId: row.project_id,
-      pattern: { kind: row.kind, folder: row.folder, command: row.command, cwd: row.cwd },
+      pattern: { kind: row.kind, folder: row.folder, command: row.command, cwd: row.cwd, shell: row.shell, timeoutSeconds: row.timeout_seconds },
       createdAt: toIso(row.created_at),
     },
     'permission rule',
@@ -549,8 +551,8 @@ export class PermissionRuleRepository {
     if (existing !== null) return existing;
     const id = newEntityId('rul', now);
     this.driver.run(
-      `INSERT INTO permission_rules (id, project_id, kind, folder, command, cwd, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [id, projectId, pattern.kind, pattern.folder, pattern.command, pattern.cwd, now],
+      `INSERT INTO permission_rules (id, project_id, kind, folder, command, cwd, shell, timeout_seconds, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, projectId, pattern.kind, pattern.folder, pattern.command, pattern.cwd, pattern.shell, pattern.timeoutSeconds, now],
     );
     const created = this.get(id);
     if (created === null) throw new CasError('E_INTERNAL', 'rule not found after insert');
@@ -559,8 +561,8 @@ export class PermissionRuleRepository {
 
   find(projectId: string, pattern: RulePattern): PermissionRuleDTO | null {
     const row = this.driver.get<RuleRow>(
-      `SELECT * FROM permission_rules WHERE project_id = ? AND kind = ? AND folder = ? AND COALESCE(command, '') = ? AND COALESCE(cwd, '') = ?`,
-      [projectId, pattern.kind, pattern.folder, pattern.command ?? '', pattern.cwd ?? ''],
+      `SELECT * FROM permission_rules WHERE project_id = ? AND kind = ? AND folder = ? AND COALESCE(command, '') = ? AND COALESCE(cwd, '') = ? AND COALESCE(shell, '') = ? AND COALESCE(timeout_seconds, 0) = ?`,
+      [projectId, pattern.kind, pattern.folder, pattern.command ?? '', pattern.cwd ?? '', pattern.shell ?? '', pattern.timeoutSeconds ?? 0],
     );
     return row === undefined ? null : toRule(row);
   }

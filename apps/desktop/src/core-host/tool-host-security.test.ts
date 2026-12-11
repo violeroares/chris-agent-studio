@@ -38,12 +38,14 @@ interface World {
   slow: boolean;
   sensitive: boolean;
   trust: 'N1' | 'N2';
+  /** Classify like terminal.run: a reusable `command` rule instead of a file rule. */
+  command: { needsWrite: boolean; shell: 'powershell' | 'cmd'; timeoutSeconds: number } | null;
 }
 
 async function build(overrides: Partial<World> = {}, ttlMs = 60_000) {
   const driver: SqlDriver = await createSqlDriver({ path: ':memory:' });
   migrate(driver);
-  const world: World = { target: 'a.txt', executed: [], failWith: null, reconcile: null, slow: false, sensitive: false, trust: 'N1', ...overrides };
+  const world: World = { target: 'a.txt', executed: [], failWith: null, reconcile: null, slow: false, sensitive: false, trust: 'N1', command: null, ...overrides };
   const project = new ProjectRepository(driver).create({ name: 'p', description: '', instructions: '', defaultAgentId: null, defaultModelRef: null });
   const scope: { value: ToolScope } = {
     value: { projectId: project.id, agentId: null, folders: [{ ...FOLDER }], policy: { files: true, terminal: true } },
@@ -69,9 +71,12 @@ async function build(overrides: Partial<World> = {}, ttlMs = 60_000) {
         classification: {
           folderId: FOLDER.id,
           folderRoot: FOLDER.path,
-          needsWrite: true,
+          needsWrite: world.command === null ? true : world.command.needsWrite,
           sensitive: world.sensitive,
-          rule: { kind: 'fs_write', folder: FOLDER.path, command: null, cwd: null },
+          rule:
+            world.command === null
+              ? { kind: 'fs_write', folder: FOLDER.path, command: null, cwd: null, shell: null, timeoutSeconds: null }
+              : { kind: 'command', folder: FOLDER.path, command: 'npm test', cwd: FOLDER.path, shell: world.command.shell, timeoutSeconds: world.command.timeoutSeconds },
           checkpoint: { mode: 'none' },
           dataLeavesDevice: false,
         },
@@ -138,7 +143,7 @@ async function build(overrides: Partial<World> = {}, ttlMs = 60_000) {
     if (approval === undefined) throw new Error('no approval was requested');
     return approval;
   };
-  return { host, world, scope, runId, invoke, nextApproval, controller, toolCalls, journal, approvals, threadId };
+  return { host, world, scope, runId, invoke, nextApproval, controller, toolCalls, journal, approvals, threadId, driver };
 }
 
 const decide = (t: Awaited<ReturnType<typeof build>>, decision: 'allow_once' | 'allow_session' | 'allow_always' | 'deny') =>
@@ -318,5 +323,111 @@ describe('ToolHost under hostile conditions', () => {
     const result = await pending;
     expect(result.isError).toBe(true);
     expect(t.approvals.get(approval.id)?.status).toBe('cancelled');
+  });
+
+  // ---- Independent verification of R3 (H1, H2) ----
+
+  describe('H1: reusable rules for commands (ADR-055)', () => {
+    it('a command that writes cannot become a reusable rule, enforced by the host', async () => {
+      const t = await build({ trust: 'N2', command: { needsWrite: true, shell: 'powershell', timeoutSeconds: 120 } });
+      const pending = t.invoke();
+      const approval = await t.nextApproval();
+      expect(approval.rulePattern).toBeNull();
+      // Even a renderer that asks for a rule directly is refused by the Core Host.
+      expect(() => t.host.decideApproval(approval.id, 'allow_always')).toThrow(/only be allowed once/);
+      expect(() => t.host.decideApproval(approval.id, 'allow_session')).toThrow(/only be allowed once/);
+      t.host.decideApproval(approval.id, 'allow_once');
+      expect((await pending).isError).toBe(false);
+      expect(t.host.rules.list()).toEqual([]);
+      // The same command asks again: nothing reusable was created.
+      const [again] = await Promise.all([t.invoke({ path: 'b.txt' }, 'c2'), decide(t, 'deny')]);
+      expect(again.isError).toBe(true);
+      expect(t.world.executed).toHaveLength(1);
+    });
+
+    it('a rule for a read-only command works, and covers only its interpreter and timeout', async () => {
+      const t = await build({ trust: 'N2', command: { needsWrite: false, shell: 'powershell', timeoutSeconds: 120 } });
+      const [first] = await Promise.all([t.invoke(), decide(t, 'allow_always')]);
+      expect(first.isError).toBe(false);
+      expect(t.host.rules.list()[0]?.pattern).toMatchObject({ kind: 'command', shell: 'powershell', timeoutSeconds: 120 });
+      // Same operation: covered, no approval requested.
+      expect((await t.invoke({ path: 'b.txt' }, 'c2')).isError).toBe(false);
+      expect(t.world.executed).toHaveLength(2);
+      // Another interpreter or another timeout is another operation: the rule does not apply.
+      t.world.command = { needsWrite: false, shell: 'cmd', timeoutSeconds: 120 };
+      const [otherShell] = await Promise.all([t.invoke({ path: 'c.txt' }, 'c3'), decide(t, 'deny')]);
+      expect(otherShell.isError).toBe(true);
+      t.world.command = { needsWrite: false, shell: 'powershell', timeoutSeconds: 600 };
+      const [otherTimeout] = await Promise.all([t.invoke({ path: 'd.txt' }, 'c4'), decide(t, 'deny')]);
+      expect(otherTimeout.isError).toBe(true);
+      expect(t.world.executed).toHaveLength(2);
+    });
+
+    it('rules saved before the fix (no interpreter or timeout) grant nothing', async () => {
+      const t = await build({ trust: 'N2', command: { needsWrite: false, shell: 'powershell', timeoutSeconds: 120 } });
+      const projectId = t.scope.value.projectId!;
+      new PermissionRuleRepository(t.driver).create(projectId, {
+        kind: 'command',
+        folder: FOLDER.path,
+        command: 'npm test',
+        cwd: FOLDER.path,
+        shell: null,
+        timeoutSeconds: null,
+      });
+      const [result] = await Promise.all([t.invoke(), decide(t, 'deny')]);
+      expect(result.isError).toBe(true);
+      expect(t.world.executed).toEqual([]);
+    });
+
+    it('a stored rule never lets a command that writes run unattended', async () => {
+      const t = await build({ trust: 'N2', command: { needsWrite: true, shell: 'powershell', timeoutSeconds: 120 } });
+      new PermissionRuleRepository(t.driver).create(t.scope.value.projectId!, {
+        kind: 'command',
+        folder: FOLDER.path,
+        command: 'npm test',
+        cwd: FOLDER.path,
+        shell: 'powershell',
+        timeoutSeconds: 120,
+      });
+      const [result] = await Promise.all([t.invoke(), decide(t, 'deny')]);
+      expect(result.isError).toBe(true);
+      expect(t.world.executed).toEqual([]);
+    });
+  });
+
+  describe('H2: the agent policy in force when the operation would run', () => {
+    it('disabling the tool while its request waits blocks execution even if approved later', async () => {
+      const t = await build();
+      const pending = t.invoke();
+      const approval = await t.nextApproval();
+      t.scope.value = { ...t.scope.value, policy: { files: false, terminal: true } };
+      t.host.decideApproval(approval.id, 'allow_once');
+      const result = await pending;
+      expect(result.isError).toBe(true);
+      expect(result.text).toContain('disabled');
+      expect(t.world.executed).toEqual([]); // no side effects
+      expect((await t.toolCalls.listByThread(t.threadId))[0]).toMatchObject({ status: 'denied', errorCode: 'TOOL_DISABLED' });
+      // The approval was spent: it cannot be reused later.
+      expect(t.approvals.consume(approval.id)).toBe(false);
+    });
+
+    it('a tool that stays enabled keeps working, and the other group is unaffected', async () => {
+      const t = await build();
+      const pending = t.invoke();
+      const approval = await t.nextApproval();
+      t.scope.value = { ...t.scope.value, policy: { files: true, terminal: false } };
+      t.host.decideApproval(approval.id, 'allow_once');
+      expect((await pending).isError).toBe(false);
+      expect(t.world.executed).toHaveLength(1);
+    });
+
+    it('a rule does not outrank a policy that was switched off', async () => {
+      const t = await build();
+      await Promise.all([t.invoke(), decide(t, 'allow_session')]);
+      t.scope.value = { ...t.scope.value, policy: { files: false, terminal: true } };
+      const result = await t.invoke({ path: 'b.txt' }, 'c2');
+      expect(result.isError).toBe(true);
+      expect(t.world.executed).toHaveLength(1);
+    });
   });
 });

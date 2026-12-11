@@ -45,6 +45,11 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
   if (classification.sensitive || classification.rule === null) {
     return { kind: 'ask' };
   }
+  // A command that writes never runs from a reusable rule, whatever the store holds (ADR-055),
+  // and a command rule must name the exact interpreter and timeout it was created for.
+  if (classification.rule.kind === 'command' && (classification.needsWrite || classification.rule.shell === null || classification.rule.timeoutSeconds === null)) {
+    return { kind: 'ask' };
+  }
   const covered = input.rules.covers(classification.rule);
   if (covered === null) {
     return { kind: 'ask' };

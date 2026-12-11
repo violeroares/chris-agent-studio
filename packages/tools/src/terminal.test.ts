@@ -162,7 +162,16 @@ describe('terminal.run', () => {
     const prepared = await make().prepare({ command: 'npm test', shell: 'cmd' }, sb.context());
     expect(prepared.canonical).toMatchObject({ shell: 'cmd', command: 'npm test', cwd: sb.root });
     expect(prepared.view.warnings).toEqual(expect.arrayContaining(['n2_full_permissions', 'network_not_controlled', 'command_not_read_only']));
-    expect(prepared.classification).toMatchObject({ needsWrite: true, checkpoint: { mode: 'folder' }, rule: { kind: 'command', command: 'npm test' } });
+    expect(prepared.classification).toMatchObject({ needsWrite: true, checkpoint: { mode: 'folder' }, rule: null });
+  });
+
+  it('only a command that provably does not write can become a reusable rule, bound to its shell and timeout (H1)', async () => {
+    const readOnly = await make().prepare({ command: 'git status', shell: 'cmd', timeoutSeconds: 30 }, sb.context('read'));
+    expect(readOnly.classification.rule).toMatchObject({ kind: 'command', command: 'git status', shell: 'cmd', timeoutSeconds: 30 });
+    const other = await make().prepare({ command: 'git status', shell: 'powershell', timeoutSeconds: 30 }, sb.context('read'));
+    expect(other.classification.rule).not.toEqual(readOnly.classification.rule);
+    const writes = await make().prepare({ command: 'npm test', shell: 'cmd' }, sb.context());
+    expect(writes.classification.rule).toBeNull();
   });
 
   it('a read-only command needs no write access nor checkpoint; a destructive one cannot become a rule', async () => {

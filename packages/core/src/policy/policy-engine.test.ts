@@ -3,7 +3,7 @@ import type { GrantedFolder, OperationClassification, RulePattern } from '@cas/p
 import { evaluatePolicy } from './policy-engine';
 
 const folder: GrantedFolder = { id: 'fld_1', path: 'C:\\work', access: 'write' };
-const rule: RulePattern = { kind: 'fs_write', folder: 'C:\\work', command: null, cwd: null };
+const rule: RulePattern = { kind: 'fs_write', folder: 'C:\\work', command: null, cwd: null, shell: null, timeoutSeconds: null };
 const classification = (overrides: Partial<OperationClassification> = {}): OperationClassification => ({
   folderId: folder.id,
   folderRoot: folder.path,
@@ -42,5 +42,14 @@ describe('PolicyEngine', () => {
     const readOnly: GrantedFolder = { ...folder, access: 'read' };
     expect(evaluatePolicy({ classification: classification(), folders: [readOnly], rules: covers('always') })).toMatchObject({ kind: 'deny', code: 'ACCESS_NOT_GRANTED' });
     expect(evaluatePolicy({ classification: classification({ needsWrite: false }), folders: [readOnly], rules: none }).kind).toBe('ask');
+  });
+
+  it('a command rule never allows a command that writes, nor one without interpreter and timeout (H1)', () => {
+    const command: RulePattern = { kind: 'command', folder: 'C:\\work', command: 'git status', cwd: 'C:\\work', shell: 'cmd', timeoutSeconds: 30 };
+    const all = { covers: () => 'always' as const };
+    expect(evaluatePolicy({ classification: classification({ rule: command, needsWrite: false }), folders: [folder], rules: all })).toEqual({ kind: 'allow', via: 'persistent_rule' });
+    expect(evaluatePolicy({ classification: classification({ rule: command, needsWrite: true }), folders: [folder], rules: all })).toEqual({ kind: 'ask' });
+    expect(evaluatePolicy({ classification: classification({ rule: { ...command, shell: null }, needsWrite: false }), folders: [folder], rules: all })).toEqual({ kind: 'ask' });
+    expect(evaluatePolicy({ classification: classification({ rule: { ...command, timeoutSeconds: null }, needsWrite: false }), folders: [folder], rules: all })).toEqual({ kind: 'ask' });
   });
 });
