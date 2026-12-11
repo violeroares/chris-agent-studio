@@ -56,6 +56,8 @@ si no                                          → compactar (§4) y recalcular;
 - **Historial original intacto**: la compactación nunca borra mensajes; solo cambia lo que se envía. El usuario puede ver el resumen y el original.
 - **Instrucciones y decisiones** se extraen además a memoria de proyecto cuando el usuario lo aprueba (o por regla), para que sobrevivan a cualquier compactación.
 
+> **Implementado en R2 (ADR-048)**: el disparador es `entrada + reserva > 80 %` de la ventana. Quedan pendientes los turnos fijados, la elección del modelo de compactación y el umbral configurable.
+
 ## 5. Conteo de tokens
 
 | Fuente | Cuándo | Exactitud |
@@ -88,6 +90,12 @@ Los conteos por mensaje se cachean (`messages.token_count`, `token_count_kind`) 
 - Memorias como documentos cortos con título, editables y borrables en la interfaz; búsqueda FTS5 en H1 (R2); recuperación semántica (embeddings) en POST.
 - Herramientas: `memory.search`, `memory.write` (sujeta a política), `memory.list`.
 - Las memorias se marcan con su origen; contenido proveniente de fuentes externas no se convierte en memoria sin revisión del usuario (mitiga persistencia de *prompt injection*).
+
+> **Panel «Contexto y uso» (UX08, ADR-053) — diseño oficial**: indicador principal = porcentaje de contexto ocupado (entrada estimada sobre la ventana del modelo) y, en la misma fila, tokens ocupados y ventana. Barra horizontal fina y segmentada por categoría, con una marca en el umbral de compactación automática (80 %). Desglose sin encabezados, en tres columnas alineadas a la derecha (categoría, tokens, % de la ventana; cantidades abreviadas K/M solo para mostrar, con el valor completo en el tooltip; sin «≈» repetido por fila), dibujado sin tarjeta directamente sobre el panel (refinamiento final de UX08; ver `docs/diseno/CHANGELOG-V2.md` §6): instrucciones, memoria, resumen (solo si existe), conversación, formato interno (lo que el total cuenta más allá de las secciones), reserva de respuesta y espacio libre. La reserva no forma parte del contexto ocupado. «≈» marca cifras estimadas; la reserva es la configurada. Debajo: umbral vigente, tiempo desde la última actualización y desde la última compactación, y la acción «Compactar ahora». El **consumo acumulado** (entrada, salida, total; costo «—» mientras no haya datos de precio) es una sección aparte, porque no es la ocupación actual. «Memorias usadas» y «Archivos en contexto» son secciones desplegables con su cantidad. Mismo componente en el panel lateral y en la vista expandida. Una categoría nueva (herramientas, MCP, skills, archivos) se agrega como entrada de `SECTIONS` (`workspace/budget.tsx`) y de `CONTEXT_SECTION_KINDS`; hasta que exista no se muestra. Referencia de organización: el panel de contexto de Claude Desktop, con la identidad, colores, tipografía e Icon System del proyecto. No se modificó `docs/diseno/` (hilo de diseño protegido por `AGENTS.md`); esta sección es la referencia.
+
+> **Cierre de R2 (ADR-050, ADR-052)**: el resumen se envía como dato delimitado en un mensaje de usuario, no como instrucción de sistema; la memoria fijada tiene prioridad y se cuenta antes que la demás; rechazar una sugerencia es persistente.
+
+> **Implementado en R2**: ámbitos global y de proyecto, con FTS5, edición y borrado en la interfaz, y sugerencias (`suggested`) que no llegan al modelo hasta aprobarse. Las herramientas `memory.*` dependen de R3 y la memoria de agente es R12.
 
 ## 8. Recuperación de conversaciones largas y reinicios
 

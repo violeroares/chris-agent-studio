@@ -1,4 +1,6 @@
 import { useRef, useState, type KeyboardEvent } from 'react';
+import type { ModelRef } from '@cas/protocol';
+import type { WorkspaceClient } from './workspace/data';
 import { useTranslation } from 'react-i18next';
 import { RP_CODE_TABS, type RpCodeTabId } from '../panels';
 import { Icon } from './icons';
@@ -21,6 +23,10 @@ export interface ContextPanelProps {
   /** Code tab requested from outside the panel; the nonce marks each new request. */
   readonly codeTabRequest?: { readonly tab: RpCodeTabId; readonly nonce: number } | null;
   readonly onOpenMemory?: () => void;
+  /** Open conversation and model whose context budget the panel shows. */
+  readonly client?: WorkspaceClient | null;
+  readonly threadId?: string | null;
+  readonly modelRef?: ModelRef | null;
   readonly onToggleMax: () => void;
   readonly onClose: () => void;
 }
@@ -34,6 +40,9 @@ export function ContextPanel({
   detail = null,
   codeTabRequest = null,
   onOpenMemory,
+  client = null,
+  threadId = null,
+  modelRef = null,
   onToggleMax,
   onClose,
 }: ContextPanelProps) {
@@ -143,7 +152,14 @@ export function ContextPanel({
         ) : isCode ? (
           <CodePanelBody tab={codeTab} />
         ) : (
-          <ContextBody hasConversation={hasConversation} onOpenMemory={onOpenMemory} />
+          <ContextBody
+            key={threadId}
+            hasConversation={hasConversation}
+            onOpenMemory={onOpenMemory}
+            client={open ? client : null}
+            threadId={threadId}
+            modelRef={modelRef}
+          />
         )}
       </div>
     </aside>

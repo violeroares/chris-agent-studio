@@ -6,6 +6,7 @@ import {
   newEntityId,
 } from '@cas/protocol';
 import type {
+  CompactionDTO,
   DomainErrorDTO,
   EventPayload,
   EventTopic,
@@ -32,6 +33,8 @@ import { StudioEventBus } from '../event-bus';
 import type { BusEvent } from '../event-bus';
 import type {
   ClockPort,
+  CompactionStorePort,
+  ContextSourcePort,
   LoggerPort,
   MessageStorePort,
   ProviderRegistryPort,
@@ -575,6 +578,8 @@ interface SetupOptions {
   readonly db?: Db;
   /** Overrides the in-memory run store (fault-injection tests, P2 audit). */
   readonly runs?: RunStorePort;
+  readonly compactions?: CompactionStorePort;
+  readonly contextSources?: ContextSourcePort;
 }
 
 function setup(options: SetupOptions = {}): Setup {
@@ -600,6 +605,8 @@ function setup(options: SetupOptions = {}): Setup {
     bus,
     logger: logger.port,
     clock,
+    ...(options.compactions === undefined ? {} : { compactions: options.compactions }),
+    ...(options.contextSources === undefined ? {} : { contextSources: options.contextSources }),
   };
   if (options.shutdownSignal !== undefined) {
     (runtimeOptions as { shutdownSignal?: AbortSignal }).shutdownSignal = options.shutdownSignal;
@@ -1649,5 +1656,213 @@ describe('ConversationRuntime — terminal persistence failures (P2 audit)', () 
     expect(reconciled.status).toBe('failed');
     expect(context.runtime.readConversation(thread.id).active).toBeNull();
     expect(context.db.txDepth).toBe(0);
+  });
+});
+
+describe('ConversationRuntime — context manager (R2)', () => {
+  const SUMMARY = JSON.stringify({ narrative: 'resumen corto', decisions: ['Usar SQLite'] });
+
+  function memoryCompactions(): CompactionStorePort & { rows: CompactionDTO[] } {
+    const rows: CompactionDTO[] = [];
+    return {
+      rows,
+      latest: (threadId) => rows.filter((row) => row.threadId === threadId).at(-1) ?? null,
+      create: (input) => {
+        const row: CompactionDTO = {
+          ...input,
+          id: newEntityId('cmp'),
+          createdAt: new Date(0).toISOString(),
+          supersededBy: null,
+        };
+        rows.push(row);
+        return row;
+      },
+    };
+  }
+
+  const isSummary = (request: ModelRequest) =>
+    request.messages[0] !== undefined && messageText(request.messages[0]).startsWith('You compress');
+
+  const smallModel: ModelInfo = {
+    id: 'fake-model',
+    displayName: 'Small',
+    contextWindow: 8192,
+    maxOutputTokens: 2048,
+    capabilities: ['streaming'],
+    source: 'user_override',
+  };
+
+  function longContext(failureFor?: (request: ModelRequest) => DomainError | undefined) {
+    const capturing = makeCapturingProvider(
+      new FakeProvider({
+        responseFor: (request) => (isSummary(request) ? SUMMARY : 'r'.repeat(3000)),
+        ...(failureFor === undefined ? {} : { failureFor }),
+      }),
+    );
+    const compactions = memoryCompactions();
+    const context = setup({
+      provider: capturing.provider,
+      registry: makeRegistry({ provider: capturing.provider, modelInfo: smallModel }),
+      compactions,
+    });
+    return { ...context, requests: capturing.requests, compactions };
+  }
+
+  async function turn(context: ReturnType<typeof longContext>, threadId: string, text: string) {
+    const { runId } = await context.send(threadId, text);
+    await waitFor(context.events, 'run.state', (event) => {
+      const payload = event.payload as { runId: string; status: string };
+      return payload.runId === runId && payload.status !== 'streaming';
+    });
+    return runId;
+  }
+
+  it('compacts before answering and keeps every original message', async () => {
+    const context = longContext();
+    const thread = context.runtime.createThread({});
+    for (let index = 0; index < 8; index += 1) {
+      await turn(context, thread.id, `${String(index)} ${'p'.repeat(3000)}`);
+    }
+    expect(context.compactions.rows.length).toBeGreaterThan(0);
+    expect(context.runtime.listMessages(thread.id)).toHaveLength(16);
+    expect(payloadsOf(context.events, 'run.failed')).toEqual([]);
+    const last = context.requests.at(-1)!;
+    expect(messageText(last.messages[0]!)).toContain('resumen corto');
+    expect(last.messages.length).toBeLessThan(15);
+  });
+
+  it('sends the instructions of the context sources', async () => {
+    const capturing = makeCapturingProvider(new FakeProvider());
+    const context = setup({
+      provider: capturing.provider,
+      registry: makeRegistry({ provider: capturing.provider }),
+      contextSources: {
+        load: () => ({ globalInstructions: 'Responde en español', agent: null, project: null, memories: [] }),
+        suggestMemories: () => undefined,
+      },
+    });
+    const thread = context.runtime.createThread({});
+    await context.send(thread.id, 'hola');
+    await waitFor(context.events, 'run.completed');
+    expect(capturing.requests[0]?.messages[0]).toEqual({
+      role: 'system',
+      parts: [{ type: 'text', text: 'Responde en español' }],
+    });
+  });
+
+  it('explains that pinned memory is the problem and persists nothing (H5.1)', async () => {
+    const capturing = makeCapturingProvider(new FakeProvider());
+    const pinned = Array.from({ length: 30 }, (_, index) => ({
+      id: `mem_${String(index).padStart(26, '0')}`,
+      scope: 'global' as const,
+      projectId: null,
+      title: `fijada ${String(index)}`,
+      content: 'palabra '.repeat(150),
+      source: 'user' as const,
+      status: 'active' as const,
+      pinned: true,
+      sourceThreadId: null,
+      createdAt: new Date(0).toISOString(),
+      updatedAt: new Date(0).toISOString(),
+    }));
+    const context = setup({
+      provider: capturing.provider,
+      registry: makeRegistry({
+        provider: capturing.provider,
+        modelInfo: { id: 'fake-model', displayName: 'Small', contextWindow: 4096, maxOutputTokens: null, capabilities: ['streaming'], source: 'user_override' },
+      }),
+      contextSources: {
+        load: () => ({ globalInstructions: '', agent: null, project: null, memories: pinned }),
+        suggestMemories: () => undefined,
+      },
+    });
+    const thread = context.runtime.createThread({});
+    const overflow = await expectRejected(context.send(thread.id, 'hola'), 'CONTEXT_OVERFLOW');
+    expect(overflow.message).toMatch(/pinned memory/);
+    expect(overflow.details).toMatchObject({ cause: 'fixed_context' });
+    expect(context.db.messages).toHaveLength(0);
+    expect(capturing.requests).toHaveLength(0);
+  });
+
+  it('compacts once and retries when the provider reports an overflow', async () => {
+    let overflowed = false;
+    let armed = false;
+    const context = longContext((request) => {
+      if (armed && !overflowed && !isSummary(request)) {
+        overflowed = true;
+        return new DomainError('CONTEXT_OVERFLOW', 'too long', { retryable: false });
+      }
+      return undefined;
+    });
+    const thread = context.runtime.createThread({});
+    await turn(context, thread.id, 'uno ' + 'p'.repeat(600));
+    await turn(context, thread.id, 'dos ' + 'p'.repeat(600));
+    expect(context.compactions.rows).toHaveLength(0);
+    armed = true;
+    const runId = await turn(context, thread.id, 'tres');
+    expect(overflowed).toBe(true);
+    expect(context.compactions.rows).toHaveLength(1);
+    expect(context.db.runs.find((run) => run.id === runId)?.status).toBe('completed');
+  });
+
+  it('fails with CONTEXT_OVERFLOW when the retry overflows too', async () => {
+    let armed = false;
+    const context = longContext((request) =>
+      armed && !isSummary(request)
+        ? new DomainError('CONTEXT_OVERFLOW', 'too long', { retryable: false })
+        : undefined,
+    );
+    const thread = context.runtime.createThread({});
+    await turn(context, thread.id, 'uno ' + 'p'.repeat(600));
+    await turn(context, thread.id, 'dos ' + 'p'.repeat(600));
+    armed = true;
+    const before = context.requests.filter((request) => !isSummary(request)).length;
+    const runId = await turn(context, thread.id, 'tres');
+    expect(context.db.runs.find((run) => run.id === runId)?.status).toBe('failed');
+    expect(context.requests.filter((request) => !isSummary(request)).length - before).toBe(2);
+  });
+
+  it('does not compact on an out-of-memory error', async () => {
+    let armed = false;
+    const context = longContext(() =>
+      armed ? new DomainError('ENGINE_OUT_OF_MEMORY', 'oom', { retryable: false }) : undefined,
+    );
+    const thread = context.runtime.createThread({});
+    await turn(context, thread.id, 'uno ' + 'p'.repeat(600));
+    await turn(context, thread.id, 'dos ' + 'p'.repeat(600));
+    armed = true;
+    await turn(context, thread.id, 'tres');
+    expect(context.compactions.rows).toHaveLength(0);
+  });
+
+  it('reports the context plan and compacts on request', async () => {
+    const context = longContext();
+    const thread = context.runtime.createThread({});
+    await turn(context, thread.id, 'uno ' + 'p'.repeat(600));
+    await turn(context, thread.id, 'dos ' + 'p'.repeat(600));
+    const plan = await context.runtime.getContextPlan(thread.id, MODEL_REF);
+    expect(plan.contextWindow).toBe(8192);
+    const compaction = await context.runtime.compactThread(thread.id, MODEL_REF);
+    expect(compaction).not.toBeNull();
+    expect((await context.runtime.getContextPlan(thread.id, MODEL_REF)).compactionId).toBe(compaction!.id);
+  });
+
+  it('creates a thread inside a project with an agent', () => {
+    const context = setup();
+    const projectId = newEntityId('prj');
+    const agentId = newEntityId('agt');
+    const created: unknown[] = [];
+    const threads = makeThreadStore(context.db);
+    const runtime = new ConversationRuntime({
+      threads: { ...threads, create: (input) => (created.push(input), threads.create(input)) },
+      messages: makeMessageStore(context.db),
+      runs: makeRunStore(context.db),
+      runSteps: makeRunStepStore(context.db),
+      providers: makeRegistry(),
+      uow: makeUnitOfWork(context.db),
+      bus: context.bus,
+    });
+    runtime.createThread({ title: 't', projectId, agentId });
+    expect(created).toEqual([{ title: 't', projectId, agentId }]);
   });
 });

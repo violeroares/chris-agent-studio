@@ -96,6 +96,9 @@ interface FakeClientOptions {
   models?: ProviderModel[];
   failMessages?: boolean;
   interruptedRuns?: RunDTO[];
+  agents?: unknown[];
+  projects?: unknown[];
+  plan?: unknown;
 }
 
 function interruptedRun(overrides: Partial<RunDTO> = {}): RunDTO {
@@ -148,6 +151,14 @@ function fakeClient(options: FakeClientOptions = {}): FakeClient {
           return { runId: RUN_ID, status: 'streaming' };
         case 'run.discard':
           return { ok: true };
+        case 'agents.list':
+          return { agents: options.agents ?? [] };
+        case 'projects.list':
+          return { projects: options.projects ?? [] };
+        case 'context.get':
+          return { plan: options.plan, usage: { runs: 0, inputTokens: null, outputTokens: null, exact: true } };
+        case 'threads.assign':
+          return { thread };
         default:
           throw new Error(`unexpected method ${method}`);
       }
@@ -895,5 +906,92 @@ describe('R1-UX1-B.3 V2.4 conversation surface', () => {
     expect(
       screen.getByText('Los agentes pueden equivocarse. Revisa los cambios antes de aceptarlos.'),
     ).toBeTruthy();
+  });
+});
+
+describe('ChatView — agent, project and context (R2)', () => {
+  const agent = {
+    id: `agt_${'0'.repeat(25)}1`,
+    kind: 'own',
+    name: 'Atlas',
+    role: 'Analista',
+    instructions: '',
+    modelRef: MODEL_REF,
+    createdAt: TS,
+    updatedAt: TS,
+  };
+  const project = {
+    id: `prj_${'0'.repeat(25)}1`,
+    name: 'Melodya',
+    description: '',
+    instructions: '',
+    defaultAgentId: agent.id,
+    defaultModelRef: null,
+    folders: [],
+    createdAt: TS,
+    updatedAt: TS,
+  };
+
+  it('assigns the picked agent to the conversation and adopts its model', async () => {
+    const client = fakeClient({ agents: [agent] });
+    const { onModelRefChange } = renderChat(client);
+    fireEvent.click(await screen.findByTestId('cmp-agent'));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Atlas/ }));
+    await waitFor(() =>
+      expect(client.requests).toContainEqual({
+        method: 'threads.assign',
+        params: { threadId: THREAD_ID, agentId: agent.id },
+      }),
+    );
+    expect(onModelRefChange).toHaveBeenCalledWith(MODEL_REF);
+  });
+
+  it('keeps the project of a new conversation, with its default agent', async () => {
+    const onDraftAssignmentChange = vi.fn();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ChatView
+          client={fakeClient({ agents: [agent], projects: [project] })}
+          thread={null}
+          chatWidth="normal"
+          modelRef={null}
+          onModelRefChange={vi.fn()}
+          onOpenSettings={vi.fn()}
+          interactive
+          draftAssignment={{ projectId: null, agentId: null }}
+          onDraftAssignmentChange={onDraftAssignmentChange}
+        />
+      </I18nextProvider>,
+    );
+    // The agent pill proves the agents are loaded too.
+    await screen.findByTestId('cmp-agent');
+    fireEvent.click(await screen.findByTestId('cmp-project'));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Melodya' }));
+    expect(onDraftAssignmentChange).toHaveBeenCalledWith({ projectId: project.id, agentId: agent.id });
+  });
+
+  it('shows how much of the context window the conversation uses', async () => {
+    const plan = {
+      contextWindow: 1000,
+      estimatedInputTokens: 600,
+      reservedOutputTokens: 250,
+      availableInputTokens: 700,
+      estimateKind: 'heuristic',
+      sections: [],
+      compactionId: null,
+      needsCompaction: true,
+    };
+    renderChat(fakeClient({ plan }), { modelRef: MODEL_REF });
+    expect((await screen.findByTestId('context-ring')).getAttribute('aria-label')).toBe('Contexto: 85 % usado');
+  });
+
+  it('says when the context is being compacted', async () => {
+    const client = fakeClient();
+    renderChat(client);
+    await screen.findByTestId('cmp-input');
+    client.emit('compaction.state', { threadId: THREAD_ID, status: 'started' });
+    expect(screen.getByTestId('chat-compacting')).toBeTruthy();
+    client.emit('compaction.state', { threadId: THREAD_ID, status: 'finished' });
+    expect(screen.queryByTestId('chat-compacting')).toBeNull();
   });
 });

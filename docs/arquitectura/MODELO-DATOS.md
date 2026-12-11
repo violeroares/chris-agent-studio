@@ -42,7 +42,7 @@ Convenciones: `id TEXT PRIMARY KEY` (ULID con prefijo), `created_at`/`updated_at
 ### Proyectos y espacios
 - `projects(id, name, description, instructions, default_agent_id, default_model_json, mode_default, archived_at, …)`
 - `project_folders(id, project_id, path, kind['folder'|'repo'], access['read'|'write'], vcs['git'|null], remote_url, added_at)`
-- `project_docs(id, project_id, title, path_or_blob, kind)`
+- `project_docs(id, project_id, title, path_or_blob, kind)` — en R2: `project_docs(id, project_id, title, content, created_at, updated_at)` (ADR-049)
 
 ### Conversaciones
 - `threads(id, project_id NULL, parent_thread_id NULL, role['chat'|'coordinator'|'worker'], mode['chat'|'work'|'code'], title, agent_id, status, objective, created_by['user'|'agent'], active_leaf_message_id, …)`
@@ -81,8 +81,9 @@ Convenciones: `id TEXT PRIMARY KEY` (ULID con prefijo), `created_at`/`updated_at
 - `permission_rules(id, scope['global'|'project'|'agent'], scope_id, subject['tool'|'effect'|'path'|'command'|'host'], pattern, decision['allow'|'ask'|'deny'], expires_at, created_by)`
 
 ### Memoria y contexto
-- `memories(id, scope['global'|'project'|'agent'], scope_id, title, content, source['user'|'agent'], pinned, updated_at)` + `memories_fts`.
-- `compactions(id, thread_id, covers_from_message_id, covers_to_message_id, summary_json, model_ref_json, input_tokens, output_tokens, created_at, superseded_by)`
+- `memories(id, scope['global'|'project'], scope_id, title, content, source['user'|'agent'], status['active'|'suggested'], pinned, source_thread_id, created_at, updated_at)` + `memories_fts` (FTS5 de contenido externo, sincronizado por triggers). `scope_id` es el proyecto cuando `scope='project'` y `NULL` en el ámbito global. El ámbito `agent` es de R12 y **no existe en R2**. `status='suggested'` (siempre `source='agent'`) nunca llega al modelo hasta que el usuario lo aprueba. `source_thread_id` es la conversación que originó la sugerencia; no tiene clave foránea (sobrevive al borrado de la conversación).
+- `memory_rejections(scope, scope_id, content_key, rejected_at)` — clave primaria `(scope, scope_id, content_key)`; `scope_id` es `''` en el ámbito global y `content_key` el contenido sin diferencias de mayúsculas ni espacios. Registra las sugerencias que el usuario **rechazó** para no volver a proponerlas; no es memoria y nunca entra al contexto. Se borra con el proyecto y se levanta si el usuario agrega ese contenido de forma explícita. Eliminar una memoria activa no deja rechazo.
+- `compactions(id, thread_id, covers_from_message_id, covers_to_message_id, summary_json, model_ref_json, input_tokens, output_tokens, created_at, superseded_by)` — por compatibilidad con los datos existentes las columnas conservan su nombre, pero `input_tokens` guarda el contexto estimado **antes** de compactar (`tokensBefore` en el contrato) y `output_tokens` el estimado **después** (`tokensAfter`). El mapeo vive en `CompactionRepository`.
 
 ### Artefactos, tareas, checkpoints
 - `artifacts(id, project_id, thread_id, kind['markdown'|'code'|'html'|'file'], title, current_version)`, `artifact_versions(artifact_id, version, blob_sha256, created_by_run_id)`
@@ -98,6 +99,8 @@ Convenciones: `id TEXT PRIMARY KEY` (ULID con prefijo), `created_at`/`updated_at
 - `audit_log(id, at, actor['user'|'agent:<id>'|'system'], action, target, details_json, run_id)` — solo inserción.
 - `metrics(id, at, kind, subject, value, labels_json)` — con rotación (p. ej. 30 días).
 - `events(id, topic, seq, payload_json, at)` — opcional para resincronización; con rotación.
+
+> **Estado R2**: `0006_r2_agents_projects` crea `agents` (kind `own`), `projects`, `project_folders` (única por proyecto y ruta) y `threads.project_id`/`agent_id`; `0007_r2_memory_context` crea `memories` (ámbitos `global` y `project`, estado `active`/`suggested`), `memories_fts` y `compactions`; `0008_r2_project_docs` crea `project_docs` (texto escrito en la aplicación, ADR-049); `0009_r2_memory_rejections` crea `memory_rejections` (ADR-050); `0010_r2_folders_read_only` normaliza a `read` el acceso de las carpetas ya registradas (ADR-051). Las migraciones son aditivas o conservan los datos. Los campos de VCS de las carpetas aún no existen.
 
 ## 4. Migraciones
 

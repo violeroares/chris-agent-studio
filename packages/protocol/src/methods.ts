@@ -37,9 +37,43 @@ import {
   threadsListParamsSchema,
   threadsRenameParamsSchema,
   threadsSearchParamsSchema,
+  threadsAssignParamsSchema,
   threadSummarySchema,
 } from './threads';
 import { healthResultSchema } from './models';
+import {
+  agentsCreateParamsSchema,
+  agentsDeleteParamsSchema,
+  agentsListParamsSchema,
+  agentsUpdateParamsSchema,
+  instructionsSchema,
+} from './agents';
+import {
+  projectsAddFolderParamsSchema,
+  projectsCreateParamsSchema,
+  projectsDeleteParamsSchema,
+  projectsListParamsSchema,
+  projectsPickFolderParamsSchema,
+  projectsRemoveFolderParamsSchema,
+  projectsUpdateParamsSchema,
+} from './projects';
+import {
+  memoryCreateParamsSchema,
+  memoryDeleteParamsSchema,
+  memoryListParamsSchema,
+  memoryUpdateParamsSchema,
+} from './memory';
+import {
+  projectDocsCreateParamsSchema,
+  projectDocsDeleteParamsSchema,
+  projectDocsListParamsSchema,
+  projectDocsUpdateParamsSchema,
+} from './project-docs';
+import {
+  compactionsListParamsSchema,
+  contextCompactParamsSchema,
+  contextGetParamsSchema,
+} from './context';
 
 export const APP_INFO_METHOD = 'app.info';
 export const SETTINGS_GET_METHOD = 'settings.get';
@@ -70,6 +104,31 @@ export const PROVIDERS_TEST_METHOD = 'providers.test';
 export const MODELS_LIST_METHOD = 'models.list';
 export const MODELS_REFRESH_METHOD = 'models.refresh';
 
+// R2 methods (ROADMAP §R2).
+export const AGENTS_LIST_METHOD = 'agents.list';
+export const AGENTS_CREATE_METHOD = 'agents.create';
+export const AGENTS_UPDATE_METHOD = 'agents.update';
+export const AGENTS_DELETE_METHOD = 'agents.delete';
+export const PROJECTS_LIST_METHOD = 'projects.list';
+export const PROJECTS_CREATE_METHOD = 'projects.create';
+export const PROJECTS_UPDATE_METHOD = 'projects.update';
+export const PROJECTS_DELETE_METHOD = 'projects.delete';
+export const PROJECTS_PICK_FOLDER_METHOD = 'projects.pickFolder';
+export const PROJECTS_ADD_FOLDER_METHOD = 'projects.addFolder';
+export const PROJECTS_REMOVE_FOLDER_METHOD = 'projects.removeFolder';
+export const THREADS_ASSIGN_METHOD = 'threads.assign';
+export const MEMORY_LIST_METHOD = 'memory.list';
+export const MEMORY_CREATE_METHOD = 'memory.create';
+export const MEMORY_UPDATE_METHOD = 'memory.update';
+export const MEMORY_DELETE_METHOD = 'memory.delete';
+export const PROJECT_DOCS_LIST_METHOD = 'projectDocs.list';
+export const PROJECT_DOCS_CREATE_METHOD = 'projectDocs.create';
+export const PROJECT_DOCS_UPDATE_METHOD = 'projectDocs.update';
+export const PROJECT_DOCS_DELETE_METHOD = 'projectDocs.delete';
+export const CONTEXT_GET_METHOD = 'context.get';
+export const CONTEXT_COMPACT_METHOD = 'context.compact';
+export const COMPACTIONS_LIST_METHOD = 'compactions.list';
+
 export const appInfoParamsSchema = z.object({}).strict();
 export const appInfoResultSchema = z.object({
   name: z.string(),
@@ -96,6 +155,8 @@ export const settingsKeySchema = z.enum([
   // model). Not an appearance key — stored here because the settings table
   // is key-generic and needs no migration.
   'selectedModel',
+  // R2: user-wide instructions sent with every conversation.
+  'globalInstructions',
 ]);
 export type SettingsKey = z.infer<typeof settingsKeySchema>;
 
@@ -157,6 +218,7 @@ export const settingsValueSchemas = {
   sidebarWidth: sidebarWidthSchema,
   sidebarCollapsed: sidebarCollapsedSchema,
   selectedModel: modelRefSchema,
+  globalInstructions: instructionsSchema,
 } as const;
 
 export const settingsValueSchema = z.union([
@@ -174,6 +236,7 @@ export const settingsValueSchema = z.union([
   settingsValueSchemas.sidebarWidth,
   settingsValueSchemas.sidebarCollapsed,
   settingsValueSchemas.selectedModel,
+  settingsValueSchemas.globalInstructions,
 ]);
 export type SettingsValue = z.infer<typeof settingsValueSchema>;
 
@@ -204,6 +267,7 @@ export const threadsListResultSchema = z.object({ threads: z.array(threadSummary
 export const threadsGetResultSchema = z.object({ thread: threadSummarySchema });
 export const threadsRenameResultSchema = okResultSchema;
 export const threadsDeleteResultSchema = okResultSchema;
+export const threadsAssignResultSchema = z.object({ thread: threadSummarySchema });
 export const messagesListResultSchema = z.object({
   messages: z.array(messageDtoSchema),
   cancellations: z.array(z.object({ runId: entityIdSchema, triggerMessageId: entityIdSchema })).default([]),
@@ -249,6 +313,7 @@ export {
   threadsListParamsSchema,
   threadsRenameParamsSchema,
   threadsSearchParamsSchema,
+  threadsAssignParamsSchema,
 };
 
 export const METHOD_PARAMS_SCHEMAS = {
@@ -275,6 +340,29 @@ export const METHOD_PARAMS_SCHEMAS = {
   [PROVIDERS_TEST_METHOD]: providersTestParamsSchema,
   [MODELS_LIST_METHOD]: modelsListParamsSchema,
   [MODELS_REFRESH_METHOD]: modelsRefreshParamsSchema,
+  [AGENTS_LIST_METHOD]: agentsListParamsSchema,
+  [AGENTS_CREATE_METHOD]: agentsCreateParamsSchema,
+  [AGENTS_UPDATE_METHOD]: agentsUpdateParamsSchema,
+  [AGENTS_DELETE_METHOD]: agentsDeleteParamsSchema,
+  [PROJECTS_LIST_METHOD]: projectsListParamsSchema,
+  [PROJECTS_CREATE_METHOD]: projectsCreateParamsSchema,
+  [PROJECTS_UPDATE_METHOD]: projectsUpdateParamsSchema,
+  [PROJECTS_DELETE_METHOD]: projectsDeleteParamsSchema,
+  [PROJECTS_PICK_FOLDER_METHOD]: projectsPickFolderParamsSchema,
+  [PROJECTS_ADD_FOLDER_METHOD]: projectsAddFolderParamsSchema,
+  [PROJECTS_REMOVE_FOLDER_METHOD]: projectsRemoveFolderParamsSchema,
+  [THREADS_ASSIGN_METHOD]: threadsAssignParamsSchema,
+  [MEMORY_LIST_METHOD]: memoryListParamsSchema,
+  [MEMORY_CREATE_METHOD]: memoryCreateParamsSchema,
+  [MEMORY_UPDATE_METHOD]: memoryUpdateParamsSchema,
+  [MEMORY_DELETE_METHOD]: memoryDeleteParamsSchema,
+  [PROJECT_DOCS_LIST_METHOD]: projectDocsListParamsSchema,
+  [PROJECT_DOCS_CREATE_METHOD]: projectDocsCreateParamsSchema,
+  [PROJECT_DOCS_UPDATE_METHOD]: projectDocsUpdateParamsSchema,
+  [PROJECT_DOCS_DELETE_METHOD]: projectDocsDeleteParamsSchema,
+  [CONTEXT_GET_METHOD]: contextGetParamsSchema,
+  [CONTEXT_COMPACT_METHOD]: contextCompactParamsSchema,
+  [COMPACTIONS_LIST_METHOD]: compactionsListParamsSchema,
 } as const satisfies Record<string, z.ZodType>;
 
 export type KnownMethod = keyof typeof METHOD_PARAMS_SCHEMAS;

@@ -17,16 +17,27 @@ interface ThreadRow {
   readonly created_at: number;
   readonly updated_at: number;
   readonly last_message_at: number | null;
+  readonly project_id: string | null;
+  readonly agent_id: string | null;
 }
 
 /** Columns shared by every thread read; `last_message_at` is derived. */
 const THREAD_SELECT = `SELECT t.id, t.title, t.mode, t.status, t.created_at, t.updated_at,
+  t.project_id, t.agent_id,
   (SELECT MAX(m.created_at) FROM messages m WHERE m.thread_id = t.id) AS last_message_at
 FROM threads t`;
 
 export interface ThreadCreateInput {
   readonly title: string;
   readonly mode?: ThreadMode;
+  readonly projectId?: string | null;
+  readonly agentId?: string | null;
+}
+
+/** `undefined` leaves a field unchanged; null clears it. */
+export interface ThreadAssignInput {
+  readonly projectId?: string | null | undefined;
+  readonly agentId?: string | null | undefined;
 }
 
 export interface ThreadListParams {
@@ -47,6 +58,8 @@ function toSummary(row: ThreadRow): ThreadSummary {
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
     lastMessageAt: row.last_message_at === null ? null : toIso(row.last_message_at),
+    projectId: row.project_id,
+    agentId: row.agent_id,
   });
   if (!parsed.success) {
     throw new CasError('E_VALIDATION', 'thread row failed schema validation', parsed.error.issues);
@@ -69,9 +82,9 @@ export class ThreadRepository {
     const now = Date.now();
     const id = newEntityId('thr', now);
     this.driver.run(
-      `INSERT INTO threads (id, mode, title, status, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, 'active', 'user', ?, ?)`,
-      [id, mode, input.title, now, now],
+      `INSERT INTO threads (id, mode, title, status, created_by, created_at, updated_at, project_id, agent_id)
+       VALUES (?, ?, ?, 'active', 'user', ?, ?, ?, ?)`,
+      [id, mode, input.title, now, now, input.projectId ?? null, input.agentId ?? null],
     );
     return toSummary({
       id,
@@ -81,6 +94,8 @@ export class ThreadRepository {
       created_at: now,
       updated_at: now,
       last_message_at: null,
+      project_id: input.projectId ?? null,
+      agent_id: input.agentId ?? null,
     });
   }
 
@@ -118,6 +133,29 @@ LIMIT ?`;
       now,
       threadId,
     ]);
+    const summary = this.get(threadId);
+    if (summary === null) {
+      throw new CasError('E_VALIDATION', `thread "${threadId}" not found`);
+    }
+    return summary;
+  }
+
+  assign(threadId: string, input: ThreadAssignInput): ThreadSummary {
+    const now = Date.now();
+    if (input.projectId !== undefined) {
+      this.driver.run('UPDATE threads SET project_id = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL', [
+        input.projectId,
+        now,
+        threadId,
+      ]);
+    }
+    if (input.agentId !== undefined) {
+      this.driver.run('UPDATE threads SET agent_id = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL', [
+        input.agentId,
+        now,
+        threadId,
+      ]);
+    }
     const summary = this.get(threadId);
     if (summary === null) {
       throw new CasError('E_VALIDATION', `thread "${threadId}" not found`);

@@ -1,0 +1,287 @@
+import type { ContextSourcePort, ConversationRuntime, StudioEventBus } from '@cas/core';
+import {
+  AGENTS_CREATE_METHOD,
+  AGENTS_DELETE_METHOD,
+  AGENTS_LIST_METHOD,
+  AGENTS_UPDATE_METHOD,
+  COMPACTIONS_LIST_METHOD,
+  CONTEXT_COMPACT_METHOD,
+  CONTEXT_GET_METHOD,
+  DomainError,
+  MEMORY_CREATE_METHOD,
+  MEMORY_DELETE_METHOD,
+  MEMORY_LIST_METHOD,
+  MEMORY_UPDATE_METHOD,
+  PROJECTS_ADD_FOLDER_METHOD,
+  PROJECTS_CREATE_METHOD,
+  PROJECTS_DELETE_METHOD,
+  PROJECTS_LIST_METHOD,
+  PROJECTS_PICK_FOLDER_METHOD,
+  PROJECTS_REMOVE_FOLDER_METHOD,
+  PROJECTS_UPDATE_METHOD,
+  PROJECT_DOCS_CREATE_METHOD,
+  PROJECT_DOCS_DELETE_METHOD,
+  PROJECT_DOCS_LIST_METHOD,
+  PROJECT_DOCS_UPDATE_METHOD,
+  projectDocsCreateParamsSchema,
+  projectDocsDeleteParamsSchema,
+  projectDocsListParamsSchema,
+  projectDocsUpdateParamsSchema,
+  THREADS_ASSIGN_METHOD,
+  agentsCreateParamsSchema,
+  agentsDeleteParamsSchema,
+  agentsUpdateParamsSchema,
+  compactionsListParamsSchema,
+  contextCompactParamsSchema,
+  contextGetParamsSchema,
+  memoryCreateParamsSchema,
+  memoryDeleteParamsSchema,
+  memoryListParamsSchema,
+  memoryUpdateParamsSchema,
+  projectsAddFolderParamsSchema,
+  projectsCreateParamsSchema,
+  projectsDeleteParamsSchema,
+  projectsRemoveFolderParamsSchema,
+  projectsUpdateParamsSchema,
+  threadsAssignParamsSchema,
+  type RunDTO,
+  type ThreadUsageDTO,
+} from '@cas/protocol';
+import {
+  AgentRepository,
+  CompactionRepository,
+  MemoryRepository,
+  ProjectDocRepository,
+  ProjectRepository,
+  RunRepository,
+  SettingsRepository,
+  ThreadRepository,
+  type SqlDriver,
+} from '@cas/persistence';
+import type { RequestHandler } from './composition';
+import { inspectFolder, PickedFolders, type FolderPicker } from './folders';
+
+/**
+ * R2 workspace: agents, projects, memory and context. `createWorkspace` owns
+ * the repositories and feeds the runtime its context sources.
+ */
+const SUGGESTION_TITLE_LENGTH = 80;
+const MEMORY_CONTENT_LENGTH = 4_000;
+
+/** Adds up what each completed answer reported; estimates are flagged, never mixed in silently. */
+export function threadUsage(runs: readonly RunDTO[]): ThreadUsageDTO {
+  const usage: ThreadUsageDTO = { runs: 0, inputTokens: null, outputTokens: null, exact: true };
+  for (const run of runs) {
+    const reported = run.status === 'completed' ? run.usage : null;
+    if (reported === null) continue;
+    const input = reported.inputTokens ?? reported.estimatedInputTokens;
+    if (input === null && reported.outputTokens === null) continue;
+    usage.runs += 1;
+    if (input !== null) usage.inputTokens = (usage.inputTokens ?? 0) + input;
+    if (reported.outputTokens !== null) usage.outputTokens = (usage.outputTokens ?? 0) + reported.outputTokens;
+    if (!reported.exact || reported.inputTokens === null) usage.exact = false;
+  }
+  return usage;
+}
+
+export function createWorkspace(driver: SqlDriver) {
+  const runs = new RunRepository(driver);
+  const agents = new AgentRepository(driver);
+  const projects = new ProjectRepository(driver);
+  const memories = new MemoryRepository(driver);
+  const docs = new ProjectDocRepository(driver);
+  const compactions = new CompactionRepository(driver);
+  const threads = new ThreadRepository(driver);
+  const settings = new SettingsRepository(driver);
+
+  const contextSources: ContextSourcePort = {
+    load(threadId) {
+      const thread = threads.get(threadId);
+      const agent = thread?.agentId ? agents.get(thread.agentId) : null;
+      const project = thread?.projectId ? projects.get(thread.projectId) : null;
+      const globalInstructions = settings.get('globalInstructions');
+      return {
+        globalInstructions: typeof globalInstructions === 'string' ? globalInstructions : '',
+        agent,
+        project,
+        memories: [
+          ...memories.list({ scope: 'global' }),
+          ...(project === null ? [] : memories.list({ projectId: project.id })),
+        ],
+      };
+    },
+    suggestMemories(threadId, items) {
+      const projectId = threads.get(threadId)?.projectId;
+      if (!projectId) {
+        return;
+      }
+      for (const item of items) {
+        const content = item.trim().slice(0, MEMORY_CONTENT_LENGTH);
+        if (content === '' || memories.isRejected('project', projectId, content)) {
+          continue;
+        }
+        memories.create({
+          scope: 'project',
+          projectId,
+          title: content.slice(0, SUGGESTION_TITLE_LENGTH),
+          content,
+          source: 'agent',
+          status: 'suggested',
+          sourceThreadId: threadId,
+        });
+      }
+    },
+  };
+
+  const requireAgent = (agentId: string | null | undefined): void => {
+    if (agentId && agents.get(agentId) === null) {
+      throw new DomainError('VALIDATION', `agent "${agentId}" not found`);
+    }
+  };
+  const requireProject = (projectId: string) => {
+    const project = projects.get(projectId);
+    if (project === null) {
+      throw new DomainError('VALIDATION', `project "${projectId}" not found`);
+    }
+    return project;
+  };
+
+  function handlers(deps: {
+    readonly runtime: ConversationRuntime;
+    readonly bus: StudioEventBus;
+    readonly pickFolder: FolderPicker;
+  }): Record<string, RequestHandler> {
+    /** Paths the user chose in the native dialog during this session. */
+    const picked = new PickedFolders();
+    return {
+      [AGENTS_LIST_METHOD]: () => ({ agents: agents.list() }),
+      [AGENTS_CREATE_METHOD]: (params) => ({
+        agent: agents.create(agentsCreateParamsSchema.parse(params ?? {})),
+      }),
+      [AGENTS_UPDATE_METHOD]: (params) => {
+        const { agentId, ...input } = agentsUpdateParamsSchema.parse(params ?? {});
+        requireAgent(agentId);
+        return { agent: agents.update(agentId, input) };
+      },
+      [AGENTS_DELETE_METHOD]: (params) => {
+        agents.delete(agentsDeleteParamsSchema.parse(params ?? {}).agentId);
+        return { ok: true };
+      },
+
+      [PROJECTS_LIST_METHOD]: () => ({ projects: projects.list() }),
+      [PROJECTS_CREATE_METHOD]: (params) => {
+        const input = projectsCreateParamsSchema.parse(params ?? {});
+        requireAgent(input.defaultAgentId);
+        return { project: projects.create(input) };
+      },
+      [PROJECTS_UPDATE_METHOD]: (params) => {
+        const { projectId, ...input } = projectsUpdateParamsSchema.parse(params ?? {});
+        requireProject(projectId);
+        requireAgent(input.defaultAgentId);
+        return { project: projects.update(projectId, input) };
+      },
+      [PROJECTS_DELETE_METHOD]: (params) => {
+        projects.delete(projectsDeleteParamsSchema.parse(params ?? {}).projectId);
+        return { ok: true };
+      },
+      [PROJECTS_PICK_FOLDER_METHOD]: async () => {
+        const chosen = await deps.pickFolder();
+        if (chosen === null) {
+          return { path: null };
+        }
+        const folder = inspectFolder(chosen);
+        picked.remember(folder);
+        return { path: folder.path };
+      },
+      [PROJECTS_ADD_FOLDER_METHOD]: (params) => {
+        const input = projectsAddFolderParamsSchema.parse(params ?? {});
+        requireProject(input.projectId);
+        const { path, kind } = picked.verify(input.path);
+        // R2 records folders read-only; the renderer has no say in the access level.
+        const project = projects.addFolder(input.projectId, { path, kind, access: 'read' });
+        picked.consume(path);
+        return { project };
+      },
+      [PROJECTS_REMOVE_FOLDER_METHOD]: (params) => {
+        const input = projectsRemoveFolderParamsSchema.parse(params ?? {});
+        requireProject(input.projectId);
+        return { project: projects.removeFolder(input.projectId, input.folderId) };
+      },
+
+      [PROJECT_DOCS_LIST_METHOD]: (params) => ({
+        docs: docs.list(projectDocsListParamsSchema.parse(params ?? {}).projectId),
+      }),
+      [PROJECT_DOCS_CREATE_METHOD]: (params) => {
+        const input = projectDocsCreateParamsSchema.parse(params ?? {});
+        requireProject(input.projectId);
+        return { doc: docs.create(input) };
+      },
+      [PROJECT_DOCS_UPDATE_METHOD]: (params) => {
+        const { docId, ...input } = projectDocsUpdateParamsSchema.parse(params ?? {});
+        if (docs.get(docId) === null) {
+          throw new DomainError('VALIDATION', `project document "${docId}" not found`);
+        }
+        return { doc: docs.update(docId, input) };
+      },
+      [PROJECT_DOCS_DELETE_METHOD]: (params) => {
+        docs.delete(projectDocsDeleteParamsSchema.parse(params ?? {}).docId);
+        return { ok: true };
+      },
+
+      [THREADS_ASSIGN_METHOD]: (params) => {
+        const input = threadsAssignParamsSchema.parse(params ?? {});
+        requireAgent(input.agentId);
+        if (input.projectId) {
+          requireProject(input.projectId);
+        }
+        const thread = threads.assign(input.threadId, input);
+        deps.bus.emit('thread.updated', { threadId: thread.id, reason: 'assigned' });
+        return { thread };
+      },
+
+      [MEMORY_LIST_METHOD]: (params) => ({
+        memories: memories.list(memoryListParamsSchema.parse(params ?? {})),
+      }),
+      [MEMORY_CREATE_METHOD]: (params) => {
+        const input = memoryCreateParamsSchema.parse(params ?? {});
+        if (input.projectId !== undefined) {
+          requireProject(input.projectId);
+        }
+        return { memory: memories.create(input) };
+      },
+      [MEMORY_UPDATE_METHOD]: (params) => {
+        const { memoryId, ...input } = memoryUpdateParamsSchema.parse(params ?? {});
+        if (memories.get(memoryId) === null) {
+          throw new DomainError('VALIDATION', `memory "${memoryId}" not found`);
+        }
+        return { memory: memories.update(memoryId, input) };
+      },
+      [MEMORY_DELETE_METHOD]: (params) => {
+        const { memoryId, reject } = memoryDeleteParamsSchema.parse(params ?? {});
+        if (reject === true) {
+          memories.reject(memoryId);
+        } else {
+          memories.delete(memoryId);
+        }
+        return { ok: true };
+      },
+
+      [CONTEXT_GET_METHOD]: async (params) => {
+        const input = contextGetParamsSchema.parse(params ?? {});
+        return {
+          plan: await deps.runtime.getContextPlan(input.threadId, input.modelRef),
+          usage: threadUsage(runs.listByThread(input.threadId)),
+        };
+      },
+      [CONTEXT_COMPACT_METHOD]: async (params) => {
+        const input = contextCompactParamsSchema.parse(params ?? {});
+        return { compaction: await deps.runtime.compactThread(input.threadId, input.modelRef) };
+      },
+      [COMPACTIONS_LIST_METHOD]: (params) => ({
+        compactions: compactions.list(compactionsListParamsSchema.parse(params ?? {}).threadId),
+      }),
+    };
+  }
+
+  return { contextSources, compactions, requireAgent, requireProject, projects, handlers };
+}

@@ -1,6 +1,7 @@
 import i18next, { type i18n as I18nextInstance } from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import { PROJECTED_EN, PROJECTED_ES } from './i18n-projected';
+import { WORKSPACE_EN, WORKSPACE_ES } from './i18n-workspace';
 
 export type AppLanguage = 'es' | 'en' | 'auto';
 export type ResolvedLanguage = 'es' | 'en';
@@ -9,6 +10,7 @@ export const SEED_RESOURCES = {
   es: {
     translation: {
       ...PROJECTED_ES,
+      ...WORKSPACE_ES,
       create: 'Crear',
       search: 'Buscar',
       projects: 'Proyectos',
@@ -626,8 +628,8 @@ export const SEED_RESOURCES = {
       setAllowedFoldersHelp: "Los agentes solo acceden a las carpetas autorizadas.",
       setExportReportHelp: "Incluye versiones y registros, sin conversaciones.",
       setDiagnosticsHelp: "Registros, procesos y métricas en el panel inferior.",
-      setAvailableGroup: "Disponible en R1",
-      setProjectedGroup: "Configuración proyectada",
+      setAvailableGroup: "Disponible",
+      setProjectedGroup: "En etapas posteriores",
       setChatAppearanceHelp: "Se aplica a tus conversaciones.",
       wsCodeEmpty_files: "No hay repositorio seleccionado.",
       wsCodeEmpty_search: "Selecciona un repositorio para buscar.",
@@ -651,6 +653,7 @@ export const SEED_RESOURCES = {
   en: {
     translation: {
       ...PROJECTED_EN,
+      ...WORKSPACE_EN,
       create: 'Create',
       search: 'Search',
       projects: 'Projects',
@@ -1266,8 +1269,8 @@ export const SEED_RESOURCES = {
       setAllowedFoldersHelp: "Agents can only access approved folders.",
       setExportReportHelp: "Includes version and log information without conversations.",
       setDiagnosticsHelp: "Logs, processes and metrics in the bottom panel.",
-      setAvailableGroup: "Available in R1",
-      setProjectedGroup: "Projected settings",
+      setAvailableGroup: "Available",
+      setProjectedGroup: "In later stages",
       setChatAppearanceHelp: "Applies to your conversations.",
       wsCodeEmpty_files: "No repository selected.",
       wsCodeEmpty_search: "Select a repository to search.",

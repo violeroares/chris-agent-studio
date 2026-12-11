@@ -39,6 +39,7 @@ function renderSearch(overrides: Partial<SearchModalProps> = {}) {
     onQueryChange: vi.fn(),
     onOpenThread: vi.fn(),
     onNewChat: vi.fn(),
+    onNewAgent: vi.fn(),
     onOpenSettings: vi.fn(),
     onOpenProviders: vi.fn(),
     onCycleTheme: vi.fn(),
@@ -70,7 +71,7 @@ describe('SearchModal (B.4)', () => {
     const c = thread('Tercera');
     renderSearch({ threads: [a, b, c], recentIds: [b.id] });
     const rows = screen.getAllByRole('option');
-    // 3 recents, 4 real actions and 2 projected actions.
+    // 3 recents, 5 real actions and 1 projected action.
     expect(rows).toHaveLength(9);
     expect(rows[0]?.textContent).toContain('Segunda');
     expect(rows[0]?.textContent).toContain('hace 5 min');
@@ -80,7 +81,9 @@ describe('SearchModal (B.4)', () => {
     expect(rows[4]?.textContent).toContain('Abrir Configuración');
     expect(rows[5]?.textContent).toContain('Proveedores y modelos');
     expect(rows[6]?.textContent).toContain('Cambiar tema');
-    expect(rows.slice(-2).every((item) => item.getAttribute('aria-disabled') === 'true')).toBe(true);
+    expect(rows.at(-1)?.getAttribute('aria-disabled')).toBe('true');
+    expect(rows.at(-2)?.textContent).toContain('Nuevo agente');
+    expect(rows.at(-2)?.getAttribute('aria-disabled')).not.toBe('true');
     expect(screen.getByText('Recientes')).toBeDefined();
     expect(screen.getByText('Acciones rápidas')).toBeDefined();
   });
@@ -120,9 +123,9 @@ describe('SearchModal (B.4)', () => {
     const threads = [thread('Uno'), thread('Dos'), thread('Tres')];
     const first = renderSearch({ threads });
     const input = screen.getByTestId('search-input');
-    // Wrap upward from the first row lands on the last action row.
+    // Wrap upward from the first row lands on the last action row (the disabled projected one).
     fireEvent.keyDown(input, { key: 'ArrowUp' });
-    expect(input.getAttribute('aria-activedescendant')).toBe('gs-o6');
+    expect(input.getAttribute('aria-activedescendant')).toBe('gs-o7');
     first.unmount();
     cleanup();
     const second = renderSearch({ threads });
@@ -242,5 +245,67 @@ describe('SearchModal (B.4)', () => {
     fireEvent.click(screen.getByTestId('search-row-4'));
     expect(props.onCycleTheme).toHaveBeenCalledTimes(1);
     expect(props.onClose).toHaveBeenCalledTimes(3);
+  });
+});
+describe('SearchModal — projects (R2)', () => {
+  const project = (n: number, name: string, description = '') => ({
+    id: `prj_${String(n).padStart(26, '0')}`,
+    name,
+    description,
+    instructions: '',
+    defaultAgentId: null,
+    defaultModelRef: null,
+    folders: [],
+    createdAt: ago(600),
+    updatedAt: ago(n),
+  });
+
+  it('lists the projects in their category and opens one', () => {
+    const onOpenProject = vi.fn();
+    const first = project(1, 'Melodya');
+    const { props } = renderSearch({ projects: [first, project(2, 'FIXSIS')], onOpenProject });
+    fireEvent.click(screen.getByTestId('search-cat-projects'));
+    expect(screen.getAllByRole('option').map((row) => row.textContent)).toEqual([
+      expect.stringContaining('Melodya'),
+      expect.stringContaining('FIXSIS'),
+    ]);
+    fireEvent.click(screen.getAllByRole('option')[0]!);
+    expect(onOpenProject).toHaveBeenCalledWith(first.id);
+    expect(props.onClose).toHaveBeenCalled();
+  });
+
+  it('finds projects by name or description and counts them', () => {
+    renderSearch({
+      query: 'tienda',
+      projects: [project(1, 'Melodya', 'Tienda de música en línea'), project(2, 'FIXSIS')],
+    });
+    const rows = screen.getAllByRole('option');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.textContent).toContain('Melodya');
+    expect(screen.getByText('Tienda', { selector: 'mark' })).toBeTruthy();
+    expect(screen.getByTestId('search-cat-count-projects').textContent).toBe('1');
+  });
+
+  it('shows five matches in Todo with a way to see them all', () => {
+    const projects = Array.from({ length: 7 }, (_, index) => project(index + 1, `Cliente ${String(index + 1)}`));
+    renderSearch({ query: 'Cliente', projects });
+    expect(screen.getAllByRole('option')).toHaveLength(5);
+    fireEvent.click(screen.getByTestId('search-view-all'));
+    expect(screen.getAllByRole('option')).toHaveLength(7);
+  });
+
+  it('still shows matching projects when the conversation search fails', () => {
+    renderSearch({ query: 'Melodya', phase: 'error', projects: [project(1, 'Melodya')] });
+    fireEvent.click(screen.getByTestId('search-cat-projects'));
+    expect(screen.getAllByRole('option')).toHaveLength(1);
+  });
+});
+
+describe('SearchModal — new agent action (R2)', () => {
+  it('opens the agent creation flow and closes', () => {
+    const { props } = renderSearch();
+    fireEvent.click(screen.getByRole('option', { name: /Nuevo agente/ }));
+    expect(props.onNewAgent).toHaveBeenCalledTimes(1);
+    expect(props.onClose).toHaveBeenCalled();
   });
 });

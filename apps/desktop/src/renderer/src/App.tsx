@@ -16,7 +16,9 @@ import {
   PROVIDERS_LIST_METHOD,
   SETTINGS_GET_METHOD,
   SETTINGS_SET_METHOD,
+  THREADS_ASSIGN_METHOD,
   THREADS_CREATE_METHOD,
+  threadsAssignResultSchema,
   THREADS_DELETE_METHOD,
   THREADS_LIST_METHOD,
   THREADS_RENAME_METHOD,
@@ -42,8 +44,9 @@ import {
 import { APPEARANCE_DEFAULTS, LAYOUT, i18n, initI18n } from '@cas/ui';
 import { APPEARANCE_PREFS_DEFAULTS, applyAppearance, stepZoom, type AppearancePrefs } from './appearance';
 import { connectBridge } from './bridge';
+import { useProjects } from './components/workspace/data';
 import { BottomPanel } from './components/BottomPanel';
-import { ChatView } from './components/ChatView';
+import { ChatView, type DraftAssignment } from './components/ChatView';
 import { ConnectionError } from './components/ConnectionError';
 import { ConversationDialog } from './components/ConversationDialog';
 import { ContextPanel } from './components/ContextPanel';
@@ -132,6 +135,8 @@ const SETTING_KEYS: readonly SettingsKey[] = [
   'selectedModel',
 ];
 
+const NEW_DRAFT: DraftAssignment = { projectId: null, agentId: undefined };
+
 export function App() {
   const [status, setStatus] = useState<Status>('connecting');
   const [langReady, setLangReady] = useState(false);
@@ -190,6 +195,8 @@ export function App() {
   const [liveThreadIds, setLiveThreadIds] = useState<ReadonlySet<string>>(new Set());
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [modelRef, setModelRef] = useState<ModelRef | null>(null);
+  // R2: project and agent of the conversation being written.
+  const [draftAssignment, setDraftAssignment] = useState<DraftAssignment>(NEW_DRAFT);
   // B.7 (§3.7): honest home-screen summary of usable models; refreshed when
   // the settings modal closes because providers may have changed.
   const draftRevisionRef = useRef(0);
@@ -200,6 +207,10 @@ export function App() {
   // last assistant model ref, model display names). All caches are
   // best-effort: a failure keeps the title/date rendering.
   const [searchModalOpen, setSearchModalOpen] = useState(false);
+  // R2: projects offered by the search modal, and the one chosen there.
+  const [agentDraftNonce, setAgentDraftNonce] = useState(0);
+  const [projectRequest, setProjectRequest] = useState<{ id: string; nonce: number } | null>(null);
+  const searchProjects = useProjects(searchModalOpen ? client : null).data?.projects;
   const [searchQuery, setSearchQuery] = useState('');
   const [searchPhase, setSearchPhase] = useState<SearchPhase>('idle');
   const [searchResults, setSearchResults] = useState<ThreadSummary[]>([]);
@@ -593,9 +604,21 @@ export function App() {
     if (client === null) {
       throw new Error(i18n.t('noClient'));
     }
-    const { thread } = threadsCreateResultSchema.parse(
-      await client.request(THREADS_CREATE_METHOD, { title: i18n.t('newChat'), mode }),
+    const { projectId, agentId } = draftAssignment;
+    let { thread } = threadsCreateResultSchema.parse(
+      await client.request(THREADS_CREATE_METHOD, {
+        title: i18n.t('newChat'),
+        mode,
+        ...(projectId !== null ? { projectId } : {}),
+        ...(agentId ? { agentId } : {}),
+      }),
     );
+    // "No agent" in a project overrides the project's default agent.
+    if (agentId === null && thread.agentId) {
+      thread = threadsAssignResultSchema.parse(
+        await client.request(THREADS_ASSIGN_METHOD, { threadId: thread.id, agentId: null }),
+      ).thread;
+    }
     if (draftRevisionRef.current === draftRevision) {
       setAllThreads((current) => [thread, ...(current ?? []).filter(({ id }) => id !== thread.id)]);
       setPromotedDraft({ revision: draftRevision, threadId: thread.id });
@@ -604,7 +627,7 @@ export function App() {
     }
     void refreshThreads();
     return thread;
-  }, [client, draftRevision, mode, refreshThreads]);
+  }, [client, draftAssignment, draftRevision, mode, refreshThreads]);
 
   const advanceDraft = useCallback(() => {
     draftRevisionRef.current += 1;
@@ -613,6 +636,7 @@ export function App() {
 
   const newConversation = useCallback(() => {
     advanceDraft();
+    setDraftAssignment(NEW_DRAFT);
     setPromotedDraft(null);
     setActiveThreadId(null);
     setRoute('inicio');
@@ -639,6 +663,14 @@ export function App() {
       }
     },
     [advanceDraft, changeMode, mode, overlayOpen, allThreads],
+  );
+
+  const newProjectConversation = useCallback(
+    (projectId: string): void => {
+      newConversation();
+      setDraftAssignment({ projectId, agentId: undefined });
+    },
+    [newConversation],
   );
 
   const openSearchModal = useCallback((): void => {
@@ -920,6 +952,8 @@ export function App() {
     (next: Route): void => {
       advanceDraft();
       setRoute(next);
+      setProjectRequest(null);
+      setAgentDraftNonce(0);
       setConversationDialog(null);
       setNavHistory((current) => pushHistory(current, { route: next, threadId: activeThreadId }));
       if (overlayOpen) {
@@ -927,6 +961,24 @@ export function App() {
       }
     },
     [activeThreadId, advanceDraft, overlayOpen],
+  );
+
+  // Monotonic: navigate() resets the requests, so a counter derived from the
+  // previous value would repeat and the page would not remount (H1).
+  const searchRequestSeq = useRef(0);
+  const newAgentFromSearch = useCallback((): void => {
+    navigate('agents');
+    searchRequestSeq.current += 1;
+    setAgentDraftNonce(searchRequestSeq.current);
+  }, [navigate]);
+
+  const openProjectFromSearch = useCallback(
+    (projectId: string): void => {
+      navigate('projects');
+      searchRequestSeq.current += 1;
+      setProjectRequest({ id: projectId, nonce: searchRequestSeq.current });
+    },
+    [navigate],
   );
 
   // ---- Navigation history (V2.4 B.2): apply an entry to the live state ----
@@ -1497,6 +1549,8 @@ export function App() {
                     getLiveRun={getLiveRun}
                     onOpenSettings={openSettings}
                     onOpenProvider={openProvider}
+                    draftAssignment={draftAssignment}
+                    onDraftAssignmentChange={setDraftAssignment}
                     interactive={!settingsOpen && !overlayOpen && !searchModalOpen && conversationDialog === null && !rpFullscreen}
                     toolActions={{
                       onOpenPanel: openWorkspacePanel,
@@ -1506,7 +1560,9 @@ export function App() {
                   />
                 ) : (
                   <ProjectedPage
-                    key={route}
+                    key={`${route}-${projectRequest?.nonce ?? 0}-${agentDraftNonce}`}
+                    initialProjectId={projectRequest?.id}
+                    startNewAgent={agentDraftNonce > 0}
                     route={route}
                     openProviders={openProvidersSettings}
                     openSearch={openSearchModal}
@@ -1515,6 +1571,9 @@ export function App() {
                     navigate={navigate}
                     openSettings={openSettings}
                     openDiagnostics={openDiagnostics}
+                    modelRef={modelRef}
+                    onOpenThread={openThread}
+                    onNewConversation={newProjectConversation}
                   />
                 )}
               </main>
@@ -1564,6 +1623,9 @@ export function App() {
               detail={rpDetail?.route === route ? rpDetail.kind : null}
               codeTabRequest={codeTabRequest}
               onOpenMemory={() => navigate('memory')}
+              client={client}
+              threadId={activeThread?.id ?? null}
+              modelRef={modelRef}
               onToggleMax={toggleRpMax}
               onClose={closeRp}
             />
@@ -1611,6 +1673,8 @@ export function App() {
         )}
         {searchModalOpen && (
           <SearchModal
+            projects={searchProjects ?? []}
+            onOpenProject={openProjectFromSearch}
             threads={allThreads ?? []}
             recentIds={searchRecentIds}
             query={searchQuery}
@@ -1623,6 +1687,7 @@ export function App() {
             onQueryChange={handleSearchQueryChange}
             onOpenThread={openThreadFromSearch}
             onNewChat={newConversation}
+            onNewAgent={newAgentFromSearch}
             onOpenSettings={() => openSettings()}
             onOpenProviders={() => openSettings('providers')}
             onCycleTheme={cycleTheme}

@@ -72,20 +72,7 @@ describe('projected pages', () => {
     expect(request).toHaveBeenCalledWith('models.list', {});
   });
 
-  it('opens an independent project view with an empty board and a disabled composer', () => {
-    show('projects');
-    fireEvent.click(screen.getByRole('button', { name: 'Ver vista del proyecto' }));
-    expect(screen.getByTestId('project-detail')).toBeTruthy();
-    expect(screen.getByText('Sin hilos en esta columna.')).toBeTruthy();
-    expect(screen.getByRole('textbox', { name: 'Mensaje' })).toHaveProperty('disabled', true);
-    tab('Detalles del proyecto');
-    expect(screen.getByRole('heading', { name: 'Carpetas' })).toBeTruthy();
-    fireEvent.click(screen.getByTestId('project-back'));
-    expect(screen.queryByTestId('project-detail')).toBeNull();
-  });
-
   it.each([
-    ['projects', 'Nuevo proyecto', 'dialog-new-project', 'Crear proyecto'],
     ['tasks', 'Nueva tarea', 'dialog-new-task', 'Crear tarea'],
     ['plugins', 'Agregar', 'dialog-add-mcp', 'Agregar'],
   ] as const)('%s opens its form, never submits it and closes with Escape', (route, opener, testId, submit) => {
@@ -100,11 +87,12 @@ describe('projected pages', () => {
     expect(document.activeElement).toBe(button);
   });
 
-  it('opens entity details in the right panel instead of expanding them inline', () => {
-    const openDetail = vi.fn();
-    show('agents', { openDetail });
-    fireEvent.click(screen.getByTestId('new-agent'));
-    expect(openDetail).toHaveBeenCalledWith('agent');
+  it.each([
+    ['agents', 'new-agent'],
+    ['projects', 'new-project'],
+  ] as const)('%s cannot create anything without a connection to the core host', (route, testId) => {
+    show(route);
+    expect(screen.getByTestId(testId)).toHaveProperty('disabled', true);
   });
 
   it('offers the four approval views, including the permission matrix', () => {

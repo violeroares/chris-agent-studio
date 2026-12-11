@@ -148,6 +148,8 @@ export interface ContextPlan {
 
 Detalle en [CONTEXTO-Y-MEMORIA.md](CONTEXTO-Y-MEMORIA.md).
 
+> **Implementado en R2**: métodos `agents.list|create|update|delete`, `projects.list|create|update|delete|pickFolder|addFolder|removeFolder`, `threads.assign`, `projectDocs.list|create|update|delete`, `memory.list|create|update|delete`, `context.get|compact` (`context.get` devuelve además `usage`: tokens de entrada y salida acumulados de las respuestas) y `compactions.list`; eventos `compaction.state` y `compaction.created`. `memory.delete` acepta `reject: true` para rechazar una sugerencia (ADR-050); `projects.addFolder` solo recibe `projectId` y `path` y el acceso lo fija el Core Host en `read` (ADR-051); `projects.pickFolder` espera al usuario hasta 30 minutos; el plan de `context.get` incluye `compactionThresholdPercent` y `lastCompactionAt` (ADR-053). Los esquemas Zod en `@cas/protocol` (`agents.ts`, `projects.ts`, `project-docs.ts`, `memory.ts`, `context.ts`) son la referencia exacta.
+
 ## 8. Taxonomía de errores
 
 ```ts

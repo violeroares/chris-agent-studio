@@ -1701,3 +1701,292 @@ button.art-it:disabled {
   margin-top: 5px;
   border-top: 1px solid var(--line);
 }
+
+/* R2: real data in agents, projects, memory and context. */
+.prewrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.note.err {
+  color: var(--err);
+}
+.li-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.folder-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.folder-row .grow {
+  flex: 1;
+  min-width: 0;
+}
+.summary {
+  padding: 4px 12px 12px;
+}
+.summary h3 {
+  font-size: 13px;
+  margin: 12px 0 4px;
+}
+.ctxbar .budget-seg {
+  display: inline-block;
+  height: 100%;
+  vertical-align: top;
+}
+.ctx-ring {
+  display: inline-flex;
+  flex: none;
+}
+.ctx-ring svg {
+  transform: rotate(-90deg);
+}
+.ctx-ring circle {
+  fill: none;
+  stroke-width: 2.4;
+}
+.ctx-ring .track {
+  stroke: var(--line);
+}
+.ctx-ring .value {
+  stroke: var(--acc);
+}
+.ctx-ring.warn .value {
+  stroke: var(--warn);
+}
+
+/* ---------- Icon scale (R2 post-acceptance, UX03–UX05) ----------
+ * One scale for the whole app, expressed once here instead of per screen:
+ *   - action glyph inside an icon button: 18px (same as the main navigation),
+ *     in a 30px target (32px for the regular size);
+ *   - leading glyph of a section heading or tab: 18px; of a list row: 16px;
+ *   - menu entries: 18px, like the navigation rows.
+ * Shapes, stroke and colors are the official ones; only the box changes. */
+.ib .ic.xs,
+.ib .ic.sm {
+  width: 18px;
+  height: 18px;
+}
+.tb .ib .ic.xs,
+.tb .ib .ic.sm {
+  width: 20px;
+  height: 20px;
+}
+.ib.sm {
+  width: 30px;
+  height: 30px;
+}
+.aside-sec h4 > .ic {
+  width: 18px;
+  height: 18px;
+}
+.folder-row > .ic,
+.li > .ic.xs {
+  width: 16px;
+  height: 16px;
+}
+.tabs button > .ic {
+  width: 18px;
+  height: 18px;
+}
+.mi > .ic {
+  width: 18px;
+  height: 18px;
+}
+
+/* ---------- Context and usage panel (UX08) ----------
+ * Compact breakdown: share in use, segmented bar, three columns. Colors come
+ * from the existing budget keys; a new category only needs a key. */
+.budget {
+  padding: 10px 12px;
+  margin: 4px 0 8px;
+}
+.ctx-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.budget .big {
+  font: 500 22px/1.1 var(--f-serif);
+}
+.budget .big small,
+.ctx-tokens small {
+  font: 400 12.5px var(--f-ui);
+  color: var(--ink2);
+}
+.ctx-tokens {
+  font: 500 13px var(--f-ui);
+}
+.ctxbar {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  gap: 1px;
+  margin: 8px 0 6px;
+  overflow: visible;
+}
+.ctxbar .budget-seg:first-child {
+  border-radius: 3px 0 0 3px;
+}
+.ctxbar .budget-seg:last-of-type {
+  border-radius: 0 3px 3px 0;
+}
+.budget-key.free {
+  background: var(--line);
+}
+.ctx-threshold {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--ink);
+  opacity: 0.55;
+  border-radius: 1px;
+}
+.ctx-rows {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.ctx-rows th,
+.ctx-rows td {
+  padding: 2px 0;
+  text-align: right;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.ctx-rows thead th {
+  color: var(--ink3);
+  font-size: 11.5px;
+}
+.ctx-rows th:first-child {
+  text-align: left;
+  width: 100%;
+  white-space: normal;
+}
+.ctx-rows tbody th {
+  color: var(--ink);
+  display: table-cell;
+}
+.ctx-rows td {
+  color: var(--ink2);
+  padding-left: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.ctx-rows i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  margin-right: 8px;
+}
+.ctx-meta {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  color: var(--ink3);
+}
+.ctx-actions {
+  margin: 0 0 4px;
+}
+.ctx-usage .kv {
+  padding: 2px 0;
+}
+.ctx-usage .kv .k {
+  width: 110px;
+}
+.ctx-fold {
+  border-top: 1px solid var(--line);
+  padding: 6px 0;
+  margin-top: 6px;
+}
+.ctx-fold > summary {
+  cursor: pointer;
+  font: 500 13px var(--f-ui);
+}
+.ctx-rows thead th {
+  padding-left: 12px;
+}
+.ctx-rows thead th:first-child {
+  padding-left: 0;
+}
+.budget-key.k6 {
+  background: var(--ink3);
+  opacity: 0.55;
+}
+
+/* ---------- Context and usage panel, flat refinement (UX08) ----------
+ * The panel draws the indicator, bar and breakdown directly on its
+ * background: no card, border or extra margin. Numbers are tabular and
+ * right-aligned; the headers are gone (the rows explain themselves). */
+.budget.flat {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+  margin: 0 0 6px;
+}
+.t-dark .budget.flat {
+  background: transparent;
+}
+.ctx-rows td,
+.ctx-tokens,
+.ctx-usage .kv,
+.ctx-fold .n {
+  font-variant-numeric: tabular-nums;
+}
+.ctx-rows td:last-child {
+  width: 4.5em;
+}
+.ctx-usage .kv {
+  justify-content: space-between;
+}
+.ctx-usage .kv .k {
+  width: auto;
+}
+.tok {
+  cursor: help;
+}
+.ctx-actions {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.ctx-actions .ctx-meta {
+  margin: 0;
+}
+.ctx-fold > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+}
+.ctx-fold > summary::-webkit-details-marker {
+  display: none;
+}
+.ctx-fold > summary .icon,
+.ctx-fold > summary svg {
+  transition: transform 0.12s;
+}
+.ctx-fold[open] > summary svg {
+  transform: rotate(90deg);
+}
+.ctx-fold .n {
+  color: var(--ink2);
+  font: 400 12.5px var(--f-ui);
+}
+.ctx-actions .ctx-meta {
+  flex: 1 0 100%;
+  order: 3;
+}

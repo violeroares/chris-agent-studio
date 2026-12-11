@@ -1,0 +1,614 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { ReactElement } from 'react';
+import { I18nextProvider } from 'react-i18next';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { i18n, initI18n } from '@cas/ui';
+import { ContextBody } from './WorkspacePanels';
+import { AgentsPage } from './projected/AgentsPage';
+import { MemoryPage } from './projected/MemoryPage';
+import { ProjectsPage } from './projected/ProjectsPage';
+import { AssignmentPills, ContextRing } from './workspace/composer';
+
+beforeAll(async () => {
+  await initI18n('es');
+});
+afterEach(cleanup);
+
+const at = '2026-12-11T00:00:00.000Z';
+const id = (prefix: string, n = 1) => `${prefix}_${String(n).padStart(26, '0')}`;
+const modelRef = { providerId: id('prv'), modelId: 'test-model' };
+
+const agent = {
+  id: id('agt'),
+  kind: 'own' as const,
+  name: 'Atlas',
+  role: 'Analista',
+  instructions: 'Sé breve.',
+  modelRef: null,
+  createdAt: at,
+  updatedAt: at,
+};
+const project = {
+  id: id('prj'),
+  name: 'Melodya',
+  description: 'Tienda de música',
+  instructions: 'Usa TypeScript.',
+  defaultAgentId: agent.id,
+  defaultModelRef: null,
+  folders: [{ id: id('fld'), path: 'C:\\repos\\melodya', kind: 'repo' as const, access: 'read' as const, addedAt: at }],
+  createdAt: at,
+  updatedAt: at,
+};
+const memory = {
+  id: id('mem'),
+  scope: 'global' as const,
+  projectId: null,
+  title: 'Idioma',
+  content: 'Responder en español.',
+  source: 'user' as const,
+  status: 'active' as const,
+  pinned: false,
+  sourceThreadId: null,
+  createdAt: at,
+  updatedAt: at,
+};
+const suggestion = {
+  ...memory,
+  id: id('mem', 2),
+  scope: 'project' as const,
+  projectId: project.id,
+  title: 'Usar SQLite',
+  content: 'Usar SQLite',
+  source: 'agent' as const,
+  status: 'suggested' as const,
+};
+const thread = {
+  id: id('thr'),
+  title: 'Plan de entrega',
+  mode: 'chat' as const,
+  status: 'active' as const,
+  lastMessageAt: null,
+  projectId: project.id,
+  agentId: agent.id,
+  createdAt: at,
+  updatedAt: at,
+};
+const plan = {
+  contextWindow: 100_000,
+  estimatedInputTokens: 20_000,
+  reservedOutputTokens: 8_000,
+  availableInputTokens: 89_000,
+  estimateKind: 'heuristic' as const,
+  sections: [
+    { kind: 'instructions' as const, tokens: 500 },
+    { kind: 'history' as const, tokens: 19_500 },
+  ],
+  compactionId: null,
+  needsCompaction: false,
+  compactionThresholdPercent: null,
+  lastCompactionAt: null,
+};
+const usage = { runs: 2, inputTokens: 123_456, outputTokens: 7_890, exact: true };
+const compaction = {
+  id: id('cmp'),
+  threadId: thread.id,
+  coversFromMessageId: id('msg'),
+  coversToMessageId: id('msg', 2),
+  summary: {
+    schemaVersion: 1 as const,
+    narrative: 'Se definió el plan.',
+    goals: [],
+    decisions: ['Usar SQLite'],
+    constraints: [],
+    facts: [],
+    files: [],
+    pendingTasks: [],
+    openQuestions: [],
+  },
+  modelRef,
+  tokensBefore: 90_000,
+  tokensAfter: 12_000,
+  createdAt: at,
+  supersededBy: null,
+};
+
+const provider = {
+  id: modelRef.providerId,
+  name: 'Local',
+  baseUrl: 'http://localhost:1234',
+  kind: 'openai-compatible',
+  location: 'local',
+  credentialId: null,
+  credentialHint: null,
+  enabled: true,
+  settings: {},
+  createdAt: at,
+  updatedAt: at,
+};
+const model = {
+  id: modelRef.modelId,
+  providerId: modelRef.providerId,
+  displayName: 'Test model',
+  contextWindow: null,
+  maxOutputTokens: null,
+  contextWindowOverride: null,
+  maxOutputTokensOverride: null,
+  capabilities: [],
+  source: 'provider_api',
+};
+
+function fakeClient(overrides: Record<string, unknown> = {}) {
+  const responses: Record<string, unknown> = {
+    'agents.list': { agents: [agent] },
+    'agents.create': { agent },
+    'agents.update': { agent },
+    'agents.delete': { ok: true },
+    'projects.list': { projects: [project] },
+    'projects.create': { project },
+    'projects.update': { project },
+    'projects.delete': { ok: true },
+    'projects.pickFolder': { path: 'C:\\repos\\nuevo' },
+    'projects.addFolder': { project },
+    'projects.removeFolder': { project: { ...project, folders: [] } },
+    'threads.list': { threads: [thread] },
+    'projectDocs.list': { docs: [] },
+    'providers.list': { providers: [] },
+    'models.list': { models: [] },
+    'memory.list': { memories: [memory, suggestion] },
+    'memory.create': { memory },
+    'memory.update': { memory },
+    'memory.delete': { ok: true },
+    'settings.get': { key: 'globalInstructions', value: 'Sé claro.' },
+    'settings.set': { ok: true },
+    'context.get': { plan, usage },
+    'context.compact': { compaction },
+    'compactions.list': { compactions: [compaction] },
+    ...overrides,
+  };
+  return {
+    request: vi.fn(async (method: string, _params?: unknown, _options?: { timeoutMs?: number }) => {
+      if (!(method in responses)) throw new Error(`unexpected ${method}`);
+      return responses[method];
+    }),
+  };
+}
+
+const show = (node: ReactElement) => render(<I18nextProvider i18n={i18n}>{node}</I18nextProvider>);
+const type = (testId: string, value: string) => fireEvent.change(screen.getByTestId(testId), { target: { value } });
+const click = (testId: string) => fireEvent.click(screen.getByTestId(testId));
+
+describe('agents page', () => {
+  it('lists the stored agents', async () => {
+    show(<AgentsPage client={fakeClient()} />);
+    expect(await screen.findByText('Atlas')).toBeTruthy();
+  });
+
+  it('creates an agent with what the form holds', async () => {
+    const client = fakeClient({ 'agents.list': { agents: [] } });
+    show(<AgentsPage client={client} />);
+    click('new-agent');
+    type('agent-name', 'Forja');
+    type('agent-role', 'Desarrollo');
+    type('agent-instructions', 'Escribe pruebas.');
+    click('dialog-submit');
+    await waitFor(() =>
+      expect(client.request).toHaveBeenCalledWith('agents.create', {
+        name: 'Forja',
+        role: 'Desarrollo',
+        instructions: 'Escribe pruebas.',
+        modelRef: null,
+      }),
+    );
+    await waitFor(() => expect(screen.queryByTestId('dialog-agent')).toBeNull());
+  });
+
+  it('keeps the form open and shows the failure', async () => {
+    const client = fakeClient({ 'agents.list': { agents: [] }, 'agents.create': { bad: true } });
+    show(<AgentsPage client={client} />);
+    click('new-agent');
+    type('agent-name', 'Forja');
+    click('dialog-submit');
+    expect(await screen.findByRole('alert', { hidden: true })).toBeTruthy();
+    expect(screen.getByTestId('dialog-agent')).toBeTruthy();
+  });
+
+  it('deletes only after confirmation', async () => {
+    const client = fakeClient();
+    show(<AgentsPage client={client} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Eliminar Atlas' }));
+    expect(client.request).not.toHaveBeenCalledWith('agents.delete', expect.anything());
+    click('dialog-submit');
+    await waitFor(() => expect(client.request).toHaveBeenCalledWith('agents.delete', { agentId: agent.id }));
+  });
+});
+
+describe('projects page', () => {
+  const noop = () => {};
+  const page = (client: ReturnType<typeof fakeClient>, extra: Partial<Parameters<typeof ProjectsPage>[0]> = {}) =>
+    show(<ProjectsPage client={client} navigate={noop} onOpenThread={noop} onNewConversation={noop} {...extra} />);
+  const open = async () => fireEvent.click(await screen.findByRole('button', { name: 'Abrir Melodya' }));
+
+  it('creates a project and grants the folder chosen in the dialog', async () => {
+    const client = fakeClient({ 'projects.list': { projects: [] } });
+    page(client);
+    click('new-project');
+    type('project-name', 'Melodya');
+    click('project-pick-folder');
+    expect(await screen.findByText('C:\\repos\\nuevo')).toBeTruthy();
+    // H4: the dialog waits for the person, well past the 60 s default RPC bound.
+    const pickCall = client.request.mock.calls.find(([method]) => method === 'projects.pickFolder')!;
+    expect(pickCall[2]).toEqual({ timeoutMs: 30 * 60_000 });
+    // Other requests keep the default bound.
+    expect(client.request.mock.calls.filter(([method]) => method === 'projects.list').every(([, , options]) => options === undefined)).toBe(true);
+    click('dialog-submit');
+    await waitFor(() =>
+      expect(client.request).toHaveBeenCalledWith('projects.addFolder', {
+        projectId: project.id,
+        path: 'C:\\repos\\nuevo',
+      }),
+    );
+    expect(client.request).toHaveBeenCalledWith(
+      'projects.create',
+      expect.objectContaining({ name: 'Melodya', defaultAgentId: null }),
+    );
+  });
+
+  it('saves the default model of a project', async () => {
+    const client = fakeClient({
+      'projects.list': { projects: [] },
+      'providers.list': { providers: [provider] },
+      'models.list': { models: [model] },
+    });
+    page(client);
+    click('new-project');
+    type('project-name', 'Melodya');
+    await screen.findByRole('option', { name: /Test model/, hidden: true });
+    type('project-model', `${modelRef.providerId}:${modelRef.modelId}`);
+    click('dialog-submit');
+    await waitFor(() =>
+      expect(client.request).toHaveBeenCalledWith(
+        'projects.create',
+        expect.objectContaining({ defaultModelRef: modelRef }),
+      ),
+    );
+  });
+
+  it('shows the details of a project and removes a folder', async () => {
+    const client = fakeClient();
+    page(client);
+    await open();
+    fireEvent.click(screen.getByRole('tab', { name: 'Detalles del proyecto' }));
+    expect(screen.getByText('Usa TypeScript.')).toBeTruthy();
+    expect(screen.getByText('C:\\repos\\melodya')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Quitar C:\\repos\\melodya' }));
+    await waitFor(() =>
+      expect(client.request).toHaveBeenCalledWith('projects.removeFolder', {
+        projectId: project.id,
+        folderId: project.folders[0]!.id,
+      }),
+    );
+  });
+
+  it('keeps coordination as a future capability', async () => {
+    page(fakeClient());
+    await open();
+    fireEvent.click(screen.getByRole('tab', { name: 'Coordinación' }));
+    expect(screen.getByText('Sin hilos en esta columna.')).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'Mensaje' })).toHaveProperty('disabled', true);
+  });
+
+  it('creates, edits and deletes project documents', async () => {
+    const doc = { id: id('doc'), projectId: project.id, title: 'Arquitectura', content: '# Capas', createdAt: at, updatedAt: at };
+    const client = fakeClient({
+      'projectDocs.list': { docs: [doc] },
+      'projectDocs.create': { doc },
+      'projectDocs.update': { doc },
+      'projectDocs.delete': { ok: true },
+    });
+    page(client);
+    await open();
+    fireEvent.click(screen.getByRole('tab', { name: 'Detalles del proyecto' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Arquitectura' }));
+    expect((screen.getByTestId('doc-content') as HTMLTextAreaElement).value).toBe('# Capas');
+    type('doc-content', '# Capas v2');
+    click('dialog-submit');
+    await waitFor(() =>
+      expect(client.request).toHaveBeenCalledWith('projectDocs.update', {
+        docId: doc.id,
+        title: 'Arquitectura',
+        content: '# Capas v2',
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Nuevo documento' }));
+    type('doc-title', 'Notas');
+    click('dialog-submit');
+    await waitFor(() =>
+      expect(client.request).toHaveBeenCalledWith('projectDocs.create', {
+        projectId: project.id,
+        title: 'Notas',
+        content: '',
+      }),
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Eliminar Arquitectura' }));
+    click('dialog-submit');
+    await waitFor(() => expect(client.request).toHaveBeenCalledWith('projectDocs.delete', { docId: doc.id }));
+  });
+
+  it('opens its conversations and starts new ones inside the project', async () => {
+    const onOpenThread = vi.fn();
+    const onNewConversation = vi.fn();
+    page(fakeClient(), { onOpenThread, onNewConversation });
+    await open();
+    fireEvent.click(screen.getByRole('tab', { name: 'Conversaciones' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Plan de entrega' }));
+    expect(onOpenThread).toHaveBeenCalledWith(thread.id);
+    click('project-new-conversation');
+    expect(onNewConversation).toHaveBeenCalledWith(project.id);
+  });
+});
+
+describe('memory page', () => {
+  const tab = (name: string) => fireEvent.click(screen.getByRole('tab', { name }));
+
+  it('adds, approves and deletes memories', async () => {
+    const client = fakeClient();
+    show(<MemoryPage client={client} modelRef={modelRef} />);
+    tab('Memoria');
+    expect(await screen.findByText('Responder en español.')).toBeTruthy();
+    type('memory-new', 'Usar pnpm');
+    click('memory-add');
+    await waitFor(() =>
+      expect(client.request).toHaveBeenCalledWith('memory.create', {
+        scope: 'global',
+        title: 'Usar pnpm',
+        content: 'Usar pnpm',
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Aprobar Usar SQLite' }));
+    await waitFor(() =>
+      expect(client.request).toHaveBeenCalledWith('memory.update', { memoryId: suggestion.id, status: 'active' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Eliminar Idioma' }));
+    click('dialog-submit');
+    await waitFor(() => expect(client.request).toHaveBeenCalledWith('memory.delete', { memoryId: memory.id }));
+  });
+
+  it('saves the global instructions', async () => {
+    const client = fakeClient();
+    show(<MemoryPage client={client} modelRef={modelRef} />);
+    tab('Memoria');
+    await waitFor(() =>
+      expect((screen.getByTestId('global-instructions') as HTMLTextAreaElement).value).toBe('Sé claro.'),
+    );
+    type('global-instructions', 'Sé directo.');
+    click('global-instructions-save');
+    await waitFor(() =>
+      expect(client.request).toHaveBeenCalledWith('settings.set', { key: 'globalInstructions', value: 'Sé directo.' }),
+    );
+  });
+
+  it('shows the real budget of a conversation and compacts it', async () => {
+    const client = fakeClient();
+    show(<MemoryPage client={client} modelRef={modelRef} />);
+    const budget = within(await screen.findByTestId('context-budget'));
+    await waitFor(() => expect(budget.getByTestId('context-used').textContent).toBe('20 K'));
+    click('context-compact');
+    // Summarizing a long conversation takes minutes: not the default RPC wait.
+    await waitFor(() =>
+      expect(client.request).toHaveBeenCalledWith(
+        'context.compact',
+        { threadId: thread.id, modelRef },
+        { timeoutMs: 1_800_000 },
+      ),
+    );
+  });
+
+  it('keeps decisions and the budget settings disabled, saying where the output limit is set', () => {
+    show(<MemoryPage client={fakeClient()} modelRef={modelRef} />);
+    expect(screen.getByRole('combobox', { name: 'Reserva para la respuesta' })).toHaveProperty('disabled', true);
+    expect(screen.getByText(/se configura en cada proveedor/)).toBeTruthy();
+    tab('Decisiones');
+    expect(screen.getByRole('combobox', { name: 'Proyecto' })).toHaveProperty('disabled', true);
+    expect(screen.getByText(/todavía no está disponible/)).toBeTruthy();
+  });
+
+  it('says a conversation does not need compacting, apart from a failure and without a record', async () => {
+    const client = fakeClient({ 'context.compact': { compaction: null } });
+    show(<MemoryPage client={client} modelRef={modelRef} />);
+    await screen.findByTestId('context-budget');
+    click('context-compact');
+    expect(await screen.findByText('Esta conversación todavía no necesita compactarse.')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('lists the compactions with their summary', async () => {
+    show(<MemoryPage client={fakeClient()} modelRef={modelRef} />);
+    tab('Compactación');
+    fireEvent.click(await screen.findByRole('button', { name: 'Ver resumen' }));
+    expect(screen.getByText(/Se definió el plan/)).toBeTruthy();
+  });
+});
+
+describe('composer assignment', () => {
+  it('picks an agent from the menu', () => {
+    const onAgent = vi.fn();
+    show(
+      <AssignmentPills agents={[agent]} projects={[project]} agentId={null} projectId={null} inThread={false}
+        onAgent={onAgent} onProject={() => {}} />,
+    );
+    click('cmp-agent');
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Atlas/ }));
+    expect(onAgent).toHaveBeenCalledWith(agent);
+  });
+
+  it('offers the project only before the conversation exists', () => {
+    const view = (inThread: boolean) => (
+      <AssignmentPills agents={[]} projects={[project]} agentId={null} projectId={null} inThread={inThread}
+        onAgent={() => {}} onProject={() => {}} />
+    );
+    show(view(false));
+    expect(screen.getByTestId('cmp-project')).toBeTruthy();
+    cleanup();
+    show(view(true));
+    expect(screen.queryByTestId('cmp-project')).toBeNull();
+  });
+
+  it('shows the context ring with the share in use and hides it without a window', () => {
+    show(<ContextRing plan={plan} />);
+    expect(screen.getByTestId('context-ring').getAttribute('aria-label')).toBe('Contexto: 28 % usado');
+    cleanup();
+    show(<ContextRing plan={{ ...plan, contextWindow: null }} />);
+    expect(screen.queryByTestId('context-ring')).toBeNull();
+  });
+});
+
+describe('context panel', () => {
+  const panel = (client = fakeClient()) =>
+    show(<ContextBody hasConversation client={client} threadId={thread.id} modelRef={modelRef} />);
+
+  it('shows the tokens the provider reported, and no cost', async () => {
+    panel();
+    const view = within(await screen.findByTestId('context-structure'));
+    const cumulative = within(view.getByTestId('context-usage'));
+    await waitFor(() => expect(cumulative.getByText('123,5 K')).toBeTruthy());
+    expect(cumulative.getByText('7,9 K')).toBeTruthy();
+    expect(cumulative.getByText('131,3 K')).toBeTruthy(); // total = input + output
+    expect(cumulative.queryByText(/≈/)).toBeNull();
+    // The full value is the tooltip.
+    expect(cumulative.getByText('123,5 K').getAttribute('title')).toBe('123.456 tokens');
+  });
+
+  it('flags estimated figures and keeps a dash when nothing was reported', async () => {
+    panel(fakeClient({ 'context.get': { plan, usage: { ...usage, exact: false } } }));
+    await waitFor(() => expect(screen.getByText('123,5 K').getAttribute('title')).toBe('123.456 tokens (estimado)'));
+    expect(screen.getByTestId('context-usage').textContent).toMatch(/≈ 131,3 K/);
+    cleanup();
+    panel(fakeClient({ 'context.get': { plan, usage: { runs: 0, inputTokens: null, outputTokens: null, exact: true } } }));
+    await screen.findByTestId('context-budget');
+    expect(screen.queryByText('123,5 K')).toBeNull();
+  });
+
+  describe('breakdown (UX08)', () => {
+    const detailed = {
+      ...plan,
+      estimatedInputTokens: 20_040,
+      sections: [
+        { kind: 'instructions' as const, tokens: 500 },
+        { kind: 'memory' as const, tokens: 300 },
+        { kind: 'summary' as const, tokens: 1_200 },
+        { kind: 'history' as const, tokens: 18_000 },
+      ],
+      compactionId: id('cmp'),
+      compactionThresholdPercent: 80,
+      lastCompactionAt: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+    };
+    const rows = async () => within(await screen.findByTestId('context-rows'));
+
+    it('leads with the share in use and the tokens over the window, both on the model window', async () => {
+      panel(fakeClient({ 'context.get': { plan: detailed, usage } }));
+      await waitFor(() => expect(screen.getByTestId('context-percent').textContent?.replace(/\s/g, ' ')).toBe('≈ 20 %'));
+      expect(screen.getByTestId('context-used').textContent).toBe('20 K');
+      expect(screen.getByTestId('context-used').getAttribute('title')).toBe('20.040 tokens (estimado)');
+      expect(screen.getByText('de 100 K tokens')).toBeTruthy();
+    });
+
+    it('lists categories with tokens and share, the reserve apart from the context in use, and the free space', async () => {
+      panel(fakeClient({ 'context.get': { plan: detailed, usage } }));
+      const table = await rows();
+      const row = (name: string) => within(table.getByText(name).closest('tr') as HTMLElement);
+      expect(row('Instrucciones').getByText('500')).toBeTruthy();
+      expect(row('Memoria').getByText('300')).toBeTruthy();
+      expect(row('Resumen').getByText('1,2 K').getAttribute('title')).toBe('1200 tokens (estimado)');
+      expect(row('Conversación').getByText('18 K')).toBeTruthy();
+      // Internal format: what the total counts beyond the sections (20,040 - 20,000).
+      expect(row('Formato interno').getByText('40')).toBeTruthy();
+      // The reserve is configured, not estimated, and not part of the context in use.
+      expect(row('Reservado para la respuesta').getByText('8 K').getAttribute('title')).toBe('8000 tokens');
+      expect(row('Reservado para la respuesta').getByText('8 %')).toBeTruthy();
+      expect(row('Espacio libre').getByText('72 K')).toBeTruthy();
+      // No ≈ repeated in the rows, and no column headers.
+      expect(table.queryByText(/≈/)).toBeNull();
+      expect(table.queryByRole('columnheader')).toBeNull();
+    });
+
+    it('omits the summary and the internal format when there is none, and never invents categories', async () => {
+      panel();
+      const table = await rows();
+      expect(table.queryByText('Resumen')).toBeNull();
+      expect(table.queryByText('Formato interno')).toBeNull();
+      expect(table.queryByText('Memoria')).toBeNull();
+      expect(table.getByText('Espacio libre')).toBeTruthy();
+    });
+
+    it('shows the automatic threshold in force and how recent the compaction and the figures are', async () => {
+      panel(fakeClient({ 'context.get': { plan: detailed, usage } }));
+      expect((await screen.findByTestId('context-threshold')).textContent).toMatch(/80 %/);
+      await waitFor(() => expect(screen.getByTestId('context-times').textContent).toMatch(/Última compactación hace 2 horas/));
+      expect(screen.getByTestId('context-times').textContent).toMatch(/Actualizado/);
+      cleanup();
+      panel();
+      await waitFor(() => expect(screen.getByTestId('context-times').textContent).toMatch(/Sin compactaciones/));
+    });
+
+    it('keeps the cumulative usage apart, with the cost unavailable instead of invented', async () => {
+      panel();
+      const usageView = within(await screen.findByTestId('context-usage'));
+      await waitFor(() => expect(usageView.getByText('123,5 K')).toBeTruthy());
+      expect(usageView.getByText('Total')).toBeTruthy();
+      expect(usageView.getByText('Costo estimado').parentElement!.textContent).toMatch(/—/);
+      expect(screen.getByText(/no es el contexto ocupado/)).toBeTruthy();
+    });
+
+    it('folds the memories and the files with their counts', async () => {
+      panel();
+      await screen.findByTestId('context-rows');
+      expect(screen.getByTestId('context-memories').tagName).toBe('DETAILS');
+      const files = within(screen.getByTestId('context-files'));
+      expect(files.getByText('Archivos en contexto')).toBeTruthy();
+      expect(files.getByText('0')).toBeTruthy();
+      expect(within(screen.getByTestId('context-memories')).getByText('Memorias usadas')).toBeTruthy();
+      expect(screen.getByTestId('context-memories').querySelector('summary svg')).not.toBeNull(); // chevron
+    });
+
+    it('shows tiny shares as <0,1 % and abbreviates K and M without touching small numbers', async () => {
+      const tiny = { ...plan, estimatedInputTokens: 700, sections: [{ kind: 'instructions' as const, tokens: 20 }, { kind: 'history' as const, tokens: 680 }], contextWindow: 2_352_091 };
+      panel(fakeClient({ 'context.get': { plan: tiny, usage } }));
+      const table = await rows();
+      expect(table.getAllByText('<0,1 %', { exact: false }).length).toBeGreaterThan(0);
+      expect(screen.getByText('de 2,35 M tokens')).toBeTruthy();
+    });
+
+    it('says how many tokens remain until automatic compaction, from the full values', async () => {
+      // 80 % of 100,000 = 80,000; minus input 20,040 and reserve 8,000 = 51,960.
+      panel(fakeClient({ 'context.get': { plan: detailed, usage } }));
+      const remaining = await screen.findByTestId('context-to-threshold');
+      expect(remaining.textContent).toBe('≈ 52 K para la compactación automática');
+      expect(remaining.getAttribute('title')).toBe('51.960 tokens (estimado)');
+      cleanup();
+      panel(fakeClient({ 'context.get': { plan: { ...detailed, estimatedInputTokens: 75_000 }, usage } }));
+      expect((await screen.findByTestId('context-to-threshold')).textContent).toBe('Umbral de compactación superado');
+    });
+
+    it('draws without a card in the panel', async () => {
+      panel();
+      expect((await screen.findByTestId('context-budget')).className).toContain('flat');
+    });
+
+    it('keeps the compact action and shows an unknown window without percentages', async () => {
+      panel(fakeClient({ 'context.get': { plan: { ...plan, contextWindow: null }, usage } }));
+      await screen.findByTestId('context-rows');
+      expect(screen.getByRole('button', { name: 'Compactar ahora' })).toBeTruthy();
+      expect(screen.getByTestId('context-percent').textContent).toBe('—');
+      expect(screen.queryByTestId('context-threshold')).toBeNull();
+    });
+  });
+
+  it('answers a manual compaction that has nothing to do without raising an error', async () => {
+    panel(fakeClient({ 'context.compact': { compaction: null } }));
+    await screen.findByTestId('context-budget');
+    fireEvent.click(screen.getByRole('button', { name: 'Compactar ahora' }));
+    expect(await screen.findByText('Esta conversación todavía no necesita compactarse.')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+

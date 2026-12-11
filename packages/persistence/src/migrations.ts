@@ -22,6 +22,14 @@ export interface SqlMigration {
  *   state survives in the visual history; per R1-D6 it stays out of the
  *   inference context. Existing rows default to `complete`.
  *
+ * R2 additions (docs/desarrollo/R2-PROGRESO.md):
+ * - 0006_r2_agents_projects: agents, projects, project_folders. threads
+ *   already has project_id/agent_id since 0002.
+ * - 0007_r2_memory_context: memories (+ FTS5 index) and compactions.
+ * - 0008_r2_project_docs: text documents of a project.
+ * - 0009_r2_memory_rejections: suggestions the user rejected (not re-proposed).
+ * - 0010_r2_folders_read_only: folder access recorded by R2 is always read-only.
+ *
  * Conventions (MODELO-DATOS §3): TEXT primary keys (ULID with type prefix),
  * INTEGER epoch-ms timestamps, JSON payloads in *_json TEXT columns.
  * Forward-only: applied migrations are never edited; new changes append.
@@ -160,5 +168,112 @@ WHERE status IN ('queued', 'streaming');`,
   {
     id: '0005_r1_message_status',
     sql: `ALTER TABLE messages ADD COLUMN status TEXT NOT NULL DEFAULT 'complete';`,
+  },
+  {
+    id: '0006_r2_agents_projects',
+    sql: `CREATE TABLE agents (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL DEFAULT 'own',
+  name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT '',
+  instructions TEXT NOT NULL DEFAULT '',
+  model_preference_json TEXT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE projects (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  instructions TEXT NOT NULL DEFAULT '',
+  default_agent_id TEXT NULL REFERENCES agents(id) ON DELETE SET NULL,
+  default_model_json TEXT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE project_folders (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  path TEXT NOT NULL,
+  path_key TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  access TEXT NOT NULL,
+  added_at INTEGER NOT NULL,
+  UNIQUE (project_id, path_key)
+);
+CREATE INDEX idx_threads_project ON threads (project_id);`,
+  },
+  {
+    id: '0007_r2_memory_context',
+    sql: `CREATE TABLE memories (
+  id TEXT PRIMARY KEY,
+  scope TEXT NOT NULL,
+  scope_id TEXT NULL,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL,
+  source TEXT NOT NULL,
+  status TEXT NOT NULL,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  source_thread_id TEXT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX idx_memories_scope ON memories (scope, scope_id, status);
+CREATE VIRTUAL TABLE memories_fts USING fts5(
+  title, content, content='memories', content_rowid='rowid',
+  tokenize='unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER memories_fts_insert AFTER INSERT ON memories BEGIN
+  INSERT INTO memories_fts (rowid, title, content) VALUES (new.rowid, new.title, new.content);
+END;
+CREATE TRIGGER memories_fts_delete AFTER DELETE ON memories BEGIN
+  INSERT INTO memories_fts (memories_fts, rowid, title, content)
+  VALUES ('delete', old.rowid, old.title, old.content);
+END;
+CREATE TRIGGER memories_fts_update AFTER UPDATE ON memories BEGIN
+  INSERT INTO memories_fts (memories_fts, rowid, title, content)
+  VALUES ('delete', old.rowid, old.title, old.content);
+  INSERT INTO memories_fts (rowid, title, content) VALUES (new.rowid, new.title, new.content);
+END;
+CREATE TABLE compactions (
+  id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  covers_from_message_id TEXT NOT NULL,
+  covers_to_message_id TEXT NOT NULL,
+  summary_json TEXT NOT NULL,
+  model_ref_json TEXT NOT NULL,
+  input_tokens INTEGER NOT NULL,
+  output_tokens INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  superseded_by TEXT NULL
+);
+CREATE INDEX idx_compactions_thread ON compactions (thread_id, superseded_by);`,
+  },
+  {
+    id: '0008_r2_project_docs',
+    sql: `CREATE TABLE project_docs (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX idx_project_docs_project ON project_docs (project_id);`,
+  },
+  {
+    id: '0009_r2_memory_rejections',
+    sql: `CREATE TABLE memory_rejections (
+  scope TEXT NOT NULL,
+  scope_id TEXT NOT NULL,
+  content_key TEXT NOT NULL,
+  rejected_at INTEGER NOT NULL,
+  PRIMARY KEY (scope, scope_id, content_key)
+);`,
+  },
+  {
+    id: '0010_r2_folders_read_only',
+    // R2 grants folders read-only; write access is decided with the tools in R3.
+    sql: `UPDATE project_folders SET access = 'read' WHERE access <> 'read';`,
   },
 ];

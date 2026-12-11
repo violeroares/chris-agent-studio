@@ -297,7 +297,10 @@ export function GhostRow({
   );
 }
 
-/** Modal form of a future operation: navigable and closable, never submitted. */
+/**
+ * Modal form. Without `onSubmit` it shows a future operation: navigable and
+ * closable, never submitted. With it, a failure keeps the form open.
+ */
 export function ProjectedDialog({
   title,
   wide = false,
@@ -305,6 +308,8 @@ export function ProjectedDialog({
   submitLabel,
   note = 'v24_notAvailableForm',
   testId,
+  onSubmit,
+  canSubmit = true,
   children,
 }: {
   title: string;
@@ -313,9 +318,25 @@ export function ProjectedDialog({
   submitLabel: string;
   note?: string;
   testId: string;
+  onSubmit?: (() => Promise<void>) | undefined;
+  canSubmit?: boolean;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const submit = async () => {
+    if (onSubmit === undefined) return;
+    setBusy(true);
+    setFailure(null);
+    try {
+      await onSubmit();
+      onClose();
+    } catch (cause) {
+      setFailure(cause instanceof Error ? cause.message : String(cause));
+      setBusy(false);
+    }
+  };
   const dialog = useRef<HTMLDialogElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const [opener] = useState(() => document.activeElement);
@@ -363,16 +384,32 @@ export function ProjectedDialog({
           <Icon name="x" size="sm" />
         </button>
       </div>
-      <div className="dlg-b">{children}</div>
+      <div className="dlg-b">
+        {children}
+        {failure !== null && (
+          <p className="note err" role="alert">
+            <Icon name="alert" size="xs" />
+            <span>{failure}</span>
+          </p>
+        )}
+      </div>
       <div className="dlg-f">
-        <span className="note">
-          <Icon name="info" size="xs" />
-          {t(note)}
-        </span>
+        {onSubmit === undefined && (
+          <span className="note">
+            <Icon name="info" size="xs" />
+            {t(note)}
+          </span>
+        )}
         <button type="button" className="btn ghost" onClick={onClose}>
           {t('cancel')}
         </button>
-        <button type="button" className="btn pri" disabled>
+        <button
+          type="button"
+          className="btn pri"
+          data-testid={onSubmit === undefined ? undefined : 'dialog-submit'}
+          disabled={onSubmit === undefined || busy || !canSubmit}
+          onClick={() => void submit()}
+        >
           {t(submitLabel)}
         </button>
       </div>

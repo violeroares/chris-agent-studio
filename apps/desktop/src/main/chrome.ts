@@ -1,6 +1,7 @@
 /**
  * Window chrome colors for the frameless window (DESIGN-SYSTEM.md §13:
- * titleBarOverlay of 46 px over the sidebar-colored header).
+ * titleBarOverlay of 46 px; the controls sit at the right end of the header,
+ * which is transparent over the work area, so they use its color).
  *
  * Values mirror LIGHT_PALETTE/DARK_PALETTE from @cas/ui (single design
  * source of truth); chrome.test.ts asserts the parity so the two cannot
@@ -10,7 +11,7 @@
 export type ThemePreference = 'light' | 'dark' | 'auto';
 
 export interface ChromeColors {
-  /** titleBarOverlay background (matches --side). */
+  /** titleBarOverlay background (matches --bg, the work area behind the header). */
   readonly color: string;
   /** titleBarOverlay glyph color (matches --ink). */
   readonly symbolColor: string;
@@ -19,13 +20,13 @@ export interface ChromeColors {
 }
 
 export const CHROME_LIGHT: ChromeColors = Object.freeze({
-  color: '#F1F0EC',
+  color: '#FAF9F6',
   symbolColor: '#242522',
   backgroundColor: '#FAF9F6',
 });
 
 export const CHROME_DARK: ChromeColors = Object.freeze({
-  color: '#282926',
+  color: '#20211F',
   symbolColor: '#EAE8E2',
   backgroundColor: '#20211F',
 });

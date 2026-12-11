@@ -12,3 +12,8 @@ export * from './run-step-repository';
 export * from './provider-repository';
 export * from './model-repository';
 export * from './credential-repository';
+export * from './agent-repository';
+export * from './project-repository';
+export * from './memory-repository';
+export * from './project-doc-repository';
+export * from './compaction-repository';

@@ -152,3 +152,61 @@ describe('MarkdownBody (safe rendering)', () => {
     expect(container.querySelector('pre code')?.textContent).toBe('<script>alert(1)</script>');
   });
 });
+
+describe('tables (GFM)', () => {
+  const TABLE = '| Criterio | Unitaria | Integración |\n|---|---|---|\n| Aislamiento | Total | Parcial |\n| Velocidad | **Alta** | Media |';
+
+  it('parses a table as a block, apart from the text around it', () => {
+    const blocks = parseBlocks(`**Comparación**\n\n${TABLE}\n\nNota final`);
+    expect(blocks.map((block) => block.kind)).toEqual(['paragraph', 'table', 'paragraph']);
+    expect(blocks[1]).toMatchObject({
+      kind: 'table',
+      header: ['Criterio', 'Unitaria', 'Integración'],
+      rows: [
+        ['Aislamiento', 'Total', 'Parcial'],
+        ['Velocidad', '**Alta**', 'Media'],
+      ],
+    });
+  });
+
+  it('renders real table elements with inline formatting in the cells', () => {
+    const { container } = renderMarkdown(TABLE);
+    expect(container.querySelectorAll('table.md-table thead th')).toHaveLength(3);
+    expect(container.querySelectorAll('table.md-table tbody tr')).toHaveLength(2);
+    expect(container.querySelector('tbody tr:nth-child(2) td:nth-child(2) strong')?.textContent).toBe('Alta');
+    expect(container.textContent).not.toContain('|');
+  });
+
+  it('starts a table straight after a paragraph line, with no blank line', () => {
+    const blocks = parseBlocks('Datos:\n| A | B |\n|---|---|\n| 1 | 2 |');
+    expect(blocks.map((block) => block.kind)).toEqual(['paragraph', 'table']);
+  });
+
+  it('honors column alignment and escaped pipes, and tolerates short rows', () => {
+    const { container } = renderMarkdown('| a | b |\n|:--|--:|\n| x \\| y | 2 |\n| solo |');
+    const cells = container.querySelectorAll('tbody tr:first-child td');
+    expect(cells[0]?.textContent).toBe('x | y');
+    expect((cells[0] as HTMLElement).style.textAlign).toBe('left');
+    expect((cells[1] as HTMLElement).style.textAlign).toBe('right');
+    expect(container.querySelectorAll('tbody tr:nth-child(2) td')).toHaveLength(2);
+  });
+
+  it('leaves pipes that are not a table as plain text', () => {
+    expect(parseBlocks('a | b | c').map((block) => block.kind)).toEqual(['paragraph']);
+    expect(parseBlocks('| a | b |\n| c | d |').map((block) => block.kind)).toEqual(['paragraph']);
+    // The delimiter row must match the header's column count.
+    expect(parseBlocks('| a | b |\n|---|\n| 1 | 2 |').map((block) => block.kind)).toEqual(['paragraph']);
+  });
+
+  it('keeps cell content inert: markup stays literal text', () => {
+    const { container } = renderMarkdown('| x |\n|---|\n| <script>alert(1)</script> |');
+    expect(container.querySelector('script')).toBeNull();
+    expect(container.querySelector('td')?.textContent).toBe('<script>alert(1)</script>');
+  });
+
+  it('shows a table that is still being streamed', () => {
+    const { container } = renderMarkdown('| A | B |\n|---|---|\n| 1 |');
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(1);
+  });
+});
+

@@ -1,12 +1,13 @@
 import { DomainError, isAbortError } from '@cas/protocol';
 import type {
   ChatSendResult,
+  CompactionDTO,
+  ContextPlanDTO,
   DomainErrorDTO,
   EventPayload,
   InferenceLocation,
   MessageDTO,
   ModelEvent,
-  ModelMessage,
   ModelRef,
   ModelRequest,
   ProviderLocation,
@@ -23,6 +24,8 @@ import {
   NULL_LOGGER,
   SYSTEM_CLOCK,
   type ClockPort,
+  type CompactionStorePort,
+  type ContextSourcePort,
   type LoggerPort,
   type MessageListPortParams,
   type MessageStorePort,
@@ -36,7 +39,7 @@ import {
   type UnitOfWorkPort,
 } from '../ports';
 import type { StudioEventBus } from '../event-bus';
-import { estimateMessagesTokens, planOutputReservation } from '../context-budget';
+import { ContextManager, type ContextPlan, type ContextPlanInput } from '../context/context-manager';
 
 /** Default thread title when the caller does not provide one (data, not UI chrome; the renderer passes localized titles). */
 export const DEFAULT_THREAD_TITLE = 'New conversation';
@@ -71,6 +74,10 @@ export interface ConversationRuntimeOptions {
   /** Aborting it cancels every in-flight run (app shutdown). */
   readonly shutdownSignal?: AbortSignal;
   readonly partialFlushMs?: number;
+  /** Compaction persistence; without it the history is never compacted. */
+  readonly compactions?: CompactionStorePort;
+  /** Instructions and memory that shape each thread's context. */
+  readonly contextSources?: ContextSourcePort;
 }
 
 /** Mutable state of a run currently being executed (in-memory only). */
@@ -78,9 +85,8 @@ interface ActiveRunRecord {
   readonly runId: string;
   readonly threadId: string;
   readonly modelRef: ModelRef;
-  readonly request: ModelRequest;
   readonly resolved: ResolvedProvider;
-  readonly estimatedInputTokens: number;
+  estimatedInputTokens: number;
   readonly controller: AbortController;
   readonly startedAt: number;
   cancelRequested: boolean;
@@ -122,23 +128,29 @@ function buildPlacement(resolved: ResolvedProvider, modelRef: ModelRef): RunPlac
   };
 }
 
-/**
- * A-01 fix: MessageRole and ModelMessageRole are the same union, so persisted
- * roles map verbatim; no internal role (e.g. the core's 'agent') can reach the
- * wire because the types do not admit it.
- */
-function toModelMessage(message: MessageDTO): ModelMessage {
-  return { role: message.role, parts: [{ type: 'text', text: message.text }] };
+function contextInput(
+  threadId: string,
+  modelRef: ModelRef,
+  resolved: ResolvedProvider,
+): ContextPlanInput {
+  return {
+    threadId,
+    model: { modelRef, provider: resolved.provider, modelInfo: resolved.modelInfo },
+    userMaxOutput: resolved.settings?.maxOutputTokens,
+  };
 }
 
-/**
- * Inference context builder (R1-D6 amended by R1-UX1-D7, R1-UX.1 audit):
- * `cancelled` partial messages stay in the visual history but never enter the
- * model context — a stopped generation is not a successful answer the model
- * may rely on.
- */
-function contextMessages(history: MessageDTO[]): ModelMessage[] {
-  return history.filter((message) => message.status !== 'cancelled').map(toModelMessage);
+function buildRequest(record: ActiveRunRecord, plan: ContextPlan): ModelRequest {
+  const settings = record.resolved.settings;
+  return {
+    model: record.modelRef.modelId,
+    messages: plan.messages,
+    ...(plan.maxOutputTokens !== undefined ? { maxOutputTokens: plan.maxOutputTokens } : {}),
+    ...(settings?.temperature !== undefined ? { temperature: settings.temperature } : {}),
+    ...(settings?.reasoningBudgetTokens !== undefined
+      ? { reasoning: { budgetTokens: settings.reasoningBudgetTokens } }
+      : {}),
+  };
 }
 
 function partialPayload(record: ActiveRunRecord): RunStepPayload {
@@ -197,6 +209,7 @@ export class ConversationRuntime {
   private readonly clock: ClockPort;
   private readonly shutdownSignal: AbortSignal | undefined;
   private readonly partialFlushMs: number;
+  private readonly context: ContextManager;
   private readonly activeRuns = new Map<string, ActiveRunRecord>();
   private disposed = false;
 
@@ -212,6 +225,13 @@ export class ConversationRuntime {
     this.clock = options.clock ?? SYSTEM_CLOCK;
     this.shutdownSignal = options.shutdownSignal;
     this.partialFlushMs = options.partialFlushMs ?? DEFAULT_PARTIAL_FLUSH_MS;
+    this.context = new ContextManager({
+      messages: options.messages,
+      compactions: options.compactions,
+      sources: options.contextSources,
+      bus: options.bus,
+      logger: this.logger,
+    });
   }
 
   /**
@@ -226,10 +246,19 @@ export class ConversationRuntime {
     return runIds;
   }
 
-  createThread(params: { readonly title?: string; readonly mode?: ThreadMode } = {}): ThreadSummary {
+  createThread(
+    params: {
+      readonly title?: string;
+      readonly mode?: ThreadMode;
+      readonly projectId?: string;
+      readonly agentId?: string;
+    } = {},
+  ): ThreadSummary {
     const thread = this.threads.create({
       title: params.title ?? DEFAULT_THREAD_TITLE,
       ...(params.mode !== undefined ? { mode: params.mode } : {}),
+      ...(params.projectId !== undefined ? { projectId: params.projectId } : {}),
+      ...(params.agentId !== undefined ? { agentId: params.agentId } : {}),
     });
     this.emitThreadUpdated(thread.id, 'created', thread.title, thread.lastMessageAt);
     return thread;
@@ -305,27 +334,12 @@ export class ConversationRuntime {
       );
     }
     const resolved = await this.providers.resolve(params.modelRef);
-    const history = this.messages.list(params.threadId);
-    const modelMessages: ModelMessage[] = contextMessages(history);
-    modelMessages.push({ role: 'user', parts: [{ type: 'text', text: params.text }] });
-    const estimatedInputTokens = estimateMessagesTokens(modelMessages);
-    const reservation = planOutputReservation({
-      estimatedInputTokens,
-      contextWindow: resolved.modelInfo?.contextWindow ?? null,
-      modelMaxOutputTokens: resolved.modelInfo?.maxOutputTokens,
-      providerMaxOutputTokens: resolved.settings?.maxOutputTokens,
-      modelId: params.modelRef.modelId,
-    });
-    const settings = resolved.settings;
-    const request: ModelRequest = {
-      model: params.modelRef.modelId,
-      messages: modelMessages,
-      ...(reservation !== undefined ? { maxOutputTokens: reservation } : {}),
-      ...(settings?.temperature !== undefined ? { temperature: settings.temperature } : {}),
-      ...(settings?.reasoningBudgetTokens !== undefined
-        ? { reasoning: { budgetTokens: settings.reasoningBudgetTokens } }
-        : {}),
-    };
+    const input = contextInput(params.threadId, params.modelRef, resolved);
+    const preview = this.context.plan({ ...input, pendingText: params.text });
+    // Rejected before persisting only when no compaction could make room.
+    if (!preview.fits && (preview.fixedOverflow || !this.context.canCompact(params.threadId, params.text))) {
+      throw this.context.overflowError(preview, params.modelRef.modelId);
+    }
     const placement = buildPlacement(resolved, params.modelRef);
     const startedAt = this.clock.now();
     // P2 (audit R1): the pre-gate ran before the async provider resolve; the
@@ -365,9 +379,8 @@ export class ConversationRuntime {
       runId: persisted.run.id,
       threadId: params.threadId,
       modelRef: params.modelRef,
-      request,
       resolved,
-      estimatedInputTokens,
+      estimatedInputTokens: preview.dto.estimatedInputTokens,
       controller: new AbortController(),
       startedAt,
       cancelRequested: false,
@@ -470,11 +483,17 @@ export class ConversationRuntime {
         payload: { text: '', reasoning: '' },
       });
       record.stepId = step.id;
-      for await (const event of record.resolved.provider.stream(record.request, signal)) {
-        if (record.cancelRequested || signal.aborted) {
-          break;
+      const request = await this.prepareRequest(record);
+      try {
+        await this.streamInto(record, request);
+      } catch (error) {
+        // CONTEXTO-Y-MEMORIA §6: one compaction and one retry on a real
+        // provider overflow, only while nothing has been shown to the user.
+        const retry = await this.recoverFromOverflow(record, error);
+        if (retry === null) {
+          throw error;
         }
-        this.applyEvent(record, event);
+        await this.streamInto(record, retry);
       }
       if (record.cancelRequested || signal.aborted) {
         this.finalizeCancelled(record);
@@ -501,6 +520,108 @@ export class ConversationRuntime {
         code: domain.code,
       });
       this.finalizeFailed(record, domain);
+    }
+  }
+
+  private async streamInto(record: ActiveRunRecord, request: ModelRequest): Promise<void> {
+    const signal = record.controller.signal;
+    if (record.cancelRequested || signal.aborted) {
+      return;
+    }
+    for await (const event of record.resolved.provider.stream(request, signal)) {
+      if (record.cancelRequested || signal.aborted) {
+        break;
+      }
+      this.applyEvent(record, event);
+    }
+  }
+
+  /** Builds the request, compacting first when the context asks for it. */
+  private async prepareRequest(record: ActiveRunRecord): Promise<ModelRequest> {
+    const input = contextInput(record.threadId, record.modelRef, record.resolved);
+    let plan = this.context.plan(input);
+    if (plan.fixedOverflow) {
+      // Compacting the history cannot free what instructions and pinned memory take.
+      throw this.context.overflowError(plan, record.modelRef.modelId);
+    }
+    if (plan.needsCompaction || !plan.fits) {
+      try {
+        await this.context.compact({ ...input, signal: record.controller.signal, force: !plan.fits });
+      } catch (error) {
+        // A preventive compaction that fails does not block a request that fits.
+        if (record.controller.signal.aborted || !plan.fits) {
+          throw error;
+        }
+        this.logger.log('warn', 'preventive compaction failed', { runId: record.runId });
+      }
+      plan = this.context.plan(input);
+    }
+    if (!plan.fits) {
+      throw this.context.overflowError(plan, record.modelRef.modelId);
+    }
+    record.estimatedInputTokens = plan.dto.estimatedInputTokens;
+    return buildRequest(record, plan);
+  }
+
+  private async recoverFromOverflow(
+    record: ActiveRunRecord,
+    error: unknown,
+  ): Promise<ModelRequest | null> {
+    if (
+      !(error instanceof DomainError) ||
+      error.code !== 'CONTEXT_OVERFLOW' ||
+      record.text !== '' ||
+      record.reasoning !== '' ||
+      record.controller.signal.aborted
+    ) {
+      return null;
+    }
+    const input = contextInput(record.threadId, record.modelRef, record.resolved);
+    const compaction = await this.context.compact({
+      ...input,
+      signal: record.controller.signal,
+      force: true,
+    });
+    if (compaction === null) {
+      return null;
+    }
+    const plan = this.context.plan(input);
+    return plan.fits ? buildRequest(record, plan) : null;
+  }
+
+  /** Context budget of a thread for a given model, without sending anything. */
+  async getContextPlan(threadId: string, modelRef: ModelRef): Promise<ContextPlanDTO> {
+    this.assertUsable();
+    this.requireThread(threadId);
+    const resolved = await this.providers.resolve(modelRef);
+    return this.context.plan(contextInput(threadId, modelRef, resolved)).dto;
+  }
+
+  /** "Compact now": summarizes older turns on user request. */
+  async compactThread(threadId: string, modelRef: ModelRef): Promise<CompactionDTO | null> {
+    this.assertUsable();
+    this.requireThread(threadId);
+    const resolved = await this.providers.resolve(modelRef);
+    if (this.runs.findActiveByThread(threadId) !== null) {
+      throw new DomainError('INVALID_REQUEST', `thread "${threadId}" has an active run`);
+    }
+    const controller = new AbortController();
+    const abort = (): void => controller.abort();
+    this.shutdownSignal?.addEventListener('abort', abort, { once: true });
+    try {
+      return await this.context.compact({
+        ...contextInput(threadId, modelRef, resolved),
+        signal: controller.signal,
+        force: true,
+      });
+    } finally {
+      this.shutdownSignal?.removeEventListener('abort', abort);
+    }
+  }
+
+  private requireThread(threadId: string): void {
+    if (this.threads.get(threadId) === null) {
+      throw new DomainError('VALIDATION', `thread "${threadId}" not found`);
     }
   }
 
@@ -828,34 +949,17 @@ export class ConversationRuntime {
       );
     }
     const resolved = await this.providers.resolve(run.modelRef);
-    const history = this.messages.list(run.threadId);
-    const modelMessages: ModelMessage[] = contextMessages(history);
-    const estimatedInputTokens = estimateMessagesTokens(modelMessages);
-    const reservation = planOutputReservation({
-      estimatedInputTokens,
-      contextWindow: resolved.modelInfo?.contextWindow ?? null,
-      modelMaxOutputTokens: resolved.modelInfo?.maxOutputTokens,
-      providerMaxOutputTokens: resolved.settings?.maxOutputTokens,
-      modelId: run.modelRef.modelId,
-    });
-    const settings = resolved.settings;
-    const request: ModelRequest = {
-      model: run.modelRef.modelId,
-      messages: modelMessages,
-      ...(reservation !== undefined ? { maxOutputTokens: reservation } : {}),
-      ...(settings?.temperature !== undefined ? { temperature: settings.temperature } : {}),
-      ...(settings?.reasoningBudgetTokens !== undefined
-        ? { reasoning: { budgetTokens: settings.reasoningBudgetTokens } }
-        : {}),
-    };
+    const preview = this.context.plan(contextInput(run.threadId, run.modelRef, resolved));
+    if (!preview.fits && (preview.fixedOverflow || !this.context.canCompact(run.threadId))) {
+      throw this.context.overflowError(preview, run.modelRef.modelId);
+    }
     const startedAt = this.clock.now();
     const record: ActiveRunRecord = {
       runId,
       threadId: run.threadId,
       modelRef: run.modelRef,
-      request,
       resolved,
-      estimatedInputTokens,
+      estimatedInputTokens: preview.dto.estimatedInputTokens,
       controller: new AbortController(),
       startedAt,
       cancelRequested: false,

@@ -29,6 +29,19 @@ export const CORE_HOST_REPLAY_READY_TYPE = 'replay-ready';
 export const CORE_HOST_PING_TYPE = 'ping';
 export const CORE_HOST_PONG_TYPE = 'pong';
 
+/**
+ * Folder dialog round trip (ADR-047): the Core Host asks main to open the
+ * native picker and main answers with the chosen path, or null.
+ */
+export const CORE_HOST_PICK_FOLDER_TYPE = 'pick-folder';
+export const CORE_HOST_FOLDER_PICKED_TYPE = 'folder-picked';
+
+export interface CoreHostFolderPickedData {
+  readonly type: typeof CORE_HOST_FOLDER_PICKED_TYPE;
+  readonly id: number;
+  readonly path: string | null;
+}
+
 export interface CoreHostAttachData {
   readonly type: typeof CORE_HOST_ATTACH_TYPE;
   readonly dbPath: string;
@@ -52,4 +65,5 @@ export type CoreHostControlMessage =
   | CoreHostAttachData
   | CoreHostReplayReadyData
   | CoreHostPingData
-  | CoreHostPongData;
+  | CoreHostPongData
+  | CoreHostFolderPickedData;

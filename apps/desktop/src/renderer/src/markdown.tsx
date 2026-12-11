@@ -19,15 +19,19 @@ import { Icon } from './components/icons';
  * Supported subset (honest degradation, registered in R1-PROGRESO.md):
  * fenced code blocks (language + copy), ATX headings (#..######), flat
  * unordered/ordered lists, flat blockquotes, horizontal rules, paragraphs,
- * and inline code / bold / bold-italic / italic / strikethrough. Tables,
- * nested lists, link targets and autolinks are deferred.
+ * GFM tables (header, delimiter row, alignment; cells are inline text) and
+ * inline code / bold / bold-italic / italic / strikethrough. Nested lists,
+ * link targets and autolinks are deferred.
  */
+
+type TableAlign = 'left' | 'center' | 'right' | null;
 
 type Block =
   | { kind: 'code'; lang: string | null; code: string }
   | { kind: 'heading'; level: number; text: string }
   | { kind: 'list'; ordered: boolean; items: string[] }
   | { kind: 'quote'; text: string }
+  | { kind: 'table'; header: string[]; align: TableAlign[]; rows: string[][] }
   | { kind: 'hr' }
   | { kind: 'paragraph'; text: string };
 
@@ -37,6 +41,51 @@ const HR_RE = /^\s*(?:\*\s*\*\s*\*|-\s*-\s*-|_\s*_\s*_)[\s-*_]*$/;
 const UL_RE = /^\s*[-*+]\s+(.*)$/;
 const OL_RE = /^\s*\d+[.)]\s+(.*)$/;
 const QUOTE_RE = /^\s*>\s?(.*)$/;
+
+const TABLE_DELIMITER_RE = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
+
+/** Splits a table row on unescaped pipes; the outer pipes are optional. */
+function splitRow(line: string): string[] {
+  const cells: string[] = [];
+  let cell = '';
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index] ?? '';
+    if (char === '\\' && line[index + 1] === '|') {
+      cell += '|';
+      index += 1;
+    } else if (char === '|') {
+      cells.push(cell);
+      cell = '';
+    } else {
+      cell += char;
+    }
+  }
+  cells.push(cell);
+  const trimmed = line.trim();
+  if (trimmed.startsWith('|')) {
+    cells.shift();
+  }
+  if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) {
+    cells.pop();
+  }
+  return cells.map((value) => value.trim());
+}
+
+function alignOf(cell: string): TableAlign {
+  const left = cell.startsWith(':');
+  const right = cell.endsWith(':');
+  return left && right ? 'center' : right ? 'right' : left ? 'left' : null;
+}
+
+/** A header line followed by a delimiter row with the same number of columns. */
+function isTableStart(lines: readonly string[], index: number): boolean {
+  const header = lines[index] ?? '';
+  const delimiter = lines[index + 1];
+  if (delimiter === undefined || !header.includes('|') || !delimiter.includes('-')) {
+    return false;
+  }
+  return TABLE_DELIMITER_RE.test(delimiter) && splitRow(header).length === splitRow(delimiter).length;
+}
 
 function startsBlock(line: string): boolean {
   return (
@@ -91,6 +140,22 @@ export function parseBlocks(source: string): Block[] {
       i += 1;
       continue;
     }
+    if (isTableStart(lines, i)) {
+      const header = splitRow(line);
+      const align = splitRow(lines[i + 1] ?? '').map(alignOf);
+      const rows: string[][] = [];
+      i += 2;
+      while (i < lines.length) {
+        const row = lines[i] ?? '';
+        if (row.trim() === '' || !row.includes('|') || startsBlock(row)) {
+          break;
+        }
+        rows.push(splitRow(row));
+        i += 1;
+      }
+      blocks.push({ kind: 'table', header, align, rows });
+      continue;
+    }
     const ul = UL_RE.exec(line);
     if (ul !== null) {
       const items: string[] = [];
@@ -138,7 +203,7 @@ export function parseBlocks(source: string): Block[] {
     i += 1;
     while (i < lines.length) {
       const next = lines[i] ?? '';
-      if (next.trim() === '' || startsBlock(next)) {
+      if (next.trim() === '' || startsBlock(next) || isTableStart(lines, i)) {
         break;
       }
       paragraph.push(next);
@@ -359,6 +424,10 @@ function CodeBlock({ lang, code }: { lang: string | null; code: string }): React
   );
 }
 
+function cellStyle(align: TableAlign | undefined): { textAlign: 'left' | 'center' | 'right' } | undefined {
+  return align === null || align === undefined ? undefined : { textAlign: align };
+}
+
 function renderBlock(block: Block, key: string): ReactNode {
   switch (block.kind) {
     case 'code':
@@ -423,6 +492,33 @@ function renderBlock(block: Block, key: string): ReactNode {
         <blockquote key={key} className="md-quote">
           {renderInline(block.text)}
         </blockquote>
+      );
+    case 'table':
+      return (
+        <div key={key} className="md-table-wrap">
+          <table className="md-table">
+            <thead>
+              <tr>
+                {block.header.map((cell, column) => (
+                  <th key={`h${column}`} style={cellStyle(block.align[column])}>
+                    {renderInline(cell)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {block.rows.map((row, rowIndex) => (
+                <tr key={`r${rowIndex}`}>
+                  {block.header.map((_, column) => (
+                    <td key={`c${column}`} style={cellStyle(block.align[column])}>
+                      {renderInline(row[column] ?? '')}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       );
     case 'hr':
       return <hr key={key} className="md-hr" />;

@@ -1,9 +1,13 @@
 /** Bodies of the right (context / Code) and bottom panels, following prototype V2.4. */
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { BpTabId, RpCodeTabId } from '../panels';
 import { Icon } from './icons';
 import { Illustration } from './Illustrations';
-import { BudgetCard } from './projected/MemoryPage';
+import type { ModelRef } from '@cas/protocol';
+import { MEMORY_LIST_METHOD, contextCompactResultSchema, memoryListResultSchema } from '@cas/protocol';
+import { BudgetCard, formatTokens, Tokens, tokensToThreshold } from './workspace/budget';
+import { compactContext, useContextPlan, useRemote, useThreads, type WorkspaceClient } from './workspace/data';
 import { NA, Soon, SoonIcon } from './projected/ui';
 import { RepositoryControls } from './WorkspaceControls';
 
@@ -219,11 +223,41 @@ export function CodePanelBody({ tab }: { tab: RpCodeTabId }) {
 }
 
 /** Prototype `ctxView`: budget, usage, memories and files of the open conversation. */
-export function ContextBody({ hasConversation, onOpenMemory }: {
+export function ContextBody({ hasConversation, onOpenMemory, client = null, threadId = null, modelRef = null }: {
   hasConversation: boolean;
   onOpenMemory?: (() => void) | undefined;
+  client?: WorkspaceClient | null | undefined;
+  threadId?: string | null | undefined;
+  modelRef?: ModelRef | null | undefined;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const context = useContextPlan(client, threadId, modelRef);
+  const usage = context.data?.usage;
+  const remaining = context.data === undefined ? null : tokensToThreshold(context.data.plan);
+  const projectId = useThreads(client).data?.threads.find((thread) => thread.id === threadId)?.projectId;
+  // What the next request carries: approved global and project memories.
+  const memories = useRemote(client, MEMORY_LIST_METHOD, { status: 'active' }, memoryListResultSchema).data?.memories.filter(
+    (memory) => memory.scope === 'global' || memory.projectId === projectId,
+  );
+  const [compacting, setCompacting] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<string | null>(null);
+  const compact = async () => {
+    if (client === null || threadId === null || modelRef === null) return;
+    setCompacting(true);
+    setFailure(null);
+    setOutcome(null);
+    try {
+      const { compaction } = contextCompactResultSchema.parse(await compactContext(client, threadId, modelRef));
+      // Nothing old enough to summarize is not a failure, and leaves no record.
+      setOutcome(t(compaction === null ? 'r2_nothingToCompact' : 'r2_compacted'));
+      context.reload();
+    } catch (cause) {
+      setFailure(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setCompacting(false);
+    }
+  };
   if (!hasConversation) {
     return (
       <div className="viewer" data-testid="context-structure">
@@ -236,23 +270,85 @@ export function ContextBody({ hasConversation, onOpenMemory }: {
   }
   return (
     <div className="viewer" data-testid="context-structure">
-      <BudgetCard />
-      <div className="row">
-        <Soon label="projectedCompactNow" icon="compress" />
+      <BudgetCard flat plan={context.data?.plan} updatedAt={context.updatedAt} />
+      <div className="row ctx-actions">
+        <button
+          type="button"
+          className="btn sec sm"
+          disabled={compacting || client === null || threadId === null || modelRef === null}
+          onClick={() => void compact()}
+        >
+          <Icon name="compress" size="xs" />
+          {t(compacting ? 'r2_compacting' : 'projectedCompactNow')}
+        </button>
         <Soon label="v24_adjustBudget" kind="ghost" />
+        {remaining !== null && (
+          <span
+            className="ctx-meta grow"
+            data-testid="context-to-threshold"
+            title={remaining > 0 ? t('r2_figureEstimated', { n: new Intl.NumberFormat(i18n.language).format(remaining) }) : undefined}
+          >
+            {remaining > 0 ? t('r2_toThreshold', { n: formatTokens(remaining, i18n.language) }) : t('r2_thresholdPassed')}
+          </span>
+        )}
       </div>
-      <h2 className="sec">{t('v24_conversationUsage')}</h2>
-      {['v24_inputTokens', 'v24_outputTokens', 'v24_estimatedCost'].map((key) => (
-        <div className="kv" key={key}>
-          <span className="k">{t(key)}</span>
+      {(failure ?? context.error) != null && <p className="note err" role="alert">{failure ?? context.error}</p>}
+      {outcome !== null && failure === null && <p className="note" role="status">{outcome}</p>}
+      <h2 className="sec">{t('r2_cumulative')}</h2>
+      <p className="ctx-meta">{t('r2_cumulativeNote')}</p>
+      <div className="ctx-usage" data-testid="context-usage">
+        {(
+          [
+            ['v24_inputTokens', usage?.inputTokens],
+            ['v24_outputTokens', usage?.outputTokens],
+            [
+              'r2_totalTokens',
+              usage?.inputTokens == null || usage.outputTokens == null ? null : usage.inputTokens + usage.outputTokens,
+            ],
+          ] as const
+        ).map(([key, value]) => (
+          <div className="kv" key={key}>
+            <span className="k">{t(key)}</span>
+            {value === null || value === undefined ? (
+              NA
+            ) : (
+              <span>
+                {usage?.exact === false ? '≈ ' : ''}
+                <Tokens value={value} estimated={usage?.exact === false} />
+              </span>
+            )}
+          </div>
+        ))}
+        <div className="kv">
+          <span className="k">{t('v24_estimatedCost')}</span>
           {NA}
         </div>
-      ))}
-      <h2 className="sec">{t('v24_usedMemories')}</h2>
-      <p className="muted">{t('wsEmptyMemory')}</p>
-      <h2 className="sec">{t('v24_filesInContext')}</h2>
-      <p className="muted">{t('wsEmptyContext')}</p>
-      <Soon label="projectedAttach" icon="clip" />
+      </div>
+      <details className="ctx-fold" data-testid="context-memories">
+        <summary>
+          <Icon name="chevR" size="xs" />
+          <span className="grow">{t('v24_usedMemories')}</span>
+          <span className="n">{memories?.length ?? 0}</span>
+        </summary>
+        {memories === undefined || memories.length === 0 ? (
+          <p className="muted">{t('wsEmptyMemory')}</p>
+        ) : (
+          <ul>
+            {memories.map((memory) => (
+              <li key={memory.id}>{memory.content}</li>
+            ))}
+          </ul>
+        )}
+      </details>
+      <details className="ctx-fold" data-testid="context-files">
+        <summary>
+          <Icon name="chevR" size="xs" />
+          <span className="grow">{t('v24_filesInContext')}</span>
+          <span className="n">0</span>
+        </summary>
+        <p className="muted">{t('wsEmptyContext')}</p>
+        <Soon label="projectedAttach" icon="clip" />
+      </details>
       {onOpenMemory !== undefined && (
         <div className="after-list">
           <button type="button" className="btn ghost sm" onClick={onOpenMemory}>

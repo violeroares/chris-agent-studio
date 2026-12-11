@@ -1,5 +1,8 @@
 import type {
+  CompactionDTO,
+  CompactionSummary,
   DomainErrorDTO,
+  MemoryDTO,
   MessageDTO,
   MessageRole,
   MessageStatus,
@@ -53,6 +56,8 @@ export interface UnitOfWorkPort {
 export interface ThreadCreatePortInput {
   readonly title: string;
   readonly mode?: ThreadMode;
+  readonly projectId?: string | null;
+  readonly agentId?: string | null;
 }
 
 export interface ThreadListPortParams {
@@ -134,6 +139,43 @@ export interface RunStepStorePort {
   updatePayload(stepId: string, payload: RunStepPayload): void;
   close(stepId: string, status: RunStepStatus, at?: number): void;
 }
+
+export interface CompactionCreatePortInput {
+  readonly threadId: string;
+  readonly coversFromMessageId: string;
+  readonly coversToMessageId: string;
+  readonly summary: CompactionSummary;
+  readonly modelRef: ModelRef;
+  readonly tokensBefore: number;
+  readonly tokensAfter: number;
+}
+
+export interface CompactionStorePort {
+  /** The compaction currently in force for a thread. */
+  latest(threadId: string): CompactionDTO | null;
+  /** Persists a compaction, superseding the previous one. */
+  create(input: CompactionCreatePortInput): CompactionDTO;
+}
+
+/** Everything outside the history that shapes the context of a thread. */
+export interface ContextSources {
+  readonly globalInstructions: string;
+  readonly agent: { readonly name: string; readonly role: string; readonly instructions: string } | null;
+  readonly project: { readonly name: string; readonly instructions: string } | null;
+  /** Global memory plus the memory of the thread's project. */
+  readonly memories: readonly MemoryDTO[];
+}
+
+export interface ContextSourcePort {
+  load(threadId: string): ContextSources;
+  /** Stores memory proposals for the thread's project, pending user approval. */
+  suggestMemories(threadId: string, items: readonly string[]): void;
+}
+
+export const EMPTY_CONTEXT_SOURCES: ContextSourcePort = {
+  load: () => ({ globalInstructions: '', agent: null, project: null, memories: [] }),
+  suggestMemories: () => undefined,
+};
 
 /** Per-provider defaults used when building a ModelRequest (R1-B1e). */
 export interface ProviderDefaults {

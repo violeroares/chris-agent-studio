@@ -181,6 +181,44 @@ Consecuencias: `messages` +1 columna (`status TEXT NOT NULL DEFAULT 'complete'`,
 - OpenAI Responses requiere el terminal de su protocolo. Anthropic termina en message_stop. OpenAI-compatible acepta finish_reason y conserva hasta 2 s para usage tardío; DONE sin finish_reason requiere salida previa. Las excepciones de protocolo producen estados tipados.
 - Límites de inferencia: 30 s hasta encabezados, 300 s de prefill sin primer fragmento útil, 180 s sin nuevo texto o razonamiento y 6 h de transporte total. Los heartbeats no cuentan como progreso. Límite de 8 Mi caracteres UTF-16 acumulados de salida SSE, 1 Mi caracteres por frame y 16 Mi caracteres por cuerpo JSON (4 Ki caracteres para clasificar error HTTP). Los límites de transporte no restringen la ventana de contexto de 196.608 tokens ni se aplican a futuras tareas de agente. La estimación y reserva de tokens siguen en R1; la compactación queda en R2. Los tiempos de fase siguen admitiendo ajuste por adaptador.
 
+### ADR-047 — Selector de carpetas de proyecto a través de `main` (R2-D7)
+
+Contexto: RF-PROJ-02 permite vincular carpetas. Una ruta enviada por el renderer permitiría a contenido comprometido conceder cualquier carpeta.
+Decisión: el Core Host pide el diálogo nativo a `main` por el canal de control (`pick-folder` / `folder-picked`); `main` abre `dialog.showOpenDialog`. El Core Host canoniza la ruta (`realpath`) y solo acepta en `projects.addFolder` rutas devueltas por ese diálogo en la sesión actual (`PERMISSION_DENIED` en otro caso). El preload no cambia.
+Consecuencias: no se pueden vincular carpetas escribiendo la ruta. En R2 la concesión solo se registra (acceso de lectura); su aplicación llega con las herramientas y `PolicyEngine` (R3). Endurecido en ADR-051.
+
+### ADR-048 — Context Manager de R2 (R2-D1…D6)
+
+Decisión: implementación propia en `@cas/core/context`, adaptada de E5 sin sus defectos auditados (A-02, A-03, A-04, A-07, A-08). Compacta cuando `entrada estimada + reserva de salida > 80 %` de la ventana (sustituye el «75 % del presupuesto» de `CONTEXTO-Y-MEMORIA.md` §4, según R1-D10). Margen `max(256, 3 %)`, heurística inflada un 10 %. Con ventana desconocida no hay compactación preventiva; ante `CONTEXT_OVERFLOW` se compacta una vez y se reintenta. El historial nunca se modifica: la tabla `compactions` registra el rango cubierto por id de mensaje. Las decisiones y restricciones extraídas en conversaciones de proyecto quedan como memoria `suggested` hasta que el usuario las aprueba.
+Consecuencias: el umbral y la reserva no son todavía configurables desde la interfaz. El resumen puede usar hasta 8.192 tokens de salida (o un cuarto de la ventana), porque en los modelos con razonamiento ese texto cuenta dentro del límite. La compactación manual espera hasta 30 minutos, no los 60 s por defecto de una llamada.
+
+### ADR-049 — Documentación del proyecto como texto propio de la aplicación (RF-PROJ-10)
+
+Decisión: en R2 un documento de proyecto es un título y un texto Markdown (hasta 200.000 caracteres) guardados en `project_docs`, que se crean, editan y eliminan desde el detalle del proyecto. No se leen archivos del disco ni se envían al modelo.
+Motivo: leer archivos es R3. Enviar los documentos al modelo no está especificado y consumiría presupuesto de contexto sin que el usuario lo controle.
+Consecuencias: se desvía de `path_or_blob, kind` de `MODELO-DATOS.md`; vincular archivos y usar los documentos como contexto quedan para cuando existan las herramientas.
+
+### ADR-050 — Rechazo persistente de memorias sugeridas (cierre R2, H2)
+
+Decisión: rechazar una sugerencia (`memory.delete` con `reject: true`, solo válido para `status='suggested'`) la elimina y registra su contenido normalizado en `memory_rejections` por ámbito y proyecto; el Core Host no vuelve a proponer ese contenido en compactaciones posteriores, tampoco tras reiniciar. Eliminar una memoria activa no deja rechazo. Agregar ese contenido de forma explícita levanta el rechazo.
+Consecuencias: el rechazo no es memoria ni entra al contexto. La normalización es textual (mayúsculas y espacios), no semántica: un resumen que reformule la idea puede volver a proponerla.
+
+### ADR-051 — Carpetas de proyecto: solo lectura en R2 y autorización de un solo uso (cierre R2, H3)
+
+Decisión: el Core Host fija el acceso en `read`; `projects.addFolder` ya no acepta `access` (el esquema estricto lo rechaza) y volver a asociar una ruta no eleva su acceso. La elección del diálogo (`PickedFolders`) queda ligada a la ruta canónica y a la identidad del directorio (volumen e id de archivo), caduca a los 10 minutos, se gasta al asociar y se rechaza con `PERMISSION_DENIED` si la ruta enviada no es exactamente la canónica elegida (un enlace simbólico o una junction no sirve) o si el directorio se reemplazó entre la elección y la asociación. La migración 0010 normaliza a `read` lo ya registrado.
+Garantía para R3: asociar una carpeta a un proyecto **no autoriza** ninguna operación de herramientas. El acceso de escritura, y cualquier lectura por herramienta, se decide en `PolicyEngine` con aprobación del usuario ligada a la operación; ningún resumen, memoria ni respuesta del modelo concede permisos.
+Límite conocido: la comprobación de identidad cubre el intervalo entre elección y asociación; las herramientas de R3 deberán volver a canonizar y validar la ruta en cada operación.
+
+### ADR-052 — Los resúmenes del modelo son datos, no instrucciones (cierre R2, H5.1 y H5.2)
+
+Decisión: el mensaje de sistema contiene solo lo que escribe el usuario (instrucciones globales, del agente y del proyecto, y memoria aprobada). El resumen de compactación, que escribe un modelo, viaja como contexto de referencia delimitado (`<conversation_summary>`) dentro del primer mensaje de usuario, con una advertencia de que no es instrucción ni concede permisos; no puede cerrar su propio delimitador. El resumen sigue persistiendo, y la recuperación y el historial original no cambian. El resumidor recibe la orden de tratar la transcripción como datos. La memoria fijada siempre se envía y se cuenta antes que el resto; la memoria no fijada recibe solo lo que queda de la ventana. Si instrucciones y memoria fijada no dejan sitio, la solicitud falla con `CONTEXT_OVERFLOW` y un mensaje que las nombra (`details.cause = 'fixed_context'`), sin compactar en vano y sin descartar memoria.
+Consecuencias y límites: es una mitigación, no una garantía: un modelo puede dejarse influir por texto del resumen. Por eso la seguridad no depende de él: los permisos se aplican en `PolicyEngine`.
+
+### ADR-053 — Panel «Contexto y uso» compacto y detallado (UX08)
+
+Decisión: el plan de contexto (`context.get`) añade `compactionThresholdPercent` (80 %, o `null` sin ventana declarada) y `lastCompactionAt`, ambos aditivos con valor por defecto `null`. El panel los muestra junto al desglose; la frescura de las cifras se toma del momento en que el renderer leyó la respuesta. No cambia el algoritmo de compactación ni se inventan cifras: sin datos de precio el costo es «—».
+Consecuencias: ajustar el umbral y las reservas desde el panel sigue deshabilitado («Ajustar presupuesto» es un control marcado como próximo).
+
 ---
 
 ## Registro de decisiones de Chris (2026-12-09)

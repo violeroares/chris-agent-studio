@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import {
   app,
   BrowserWindow,
+  dialog,
   ipcMain,
   MessageChannelMain,
   nativeTheme,
@@ -18,6 +19,8 @@ import {
   BRIDGE_DISCONNECT_CHANNEL,
   BRIDGE_PORT_CHANNEL,
   CORE_HOST_ATTACH_TYPE,
+  CORE_HOST_FOLDER_PICKED_TYPE,
+  CORE_HOST_PICK_FOLDER_TYPE,
   CORE_HOST_NAME,
   CORE_HOST_PING_TYPE,
   CORE_HOST_PONG_TYPE,
@@ -256,6 +259,19 @@ function registerAppProtocol(): void {
   });
 }
 
+async function pickFolder(): Promise<string | null> {
+  if (mainWindow === null || mainWindow.isDestroyed()) {
+    return null;
+  }
+  try {
+    const result = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory'] });
+    return result.canceled ? null : (result.filePaths[0] ?? null);
+  } catch {
+    console.error('[main] folder dialog failed');
+    return null;
+  }
+}
+
 function startCoreHost(): void {
   if (coreHost !== null) {
     return;
@@ -265,6 +281,20 @@ function startCoreHost(): void {
     stdio: 'inherit',
   });
   coreHost = forked as unknown as UtilityChild;
+  // ADR-047: the Core Host asks for the native folder dialog on the control
+  // channel; the renderer takes no part in choosing the path.
+  coreHost.on('message', (message: unknown) => {
+    const data = message as { type?: unknown; id?: unknown } | null;
+    if (data?.type !== CORE_HOST_PICK_FOLDER_TYPE || typeof data.id !== 'number') {
+      return;
+    }
+    const id = data.id;
+    void pickFolder().then((path) => {
+      if (coreHost === (forked as unknown as UtilityChild)) {
+        coreHost.postMessage({ type: CORE_HOST_FOLDER_PICKED_TYPE, id, path });
+      }
+    });
+  });
   const channel = new MessageChannelMain();
   coreHostPort = asMainPort(channel.port1);
   coreHostPort.start();

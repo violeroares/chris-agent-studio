@@ -2742,6 +2742,30 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
   color: var(--ink2);
 }
 
+.md-table-wrap {
+  overflow-x: auto;
+  margin: 0 0 12px;
+}
+
+.md-table {
+  border-collapse: collapse;
+  font-size: 0.93em;
+  min-width: 50%;
+}
+
+.md-table th,
+.md-table td {
+  border: 1px solid var(--line2);
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.md-table th {
+  background: var(--hover);
+  font-weight: 600;
+}
+
 .md-hr {
   border: 0;
   border-top: 1px solid var(--line2);

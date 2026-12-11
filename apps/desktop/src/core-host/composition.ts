@@ -69,6 +69,8 @@ import {
 import type { SecretChannel } from '../shared/secrets';
 import { createProviderRegistry, type ProviderFactory } from './provider-registry';
 import { createSecretResolver } from './secrets';
+import type { FolderPicker } from './folders';
+import { createWorkspace } from './workspace-handlers';
 
 /**
  * Core Host composition (pure: no electron, no process globals). Builds the
@@ -128,6 +130,8 @@ export interface CoreHostServicesOptions {
   readonly shutdownSignal?: AbortSignal;
   /** Test seam (R1-D14); production builds OpenAI-compatible adapters. */
   readonly providerFactory?: ProviderFactory;
+  /** Native folder dialog (main). Without it no folder can be granted. */
+  readonly pickFolder?: FolderPicker;
 }
 
 export interface CoreHostServices {
@@ -185,7 +189,10 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
   const uow: UnitOfWorkPort = {
     transaction: <T>(work: () => T): T => withTransaction(driver, work),
   };
+  const workspace = createWorkspace(driver);
   const runtime = new ConversationRuntime({
+    compactions: workspace.compactions,
+    contextSources: workspace.contextSources,
     threads: threadsRepo,
     messages: messagesRepo,
     runs: runsRepo,
@@ -242,7 +249,13 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
 
     [THREADS_CREATE_METHOD]: (params) => {
       const parsed = threadsCreateParamsSchema.parse(params ?? {});
+      const project =
+        parsed.projectId === undefined ? null : workspace.requireProject(parsed.projectId);
+      workspace.requireAgent(parsed.agentId);
+      const agentId = parsed.agentId ?? project?.defaultAgentId ?? undefined;
       const thread = runtime.createThread({
+        ...(project !== null ? { projectId: project.id } : {}),
+        ...(agentId !== undefined ? { agentId } : {}),
         ...(parsed.title !== undefined ? { title: parsed.title } : {}),
         ...(parsed.mode !== undefined ? { mode: parsed.mode } : {}),
       });
@@ -455,6 +468,8 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
       const parsed = modelsRefreshParamsSchema.parse(params ?? {});
       return { models: await discoverModels(parsed.providerId) };
     },
+
+    ...workspace.handlers({ runtime, bus, pickFolder: options.pickFolder ?? (async () => null) }),
   };
 
   return {

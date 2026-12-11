@@ -27,6 +27,8 @@ export const EVENT_TOPICS = [
   'run.completed',
   'run.failed',
   'thread.updated',
+  'compaction.state',
+  'compaction.created',
 ] as const;
 export type EventTopic = (typeof EVENT_TOPICS)[number];
 export const eventTopicSchema = z.enum(EVENT_TOPICS);
@@ -85,7 +87,7 @@ export const runFailedPayloadSchema = z.object({
 });
 export type RunFailedPayload = z.infer<typeof runFailedPayloadSchema>;
 
-export const THREAD_UPDATED_REASONS = ['created', 'renamed', 'deleted', 'message'] as const;
+export const THREAD_UPDATED_REASONS = ['created', 'renamed', 'deleted', 'message', 'assigned'] as const;
 export type ThreadUpdatedReason = (typeof THREAD_UPDATED_REASONS)[number];
 
 export const threadUpdatedPayloadSchema = z.object({
@@ -96,6 +98,20 @@ export const threadUpdatedPayloadSchema = z.object({
 });
 export type ThreadUpdatedPayload = z.infer<typeof threadUpdatedPayloadSchema>;
 
+export const compactionStatePayloadSchema = z.object({
+  threadId: entityIdSchema,
+  status: z.enum(['started', 'failed', 'finished']),
+});
+export type CompactionStatePayload = z.infer<typeof compactionStatePayloadSchema>;
+
+export const compactionCreatedPayloadSchema = z.object({
+  compactionId: entityIdSchema,
+  threadId: entityIdSchema,
+  tokensBefore: z.number().int().nonnegative(),
+  tokensAfter: z.number().int().nonnegative(),
+});
+export type CompactionCreatedPayload = z.infer<typeof compactionCreatedPayloadSchema>;
+
 export const eventPayloadSchemas = {
   'app.ready': appReadyPayloadSchema,
   'run.created': runCreatedPayloadSchema,
@@ -105,6 +121,8 @@ export const eventPayloadSchemas = {
   'run.completed': runCompletedPayloadSchema,
   'run.failed': runFailedPayloadSchema,
   'thread.updated': threadUpdatedPayloadSchema,
+  'compaction.state': compactionStatePayloadSchema,
+  'compaction.created': compactionCreatedPayloadSchema,
 } as const satisfies Record<EventTopic, z.ZodType>;
 
 export type EventPayload<T extends EventTopic> = z.infer<(typeof eventPayloadSchemas)[T]>;

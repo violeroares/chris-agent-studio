@@ -1,3 +1,4 @@
+import type { ModelRef } from '@cas/protocol';
 import type { Route } from '../routes';
 import type { ProvidersClient } from './ProvidersCategory';
 import { ActivityPage, ToolsPage, UsagePage } from './projected/ActivityPages';
@@ -23,6 +24,14 @@ export interface ProjectedPageProps {
   readonly navigate?: (route: Route) => void;
   readonly openSettings?: (category: 'security' | 'tools') => void;
   readonly openDiagnostics?: () => void;
+  /** Model selected in the composer; the context budget is computed for it. */
+  readonly modelRef?: ModelRef | null;
+  readonly onOpenThread?: (threadId: string) => void;
+  /** Project to show when the projects page opens. */
+  readonly initialProjectId?: string | undefined;
+  /** Open the agent creation dialog on arrival (global search action). */
+  readonly startNewAgent?: boolean | undefined;
+  readonly onNewConversation?: (projectId: string) => void;
 }
 
 const noop = (): void => {};
@@ -37,15 +46,22 @@ export function ProjectedPage({
   navigate = noop,
   openSettings = noop,
   openDiagnostics = noop,
+  modelRef = null,
+  onOpenThread = noop,
+  initialProjectId,
+  startNewAgent = false,
+  onNewConversation = noop,
 }: ProjectedPageProps) {
   const body = () => {
     switch (route) {
       case 'projects':
-        return <ProjectsPage navigate={navigate} />;
+        return (
+          <ProjectsPage initialProjectId={initialProjectId} client={client} navigate={navigate} onOpenThread={onOpenThread} onNewConversation={onNewConversation} />
+        );
       case 'artifacts':
         return <ArtifactsPage openSearch={openSearch} openViewer={() => openDetail('artifact')} />;
       case 'agents':
-        return <AgentsPage openAgent={() => openDetail('agent')} />;
+        return <AgentsPage client={client} startNew={startNewAgent} />;
       case 'tasks':
         return <TasksPage openSearch={openSearch} openTask={() => openDetail('task')} />;
       case 'plugins':
@@ -54,7 +70,7 @@ export function ProjectedPage({
       case 'engines':
         return <EnginesPage client={client} openProviders={openProviders} openDiagnostics={openDiagnostics} />;
       case 'memory':
-        return <MemoryPage />;
+        return <MemoryPage client={client} modelRef={modelRef} />;
       case 'approvals':
         return <ApprovalsPage openSettings={() => openSettings('security')} />;
       case 'tools':

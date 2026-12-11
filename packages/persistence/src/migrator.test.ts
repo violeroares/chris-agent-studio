@@ -9,6 +9,11 @@ const CORE_MIGRATION_IDS = [
   '0003_r1_providers',
   '0004_r1_run_exclusion',
   '0005_r1_message_status',
+  '0006_r2_agents_projects',
+  '0007_r2_memory_context',
+  '0008_r2_project_docs',
+  '0009_r2_memory_rejections',
+  '0010_r2_folders_read_only',
 ];
 
 const betterSqlite3Available = await import('./better-sqlite3-driver')
@@ -192,6 +197,11 @@ CREATE TABLE probe_d (x TEXT);`,
         '0003_r1_providers',
         '0004_r1_run_exclusion',
         '0005_r1_message_status',
+        '0006_r2_agents_projects',
+        '0007_r2_memory_context',
+        '0008_r2_project_docs',
+        '0009_r2_memory_rejections',
+        '0010_r2_folders_read_only',
       ]);
       const theme = driver.get<{ value: string }>("SELECT value FROM settings WHERE key = 'theme'");
       expect(theme?.value).toBe('"dark"');

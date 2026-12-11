@@ -1,0 +1,84 @@
+import { z } from 'zod';
+import { entityIdSchema } from './ids';
+import { modelRefSchema } from './threads';
+
+/**
+ * Context Manager data contracts (CONTRATOS-TECNICOS §7, CONTEXTO-Y-MEMORIA).
+ * The original history is never modified: a compaction only changes what is
+ * sent to the model, and it records the range of messages it covers.
+ */
+const summaryList = z.array(z.string()).default([]);
+
+export const compactionSummarySchema = z.object({
+  schemaVersion: z.literal(1),
+  narrative: z.string(),
+  goals: summaryList,
+  decisions: summaryList,
+  constraints: summaryList,
+  facts: summaryList,
+  files: summaryList,
+  pendingTasks: summaryList,
+  openQuestions: summaryList,
+});
+export type CompactionSummary = z.infer<typeof compactionSummarySchema>;
+
+export const compactionDtoSchema = z.object({
+  id: entityIdSchema,
+  threadId: entityIdSchema,
+  coversFromMessageId: entityIdSchema,
+  coversToMessageId: entityIdSchema,
+  summary: compactionSummarySchema,
+  modelRef: modelRefSchema,
+  tokensBefore: z.number().int().nonnegative(),
+  tokensAfter: z.number().int().nonnegative(),
+  createdAt: z.string().datetime(),
+  supersededBy: entityIdSchema.nullable(),
+});
+export type CompactionDTO = z.infer<typeof compactionDtoSchema>;
+
+export const CONTEXT_SECTION_KINDS = ['instructions', 'memory', 'summary', 'history'] as const;
+export type ContextSectionKind = (typeof CONTEXT_SECTION_KINDS)[number];
+
+export const contextPlanDtoSchema = z.object({
+  /** null = the model does not declare its window. */
+  contextWindow: z.number().int().positive().nullable(),
+  estimatedInputTokens: z.number().int().nonnegative(),
+  reservedOutputTokens: z.number().int().positive().nullable(),
+  availableInputTokens: z.number().int().nonnegative().nullable(),
+  estimateKind: z.enum(['exact', 'heuristic']),
+  sections: z.array(
+    z.object({ kind: z.enum(CONTEXT_SECTION_KINDS), tokens: z.number().int().nonnegative() }),
+  ),
+  compactionId: entityIdSchema.nullable(),
+  needsCompaction: z.boolean(),
+  /** Automatic compaction starts when input + output reservation pass this share of the window (ADR-048); null = no local threshold. */
+  compactionThresholdPercent: z.number().int().min(1).max(100).nullable().default(null),
+  /** When the compaction in force was created. */
+  lastCompactionAt: z.string().datetime().nullable().default(null),
+});
+export type ContextPlanDTO = z.infer<typeof contextPlanDtoSchema>;
+
+export const contextGetParamsSchema = z
+  .object({ threadId: entityIdSchema, modelRef: modelRefSchema })
+  .strict();
+export const contextCompactParamsSchema = contextGetParamsSchema;
+export const compactionsListParamsSchema = z.object({ threadId: entityIdSchema }).strict();
+
+/**
+ * What the provider reported for the answers of a conversation, added up.
+ * Counts the answers (runs), not the summaries a compaction asks for; null
+ * when no answer reported anything. `exact` is false as soon as one figure is
+ * an estimate. No cost: there is no price data.
+ */
+export const threadUsageSchema = z.object({
+  runs: z.number().int().nonnegative(),
+  inputTokens: z.number().int().nonnegative().nullable(),
+  outputTokens: z.number().int().nonnegative().nullable(),
+  exact: z.boolean(),
+});
+export type ThreadUsageDTO = z.infer<typeof threadUsageSchema>;
+
+export const contextGetResultSchema = z.object({ plan: contextPlanDtoSchema, usage: threadUsageSchema });
+/** null = there was nothing old enough to compact. */
+export const contextCompactResultSchema = z.object({ compaction: compactionDtoSchema.nullable() });
+export const compactionsListResultSchema = z.object({ compactions: z.array(compactionDtoSchema) });

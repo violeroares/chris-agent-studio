@@ -1,0 +1,126 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  AGENTS_LIST_METHOD,
+  CONTEXT_COMPACT_METHOD,
+  PROJECTS_PICK_FOLDER_METHOD,
+  CONTEXT_GET_METHOD,
+  MODELS_LIST_METHOD,
+  PROJECTS_LIST_METHOD,
+  PROVIDERS_LIST_METHOD,
+  THREADS_LIST_METHOD,
+  agentsListResultSchema,
+  contextGetResultSchema,
+  modelsListResultSchema,
+  projectsListResultSchema,
+  providersListResultSchema,
+  threadsListResultSchema,
+  type ContextPlanDTO,
+  type ThreadUsageDTO,
+  type ModelRef,
+} from '@cas/protocol';
+
+export interface WorkspaceClient {
+  request(method: string, params?: unknown, options?: { timeoutMs?: number }): Promise<unknown>;
+}
+
+/** Summarizing a long conversation takes minutes, far past the default RPC wait. */
+const COMPACT_TIMEOUT_MS = 30 * 60_000;
+/**
+ * The native folder dialog waits for the user, not for the Core Host (H4).
+ * Closing the dialog, a disconnection or a Core Host failure still end the
+ * request; this bound only covers a main process that never answers.
+ */
+export const PICK_FOLDER_TIMEOUT_MS = 30 * 60_000;
+
+export function pickFolderPath(client: WorkspaceClient): Promise<unknown> {
+  return client.request(PROJECTS_PICK_FOLDER_METHOD, {}, { timeoutMs: PICK_FOLDER_TIMEOUT_MS });
+}
+
+export function compactContext(client: WorkspaceClient, threadId: string, modelRef: ModelRef): Promise<unknown> {
+  return client.request(CONTEXT_COMPACT_METHOD, { threadId, modelRef }, { timeoutMs: COMPACT_TIMEOUT_MS });
+}
+
+interface Schema<T> {
+  parse(value: unknown): T;
+}
+
+export const errorText = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause));
+
+/**
+ * One request/response read, validated and reloadable. `params` null skips it.
+ * A reload keeps the previous data until the new response arrives.
+ */
+export function useRemote<T>(
+  client: WorkspaceClient | null,
+  method: string,
+  params: object | null,
+  schema: Schema<T>,
+) {
+  const key = params === null ? null : JSON.stringify(params);
+  const [state, setState] = useState<{ key: string; data?: T; error?: string; at: number } | null>(null);
+  const [nonce, setNonce] = useState(0);
+
+  useEffect(() => {
+    if (client === null || key === null) return undefined;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const data = schema.parse(await client.request(method, JSON.parse(key)));
+        if (!cancelled) setState({ key, data, at: Date.now() });
+      } catch (cause) {
+        if (!cancelled) setState({ key, error: errorText(cause), at: Date.now() });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [client, key, method, nonce, schema]);
+
+  const current = state !== null && state.key === key ? state : null;
+  const reload = useCallback(() => setNonce((value) => value + 1), []);
+  return { data: current?.data, error: current?.error, updatedAt: current?.at, reload };
+}
+
+const NO_PARAMS = {};
+
+export const useAgents = (client: WorkspaceClient | null) =>
+  useRemote(client, AGENTS_LIST_METHOD, NO_PARAMS, agentsListResultSchema);
+export const useProjects = (client: WorkspaceClient | null) =>
+  useRemote(client, PROJECTS_LIST_METHOD, NO_PARAMS, projectsListResultSchema);
+export const useThreads = (client: WorkspaceClient | null) =>
+  useRemote(client, THREADS_LIST_METHOD, NO_PARAMS, threadsListResultSchema);
+
+export const useContextPlan = (
+  client: WorkspaceClient | null,
+  threadId: string | null,
+  modelRef: ModelRef | null,
+) =>
+  useRemote<{ plan: ContextPlanDTO; usage: ThreadUsageDTO }>(
+    client,
+    CONTEXT_GET_METHOD,
+    threadId === null || modelRef === null ? null : { threadId, modelRef },
+    contextGetResultSchema,
+  );
+
+export interface ModelOption {
+  readonly ref: ModelRef;
+  readonly label: string;
+}
+
+/** `providerId:modelId`, the value of a model `<option>`. */
+export const modelKey = (ref: ModelRef): string => `${ref.providerId}:${ref.modelId}`;
+
+/** Models of every enabled provider. */
+export function useModelOptions(client: WorkspaceClient | null): readonly ModelOption[] {
+  const providers = useRemote(client, PROVIDERS_LIST_METHOD, NO_PARAMS, providersListResultSchema);
+  const models = useRemote(client, MODELS_LIST_METHOD, NO_PARAMS, modelsListResultSchema);
+  const enabled = new Map(
+    (providers.data?.providers ?? []).filter((p) => p.enabled).map((p) => [p.id, p.name]),
+  );
+  return (models.data?.models ?? []).flatMap((model) => {
+    const provider = enabled.get(model.providerId);
+    return provider === undefined
+      ? []
+      : [{ ref: { providerId: model.providerId, modelId: model.id }, label: `${model.displayName} · ${provider}` }];
+  });
+}

@@ -25,6 +25,9 @@ build/
 tmp/
 temp/
 
+# --- Perfil de aceptación manual (tools/scripts/r2-acceptance.mjs) ---
+.acceptance/
+
 # --- Bases de datos locales de ejecución ---
 *.db
 *.sqlite

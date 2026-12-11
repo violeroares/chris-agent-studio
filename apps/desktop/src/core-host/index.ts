@@ -14,6 +14,7 @@ import {
   type CoreHostControlMessage,
 } from '../shared/ports';
 import { createSecretChannel } from './secrets';
+import { createFolderPicker, type FolderPicker } from './folders';
 import {
   createCoreHostServices,
   forwardBusEvents,
@@ -113,13 +114,19 @@ function resolveBackend(): 'better-sqlite3' | 'node-sqlite' | 'auto' {
   return 'auto';
 }
 
-async function initialize(dbPath: string, bridge: ChildPort, secretsPort: ChildPort): Promise<void> {
+async function initialize(
+  dbPath: string,
+  bridge: ChildPort,
+  secretsPort: ChildPort,
+  pickFolder: FolderPicker,
+): Promise<void> {
   driver = await createSqlDriver({ path: dbPath, backend: resolveBackend() });
   migrate(driver);
   const secretChannel = createSecretChannel(secretsPort);
   services = createCoreHostServices({
     driver,
     secretChannel,
+    pickFolder,
     appName: APP_NAME,
     appVersion: APP_VERSION,
   });
@@ -142,6 +149,7 @@ function start(): void {
     process.exit(1);
     return;
   }
+  const pickFolder = createFolderPicker(parentPort);
   parentPort.on('message', async (event) => {
     const data = event.data as CoreHostControlMessage | null | undefined;
     if (data === null || typeof data !== 'object') {
@@ -173,7 +181,7 @@ function start(): void {
       bridgePort = port;
       bridgePort.start();
       try {
-        await initialize(data.dbPath, port, secretsPort);
+        await initialize(data.dbPath, port, secretsPort, pickFolder);
       } catch {
         console.error('[core-host] initialization failed');
         process.exit(1);

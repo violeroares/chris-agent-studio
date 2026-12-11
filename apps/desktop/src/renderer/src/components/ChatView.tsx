@@ -28,6 +28,10 @@ import {
   type RunDTO,
   type ThreadMode,
   type ThreadSummary,
+  THREADS_ASSIGN_METHOD,
+  compactionStatePayloadSchema,
+  type AgentDTO,
+  type ProjectDTO,
 } from '@cas/protocol';
 import { formatContextWindow, formatCount } from '../chat-format';
 import { appendLiveDelta, type LiveRunState } from '../live-runs';
@@ -35,6 +39,8 @@ import { MarkdownBody } from '../markdown';
 import type { SettingsCategoryId } from '../settingsCategories';
 import { Home } from './Home';
 import { ConversationTools, type ConversationToolsProps } from './WorkspaceControls';
+import { AssignmentPills, ContextRing } from './workspace/composer';
+import { useAgents, useContextPlan, useProjects } from './workspace/data';
 import { Icon } from './icons';
 import { Menu, type MenuEntry } from './Menu';
 
@@ -93,9 +99,20 @@ interface ChatViewProps {
   readonly interactive: boolean;
   /** Panel and navigation actions offered by the Work/Code conversation header. */
   readonly toolActions?: Omit<ConversationToolsProps, 'mode'>;
+  readonly draftAssignment?: DraftAssignment;
+  readonly onDraftAssignmentChange?: (assignment: DraftAssignment) => void;
 }
 
 type Phase = 'idle' | 'sending' | 'streaming' | 'cancelling';
+
+/** Choice for a conversation that does not exist yet. */
+export interface DraftAssignment {
+  readonly projectId: string | null;
+  /** undefined = the project's default agent; null = no agent. */
+  readonly agentId: string | null | undefined;
+}
+
+const NO_ASSIGNMENT: DraftAssignment = { projectId: null, agentId: undefined };
 
 interface StreamBuffer {
   readonly runId: string;
@@ -266,6 +283,8 @@ export function ChatView({
   onOpenSettings,
   interactive,
   toolActions,
+  draftAssignment = NO_ASSIGNMENT,
+  onDraftAssignmentChange,
 }: ChatViewProps) {
   const { t, i18n } = useTranslation();
   const [messages, setMessages] = useState<MessageDTO[] | null>(null);
@@ -304,6 +323,54 @@ export function ChatView({
   useEffect(() => {
     if (focusDraft && threadId === null) textareaRef.current?.focus();
   }, [focusDraft, threadId]);
+
+  // R2: agent and project of the conversation, and its context use.
+  const agents = useAgents(client).data?.agents ?? [];
+  const projects = useProjects(client).data?.projects ?? [];
+  const { data: contextData, reload: reloadContext } = useContextPlan(client, threadId, modelRef);
+  const [compacting, setCompacting] = useState(false);
+
+  useEffect(() => {
+    if (client === null) return undefined;
+    const offs = [
+      client.onEvent('compaction.state', (raw) => {
+        const parsed = compactionStatePayloadSchema.safeParse(raw);
+        if (!parsed.success || parsed.data.threadId !== workingThreadId.current) return;
+        setCompacting(parsed.data.status === 'started');
+        if (parsed.data.status === 'finished') reloadContext();
+      }),
+      client.onEvent('run.completed', () => reloadContext()),
+    ];
+    return () => {
+      for (const off of offs) off();
+    };
+  }, [client, reloadContext]);
+
+  const draftProject = projects.find((project) => project.id === draftAssignment.projectId);
+  const agentId =
+    thread !== null
+      ? (thread.agentId ?? null)
+      : draftAssignment.agentId === undefined
+        ? (draftProject?.defaultAgentId ?? null)
+        : draftAssignment.agentId;
+
+  const pickAgent = (agent: AgentDTO | null) => {
+    if (thread === null) {
+      onDraftAssignmentChange?.({ projectId: draftAssignment.projectId, agentId: agent?.id ?? null });
+    } else {
+      void client
+        ?.request(THREADS_ASSIGN_METHOD, { threadId: thread.id, agentId: agent?.id ?? null })
+        .then(reloadContext, (cause: unknown) => setRunActionError(cause instanceof Error ? cause.message : String(cause)));
+    }
+    if (agent?.modelRef) onModelRefChange(agent.modelRef);
+  };
+
+  const pickProject = (project: ProjectDTO | null) => {
+    const agent = agents.find((candidate) => candidate.id === project?.defaultAgentId);
+    onDraftAssignmentChange?.({ projectId: project?.id ?? null, agentId: agent?.id });
+    const model = agent?.modelRef ?? project?.defaultModelRef;
+    if (model) onModelRefChange(model);
+  };
 
   const flatModels = useMemo<FlatModel[]>(() => {
     const out: FlatModel[] = [];
@@ -1245,6 +1312,15 @@ export function ChatView({
               <button type="button" className="ib sm" disabled title={t('projectedTools')} aria-label={t('projectedTools')}>
                 <Icon name="tools" />
               </button>
+              <AssignmentPills
+                agents={agents}
+                projects={projects}
+                agentId={agentId}
+                projectId={thread === null ? draftAssignment.projectId : (thread.projectId ?? null)}
+                inThread={thread !== null}
+                onAgent={pickAgent}
+                onProject={pickProject}
+              />
               <button
                 type="button"
                 className="pill cmp-model"
@@ -1269,7 +1345,13 @@ export function ChatView({
                   <Icon name="bulb" size="sm" /><span>{t('projectedReasoning')}</span>
                 </button>
               )}
-              {phase === 'sending' && (
+              {contextData !== undefined && <ContextRing plan={contextData.plan} />}
+              {compacting && (
+                <span className="cmp-phase muted" role="status" data-testid="chat-compacting">
+                  {t('r2_compacting')}
+                </span>
+              )}
+              {phase === 'sending' && !compacting && (
                 <span className="cmp-phase muted" role="status" data-testid="chat-sending">
                   {t('sending')}
                 </span>

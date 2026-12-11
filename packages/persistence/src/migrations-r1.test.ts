@@ -51,6 +51,11 @@ describe('R1 migrations', () => {
         '0003_r1_providers',
         '0004_r1_run_exclusion',
         '0005_r1_message_status',
+        '0006_r2_agents_projects',
+        '0007_r2_memory_context',
+        '0008_r2_project_docs',
+        '0009_r2_memory_rejections',
+        '0010_r2_folders_read_only',
       ]);
       for (const table of R1_TABLES) {
         expect(tableNames(driver)).toContain(table);
@@ -93,6 +98,11 @@ describe('R1 migrations', () => {
           '0003_r1_providers',
           '0004_r1_run_exclusion',
           '0005_r1_message_status',
+          '0006_r2_agents_projects',
+          '0007_r2_memory_context',
+          '0008_r2_project_docs',
+          '0009_r2_memory_rejections',
+          '0010_r2_folders_read_only',
         ]);
         const r1Settings = new SettingsRepository(r1);
         expect(r1Settings.get('theme')).toBe('dark');

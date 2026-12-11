@@ -1,0 +1,18 @@
+# Line endings: LF in the repository and in the working tree, also on Windows.
+# graphics:check compares generated files byte by byte and fails with CRLF.
+* text=auto eol=lf
+
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+*.ico binary
+*.icns binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.woff binary
+*.woff2 binary
+*.exe binary
+*.zip binary

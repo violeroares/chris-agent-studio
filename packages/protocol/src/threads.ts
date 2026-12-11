@@ -33,6 +33,8 @@ export const threadSummarySchema = z.object({
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
   lastMessageAt: z.string().datetime().nullable(),
+  projectId: entityIdSchema.nullable().optional(),
+  agentId: entityIdSchema.nullable().optional(),
 });
 export type ThreadSummary = z.infer<typeof threadSummarySchema>;
 
@@ -85,8 +87,22 @@ export const threadsCreateParamsSchema = z
   .object({
     title: z.string().min(1).max(200).optional(),
     mode: threadModeSchema.optional(),
+    projectId: entityIdSchema.optional(),
+    agentId: entityIdSchema.optional(),
   })
   .strict();
+
+/** Changes the agent and/or project of a thread; null clears the field. */
+export const threadsAssignParamsSchema = z
+  .object({
+    threadId: entityIdSchema,
+    agentId: entityIdSchema.nullable().optional(),
+    projectId: entityIdSchema.nullable().optional(),
+  })
+  .strict()
+  .refine((value) => value.agentId !== undefined || value.projectId !== undefined, {
+    message: 'agentId or projectId is required',
+  });
 
 export const threadsListParamsSchema = z
   .object({

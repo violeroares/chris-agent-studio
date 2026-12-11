@@ -391,3 +391,12 @@ Inventario de referencia completo: `docs/arquitectura/auditorias/NUCLEO-E4-E5-HA
 6. `docs/desarrollo/R1-ENTREGA.md`: informe completo con matriz de resolución H01–H06 (archivos, pruebas, resultados), evidencia de verificaciones, limitaciones conocidas (R1-B6-5, diferidos) y procedimiento manual. Resumen en conversación. **Detenerse y esperar revisión/aprobación de Chris.**
 
 Estado de verificación al cierre del bloque 6: `pnpm check` EXIT 0 (lint, typecheck pkg+tests+desktop, deps:check 0 violaciones —105 módulos/205 dependencias—, licencias 254/0, 56 archivos/574 pruebas verdes/1 skip). E2E 13/13 × 4 ejecuciones consecutivas. Sin commits (rama `feat/r1-real-conversations`, HEAD `6d3708a`).
+## Cierre definitivo, integración y unificación del repositorio (2026-12-11)
+
+**Estado: R1 finalizada, aprobada, integrada y publicada.** Esta sección reemplaza a «Próxima acción» y a cualquier estado «pendiente» anterior.
+
+- Aprobación del propietario: aplicación instalada **FINAL-2** aprobada manualmente (detalle y riesgos residuales en `R1-UX-1-PROGRESO.md`, apartado «Aprobación del propietario»).
+- Integración: R1 está en `main`, publicada en GitHub, commit `ebb6533a66e1652cde7a82e14e01b652cbdad686`. Verificado el 2026-12-11: `main` = `origin/main` = ese commit, árbol limpio.
+- Unificación: el worktree secundario `chris-agent-studio-r1` fue retirado y sus archivos históricos quedaron respaldados (informado por el propietario). `git worktree list` muestra solo `C:\Users\viole\source\repos\chris-agent-studio`, única carpeta activa de desarrollo.
+- Finales de línea: la integración detectó que CRLF en Windows hacía fallar `graphics:check`. Se fijó `core.autocrlf=false` en la configuración local y, al abrir R2, se agregó `.gitattributes` (LF para todo archivo de texto).
+- Siguiente etapa: R2, en la rama `feat/r2-agents-projects-memory`. Progreso en `R2-PROGRESO.md`.

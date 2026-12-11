@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { ModelRef, ThreadSummary } from '@cas/protocol';
+import type { ModelRef, ProjectDTO, ThreadSummary } from '@cas/protocol';
 import { highlightParts, recentsOrder, relativeTime, snippetFor, titleMatches } from '../search';
 import { Illustration } from './Illustrations';
 import { Icon, type IconName } from './icons';
@@ -48,7 +48,11 @@ export interface SearchModalProps {
   readonly themeIsDark: boolean;
   readonly onQueryChange: (query: string) => void;
   readonly onOpenThread: (threadId: string) => void;
+  readonly projects?: readonly ProjectDTO[];
+  readonly onOpenProject?: (projectId: string) => void;
   readonly onNewChat: () => void;
+  /** Opens the existing agent creation dialog (R2). */
+  readonly onNewAgent?: () => void;
   readonly onOpenSettings: () => void;
   readonly onOpenProviders: () => void;
   readonly onCycleTheme: () => void;
@@ -57,8 +61,8 @@ export interface SearchModalProps {
 }
 
 /**
- * Global search modal (B.4, HANDOFF-R1-UX.md §2): R1 categories «Todo» and
- * «Conversaciones» only; recents + quick actions without a query; grouped
+ * Global search modal (B.4, HANDOFF-R1-UX.md §2): categories «Todo»,
+ * «Conversaciones» and, since R2, «Proyectos» have data; recents + quick actions without a query; grouped
  * results with title/content highlighting afterwards. The combobox keeps the
  * focus while the listbox navigates (aria-activedescendant); Escape closes and
  * restores the opener focus; the scrim click closes. Projected categories and
@@ -77,7 +81,10 @@ export function SearchModal(props: SearchModalProps): ReactElement {
     themeIsDark,
     onQueryChange,
     onOpenThread,
+    projects = [],
+    onOpenProject,
     onNewChat,
+    onNewAgent,
     onOpenSettings,
     onOpenProviders,
     onCycleTheme,
@@ -124,6 +131,26 @@ export function SearchModal(props: SearchModalProps): ReactElement {
       },
     };
   };
+
+  const projectItem = (project: ProjectDTO): SearchItem => {
+    const snippet = q !== '' && !titleMatches(project.name, q) ? snippetFor(project.description, q) : null;
+    return {
+      icon: 'projects',
+      title: project.name,
+      sub: snippet ?? t('wsProject'),
+      subIsSnippet: snippet !== null,
+      when: null,
+      kbd: null,
+      run: () => {
+        onOpenProject?.(project.id);
+        onClose();
+      },
+    };
+  };
+  const matchingProjects =
+    q === ''
+      ? projects
+      : projects.filter((project) => titleMatches(project.name, q) || titleMatches(project.description, q));
 
   const actions: SearchItem[] = [
     {
@@ -174,16 +201,31 @@ export function SearchModal(props: SearchModalProps): ReactElement {
         onClose();
       },
     },
+    {
+      icon: 'agents',
+      title: t('searchFutureAgent'),
+      sub: null,
+      subIsSnippet: false,
+      when: null,
+      kbd: null,
+      run:
+        onNewAgent === undefined
+          ? null
+          : () => {
+              onNewAgent();
+              onClose();
+            },
+    },
   ];
 
   const projectedActions: SearchItem[] = [
     { icon: 'tasks', title: t('searchFutureTask'), sub: t('searchFutureUnavailable'), subIsSnippet: false, when: null, kbd: null, run: null },
-    { icon: 'agents', title: t('searchFutureAgent'), sub: t('searchFutureUnavailable'), subIsSnippet: false, when: null, kbd: null, run: null },
   ];
   const conversationCategory = cat === 'all' || cat === 'convs';
   const contentPhase = conversationCategory ? phase : 'ready';
 
-  // Only the conversation category has a real data source in R1.
+  const projectCategory = cat === 'projects';
+  // Artifacts, code and scheduled tasks have no data source yet.
   const groups: SearchGroup[] = [];
   const pushGroup = (
     label: string,
@@ -207,6 +249,9 @@ export function SearchModal(props: SearchModalProps): ReactElement {
           pushGroup(t('searchRecents'), null, null, recent.map(threadItem));
         }
       }
+      if (projectCategory && projects.length > 0) {
+        pushGroup(t('projects'), null, null, projects.slice(0, 20).map(projectItem));
+      }
       if (cat === 'all') {
         pushGroup(t('searchQuickActions'), null, null, [...actions, ...projectedActions]);
       }
@@ -218,6 +263,15 @@ export function SearchModal(props: SearchModalProps): ReactElement {
           results.length,
           cat === 'all' && results.length > 5 ? 'convs' : null,
           shown.map(threadItem),
+        );
+      }
+      if ((cat === 'all' || projectCategory) && matchingProjects.length > 0) {
+        const shown = cat === 'all' ? matchingProjects.slice(0, 5) : matchingProjects;
+        pushGroup(
+          t('projects'),
+          matchingProjects.length,
+          cat === 'all' && matchingProjects.length > 5 ? 'projects' : null,
+          shown.map(projectItem),
         );
       }
       const matching = cat === 'all'
@@ -407,6 +461,11 @@ export function SearchModal(props: SearchModalProps): ReactElement {
                   {results.length}
                 </span>
               )}
+              {q !== '' && id === 'projects' && (
+                <span className="n" data-testid="search-cat-count-projects">
+                  {matchingProjects.length}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -444,7 +503,7 @@ export function SearchModal(props: SearchModalProps): ReactElement {
               </div>
             </div>
           )}
-          {phase !== 'loading' && phase !== 'error' && q === '' && threads.length === 0 && (
+          {conversationCategory && phase !== 'loading' && phase !== 'error' && q === '' && threads.length === 0 && (
             <div className="gs-empty" role="status" data-testid="search-empty-conversations">
               <Illustration name="conversations" />
               <b>{t('noConversations')}</b>
@@ -465,8 +524,8 @@ export function SearchModal(props: SearchModalProps): ReactElement {
               </div>
             </div>
           )}
-          {phase !== 'loading' &&
-            phase !== 'error' &&
+          {contentPhase !== 'loading' &&
+            contentPhase !== 'error' &&
             groups.map((group) => (
               <Fragment key={String(group.startIndex)}>
                 <div className="gs-grp" role="presentation">
@@ -524,11 +583,17 @@ export function SearchModal(props: SearchModalProps): ReactElement {
                 })}
               </Fragment>
             ))}
-          {!conversationCategory && q === '' && (
+          {!conversationCategory && !projectCategory && q === '' && (
             <div className="gs-empty" role="status">
               <Illustration name="search" />
               <b>{t(CATEGORY_INFO[cat].label)}</b>
               <span>{t('searchFutureUnavailable')}</span>
+            </div>
+          )}
+          {projectCategory && q === '' && projects.length === 0 && (
+            <div className="gs-empty" role="status">
+              <Illustration name="projects" />
+              <b>{t('r2_searchNoProjects')}</b>
             </div>
           )}
           {contentPhase !== 'loading' && contentPhase !== 'error' && q !== '' && items.length === 0 && (
