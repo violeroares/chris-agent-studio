@@ -175,4 +175,4 @@ A partir de R5, la propia app puede usarse para coordinar parte del desarrollo (
 4. Resultado de la auditoría del núcleo.
 5. Entrada a H1 y a H2.
 
-> **Estado R3** (2026-12-11): implementada en la rama `feat/r3-tools-permissions`, sin commit a la espera de aprobación de Chris. Ver `docs/desarrollo/R3-PROGRESO.md` y `R3-ACEPTACION.md`.
+> **Estado R3** (2026-12-11): **completada y aprobada** (aceptación manual de Chris y verificación independiente de Codex sobre `0dcf21d`); integrada a `main`. Ver `docs/desarrollo/R3-PROGRESO.md` y `R3-ACEPTACION.md`.

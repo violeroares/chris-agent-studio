@@ -83,4 +83,4 @@ R1 (chat utilizable con Basalt y cloud). Ver ROADMAP.md §3.
 - Las etapas del producto son **R**; las del núcleo son **E**.
 - Nunca leer credenciales ni modificar configuraciones de otras apps (OpenCode, Codex, Claude Code, DeepSeek Harness, Basalt).
 
-> **Estado R3** (2026-12-11): herramientas, permisos y aprobaciones implementados en `feat/r3-tools-permissions` (sin commit). Punto de recuperación: `docs/desarrollo/R3-PROGRESO.md`.
+> **Estado R3** (2026-12-11): herramientas, permisos y aprobaciones **completados y aprobados** (aceptación manual de Chris; verificación independiente de Codex sobre `0dcf21d`), integrados a `main`. Siguiente: generar el instalador; R4 pendiente de autorización explícita. Punto de recuperación: `docs/desarrollo/R3-PROGRESO.md`.

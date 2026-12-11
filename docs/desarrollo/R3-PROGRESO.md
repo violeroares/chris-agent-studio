@@ -1,13 +1,22 @@
 # R3 — Herramientas y permisos/aprobaciones: progreso e implementación
 
-Rama: `feat/r3-tools-permissions`, creada desde `main` = `7f50a54`. **Sin commit, push ni merge**: Chris debe aprobar R3 antes.
+Rama: `feat/r3-tools-permissions`, creada desde `main` = `7f50a54`. **R3 COMPLETADA Y APROBADA (2026-12-11)**; integrada a `main` por fast-forward (ver «Cierre formal»).
 Alcance: `ROADMAP.md` §R3. Este documento es el punto de recuperación tras una compactación de contexto: antes de repetir tareas, verificar el estado real de los archivos.
+
+## Cierre formal de R3 (2026-12-11)
+
+- **Dictamen independiente final (Codex): APROBADO CON OBSERVACIONES NO BLOQUEANTES**, sobre el commit `0dcf21d3cb795db2e4e81d502fa9bc07215fc797`. Cumple la regla de AGENTS.md («la verificación final de una etapa la hace un agente distinto del que implementó»).
+- Resultados definitivos: H1 aprobado; H2, H2.2 y H2.3 resueltos y aprobados; H3 y H3.2 resueltos y aprobados; textos del diálogo de restauración aprobados; aceptación funcional manual aprobada. Verificación automática: `check` 97 archivos, 1.235 pruebas (1 omitida); `build` correcto; `test:e2e` 46 pruebas (1 omitida).
+- Historial de la rama: `16d2592` (implementación) → `1cbece3` (H1–H3) → `8474f6b` (H2.2, H3.2) → `0dcf21d` (H2.3 y textos del diálogo) → commit documental de cierre. No se modificó código después del dictamen.
+- **Observación no bloqueante (aceptada, sin cambios)**: el diálogo de restauración de carpeta completa no repite la indicación de captura parcial (`checkpoint_partial`) que sí figura en la fila del punto de restauración. Queda como mejora menor para una etapa posterior.
+- **Limitaciones de seguridad aceptadas** (SEGURIDAD §15, ADR-054…064): TOCTOU en el sistema de archivos entre la validación y la ejecución; sin Job Objects (PV-16 parcial: si el Core Host muere, un árbol de comandos puede sobrevivir); `terminal.run` es N2 sin contención y no es un sandbox; la inyección de instrucciones se mitiga (resultados enmarcados como datos no confiables, aprobación ligada al `operationDigest`), no se elimina; los puntos de carpeta completa no registran estado posterior y su restauración sobrescribe lo modificado después de la instantánea; las carpetas creadas por una escritura no se eliminan al restaurar; tras denegar en el compromiso puede quedar un punto de restauración sin cambios asociados; las reglas de comando anteriores se eliminaron en la migración `0012` y deben concederse de nuevo.
+- Pendiente tras el cierre (fuera de R3): generar el nuevo instalador; R4 no iniciada.
 
 ## Estado de cierre (2026-12-11)
 
 - **Aceptación funcional manual: APROBADA por Chris** con la aplicación real y el proveedor Basalt Local con Qwen4-35B-A3B. Verificó: listado, lectura y búsqueda; creación y edición; solicitudes de aprobación; puntos de restauración y recuperación del original; comandos reales; bloqueo de lectura fuera de las carpetas y de `.env`; denegación por el usuario; instrucciones maliciosas tratadas como datos no confiables; aprobación especial de comandos destructivos; cancelación de comandos (comprobada con PowerShell que el proceso ya no existe); reglas (crear, aplicar, revocar), temporales y permanentes, y su persistencia tras reiniciar y en conversaciones nuevas del proyecto; recuperación tras cierre inesperado y nueva aprobación al reanudar una operación interrumpida; contenido y existencia de los archivos verificados externamente. **No se repite.** Esto no equivale a una auditoría integral de seguridad.
 - **Correcciones UX de cierre (UX-01…UX-07)**: ver «Correcciones UX de cierre» abajo y `docs/diseno/DESIGN-SYSTEM.md` §18. No tocan `PolicyEngine`, `PathGuard`, permisos, ejecución ni restauración.
-- **Verificación independiente**: AGENTS.md exige que la verificación final de una etapa la haga un agente distinto del que implementó. **Aún no se ha realizado**; todo lo registrado aquí es verificación propia (automática) más la aceptación manual de Chris. Decisión de Chris (2026-12-11): se realizará mediante **Codex** antes de integrar a `main`.
+- **Verificación independiente**: AGENTS.md exige que la verificación final de una etapa la haga un agente distinto del que implementó. **Realizada por Codex** (tres rondas; ver «Cierre formal de R3» y las secciones de verificación independiente): aprobada sobre `0dcf21d`.
 
 **Precaución**: nunca ejecutar la app de R3 contra el perfil instalado (la migración `0011` modificaría su base) ni contra `.acceptance/profile` (R2). Toda ejecución usa un perfil temporal (`--user-data-dir`); `tools/scripts/r3-acceptance.mjs` lo hace por ti.
 
