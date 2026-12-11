@@ -1117,6 +1117,12 @@ body.sb-hidden .tb.h1-min .h1-mbtn,body.sb-rail .tb.h1-min .h1-mbtn{display:inli
 /* Regiones desplazables que pueden recibir foco (bloques de código): anillo solo con teclado y hacia adentro */
 .code pre:focus{outline:none}
 .code pre:focus-visible{outline:2px solid var(--acc);outline-offset:-2px;border-radius:0 0 var(--r-md) var(--r-md)}
+.pv-st.unv i{background:transparent;border:1.5px dashed var(--ink2)}
+.pv-f .err-t{color:var(--err)}
+.pv-f .inp[aria-invalid=true]{border-color:var(--err)}
+.pv-top{flex-wrap:wrap;row-gap:6px}
+.pv-top .set-cat-title{min-width:0;overflow-wrap:anywhere}
+.pv-top .pv-st{flex:none}
 </style>
 </head>
 <body class="t-light">
@@ -3919,11 +3925,13 @@ const PROV=[
  {id:'ollama',name:'Ollama',loc:'local',type:'compat',proto:'OpenAI-compatible',url:'http://127.0.0.1:11434/v1',key:null,st:'conn',lat:null,checked:Date.now()-9*60000,
   params:{timeout:120,retries:1},models:[]}
 ];
-S.defModel=store.get('r1Def','basalt/qwen4-35b-a3b-nvfp4');
-S.r1Model=store.get('r1Model',S.defModel);
+/* R1: una sola selección global de modelo (la última elegida), persistida. No hay modelo por conversación en R1:
+   cada respuesta registra el modelo con que se generó (model_ref del mensaje y del Run). */
+S.r1Model=store.get('r1Model','basalt/qwen4-35b-a3b-nvfp4');
+Object.defineProperty(S,'defModel',{get(){return S.r1Model},set(v){S.r1Model=v;store.set('r1Model',v)},configurable:true});
 S.rsnOn=store.get('r1Rsn',true);
 S.pv={view:'list',id:null,mid:null,type:null,test:'idle',demo:'normal',reveal:false,disc:null,q:''};
-const PST={ok:['Conectado','ok'],auth:['Clave inválida','err'],conn:['Sin conexión','err'],test:['Verificando…','run'],off:['Desactivado','off'],nokey:['Falta la clave','warn']};
+const PST={ok:['Conectado','ok'],auth:['Clave inválida','err'],conn:['Sin conexión','err'],test:['Verificando…','run'],off:['Desactivado','off'],unv:['Sin verificar','unv'],nokey:['Falta la clave','warn']};
 const PERR={
  auth:{code:'AUTH_INVALID',t:'La clave de API fue rechazada',b:'El proveedor respondió 401. Revisá que la clave esté vigente y tenga permisos para la API.',a:[['Cambiar clave','pvEditKey']]},
  conn:{code:'CONNECTIVITY',t:'No se pudo conectar',b:'No hay un servidor escuchando en la dirección configurada. Verificá que el motor esté iniciado y que la URL y el puerto sean correctos.',a:[['Editar URL','pvEdit']]},
@@ -4070,12 +4078,12 @@ function r1Home(){
   return prev(keep);
 }}
 {const prev=ACT.mode;ACT.mode=function(v){if(!S.r1)return prev(v);S.mode=v;store.set('mode',v);renderTB();renderSB();if(S.route==='home')renderMain()}}
-{const prev=openConv;openConv=function(id,noHist){const c=CONVS.find(x=>x.id===id);if(c&&c.r1){S.conv=id;S.route='conv';S.mode='chat';S.r1Model=c.model||S.r1Model;if(!noHist)pushHist();closePop();renderAll();return}return prev(id,noHist)}}
+{const prev=openConv;openConv=function(id,noHist){const c=CONVS.find(x=>x.id===id);if(c&&c.r1){S.conv=id;S.route='conv';S.mode='chat';if(!noHist)pushHist();closePop();renderAll();return}return prev(id,noHist)}}
 
 /* =================================================================================================
    Compositor de R1: modelo, razonamiento (si el modelo lo admite), enviar / detener
    ================================================================================================= */
-const r1Cur=()=>{const c=S.route==='conv'?curConv():null;return mref((c&&c.r1&&c.model)||S.r1Model)};
+const r1Cur=()=>{const c=S.route==='conv'?curConv():null;return mref(S.r1Model)};
 function r1Composer(inConv,key){
   key=key||dk();const d=dr(key);const g=S.gens[key];const x=r1Cur();const m=x.m,p=x.p;
   const canRsn=m.caps.includes('reasoning');const ok=usable(p);
@@ -4099,11 +4107,11 @@ ACT.r1Rsn=()=>{S.rsnOn=!S.rsnOn;store.set('r1Rsn',S.rsnOn);refreshComposer()};
   const html=PROV.map(p=>{const st=PST[p.st];const ms=p.models.filter(m=>m.on);
     const head=`<div class="mdl-h">${ic(p.loc==='local'?'laptop':'cloud','xs')}<span>${esc(p.name)}</span><span class="grow"></span><span class="pv-st ${st[1]}"><i></i>${st[0]}</span></div>`;
     if(!ms.length)return head+`<div class="mi" aria-disabled="true" style="font-size:12.5px;color:var(--ink2)">${p.models.length?'Sin modelos habilitados':'Sin modelos descubiertos'}</div>`;
-    return head+ms.map(m=>{const ref=p.id+'/'+m.id,dis=!usable(p);return `<button class="mi" role="menuitemradio" aria-checked="${ref===cur}" ${dis?'aria-disabled="true"':''} data-act="r1Pick" data-v="${esc(ref)}"><span class="chkm" style="visibility:${ref===cur?'visible':'hidden'}">${ic('check','sm')}</span><span class="grow">${esc(m.name)}${ref===S.defModel?' <span class="pv-cap def">Predeterminado</span>':''}<span class="mdl-sub">contexto ${fmtCtx(m.ctx)}${m.caps.includes('reasoning')?' · razonamiento':''}</span></span></button>`}).join('')}).join('<div class="mdiv"></div>');
+    return head+ms.map(m=>{const ref=p.id+'/'+m.id,dis=!usable(p);return `<button class="mi" role="menuitemradio" aria-checked="${ref===cur}" ${dis?'aria-disabled="true"':''} data-act="r1Pick" data-v="${esc(ref)}"><span class="chkm" style="visibility:${ref===cur?'visible':'hidden'}">${ic('check','sm')}</span><span class="grow">${esc(m.name)}<span class="mdl-sub">contexto ${fmtCtx(m.ctx)}${m.caps.includes('reasoning')?' · razonamiento':''}</span></span></button>`}).join('')}).join('<div class="mdiv"></div>');
   openPop(el,html+`<div class="mdiv"></div>${mi('sliders','Proveedores y modelos…','openSettings','providers')}`,{w:320,above:true});
 }}
-ACT.r1Pick=v=>{const x=mref(v);if(!usable(x.p)){toast(`${x.p.name}: ${PST[x.p.st][0].toLowerCase()}. Revisá el proveedor.`,{icon:'alert',action:'Abrir',onAction:()=>openSettings('providers')});return}
-  const c=S.route==='conv'?curConv():null;if(c&&c.r1)c.model=v;S.r1Model=v;store.set('r1Model',v);closePop();refreshComposer();toast(`Modelo: ${x.m.name}`,{icon:x.p.loc==='local'?'laptop':'cloud',ms:1500})};
+ACT.r1Pick=v=>{if(v===S.r1Model){closePop();return} /* el modelo en uso no se vuelve a seleccionar */const x=mref(v);if(!usable(x.p)){toast(`${x.p.name}: ${PST[x.p.st][0].toLowerCase()}. Revisá el proveedor.`,{icon:'alert',action:'Abrir',onAction:()=>openSettings('providers')});return}
+  const c=S.route==='conv'?curConv():null;S.r1Model=v;store.set('r1Model',v);closePop();refreshComposer();toast(`Modelo: ${x.m.name}`,{icon:x.p.loc==='local'?'laptop':'cloud',ms:1500})};
 ACT.openSettings=v=>openSettings(v||undefined);
 
 /* =================================================================================================
@@ -4149,7 +4157,7 @@ ACT.r1OpenProv=v=>{S.pv.view='detail';S.pv.id=v;S.setCat='providers';openSetting
 
 /* Generación simulada de R1: razonamiento en vivo → texto → código → métricas */
 function streamR1(convId,prompt){
-  const c=convById(convId);const x=mref(c.model||S.r1Model);const withRsn=x.m.caps.includes('reasoning')&&S.rsnOn;
+  const c=convById(convId);const x=mref(S.r1Model);const withRsn=x.m.caps.includes('reasoning')&&S.rsnOn;
   const msg={r:'a',r1:true,model:x.ref,key:'r'+Date.now().toString(36),live:true,blocks:[]};
   (S.extra[convId]=S.extra[convId]||[]).push(msg);c.ts=Date.now();
   const g=S.gens[convId]={id:convId,st:'run',msg,t:new Set(),prompt,model:'qwen4',started:Date.now(),title:c.title,speed:1,r1:true};
@@ -4189,7 +4197,7 @@ ACT.r1Regen=v=>{const c=curConv();if(!c)return;const L=S.extra[c.id]||[];const i
    Buscador global (Ctrl+K o Buscar): modal sobre la pantalla actual
    ================================================================================================= */
 const GS_CATS=[['all','Todo',null,'R1'],['convs','Conversaciones','chat','R1'],['projects','Proyectos','projects','R2'],['artifacts','Artefactos','artifacts','R10'],['code','Code','modeCode','R9'],['tasks','Tareas programadas','tasks','R12']];
-S.gs={cat:'all',q:'',sel:0,demo:'normal',recent:store.get('gsRecent',['r1-a','r1-b'])};
+S.gs={cat:'all',q:'',sel:0,demo:'normal'};
 function gsData(){
   const convs=(S.r1?R1_CONVS():CONVS).map(c=>{const msgs=allMsgs(c).filter(m=>m.r==='u'||m.r==='a');
     const text=msgs.map(m=>m.r==='u'?m.text:(m.blocks||[]).map(b=>b.k==='md'?strip(b.html):b.k==='code'?b.src:'').join(' ')).join(' \n ');
@@ -4218,7 +4226,7 @@ function gsDraw(){
   if(S.gs.demo==='error'){box.innerHTML=`<div class="gs-empty" role="alert">${ill10('search')}<b>No se pudo buscar</b><span>El índice de búsqueda no respondió. Tus conversaciones no se modificaron.</span><div class="row"><button class="btn sec sm" data-act="gsDemo" data-v="normal">${ic('refresh','xs')}Reintentar</button></div></div>`;return}
   const convAll=S.gs.demo==='empty'?[]:data.filter(r=>r.cat==='convs');
   if(!q){
-    if(cat==='all'||cat==='convs'){const rec=S.gs.recent.map(id=>convAll.find(r=>r.id===id)).filter(Boolean);const more=convAll.filter(r=>!S.gs.recent.includes(r.id)).sort((a,b)=>b.when-a.when);const L=rec.concat(more).slice(0,cat==='all'?5:20);if(L.length)groups.push(['Recientes',L])}
+    if(cat==='all'||cat==='convs'){/* R1: «Recientes» = conversaciones ordenadas por última actividad (dato existente). El buscador no guarda historial propio ni excluye conversaciones abiertas antes. */const L=convAll.slice().sort((a,b)=>b.when-a.when).slice(0,cat==='all'?5:20);if(L.length)groups.push(['Recientes',L])}
     else{const L=data.filter(r=>r.cat===cat).slice(0,20);if(L.length)groups.push([GS_CATS.find(c=>c[0]===cat)[1],L])}
     if(cat==='all')groups.push(['Acciones rápidas',GS_ACTIONS().map(a=>({cat:'act',id:a[4],title:a[1],icon:a[0],kbd:a[2]?`<span class="kbd">${a[2]}</span>`:'',act:a[3],v:a[4]}))]);
   }else{
@@ -4269,11 +4277,10 @@ function openGS(){
 }
 function gsSyncCats(){$$('.gs-cat').forEach(b=>{const on=b.dataset.v===S.gs.cat;b.setAttribute('aria-selected',on);b.tabIndex=on?0:-1})}
 const gsClose=()=>{closeDlg(true)};
-const gsRemember=id=>{S.gs.recent=[id].concat(S.gs.recent.filter(x=>x!==id)).slice(0,5);store.set('gsRecent',S.gs.recent)};
 ACT.gsCat=v=>{S.gs.cat=v;S.gs.sel=0;gsSyncCats();gsDraw();$('#gsIn').focus()};
 ACT.gsClear=()=>{const i=$('#gsIn');i.value='';S.gs.q='';$('#gsClr').hidden=true;gsDraw();i.focus()};
 ACT.gsDemo=v=>{S.gs.demo=v;$('#gsDemo').value=v;gsDraw()};
-ACT.gsOpenConv=v=>{gsRemember(v);gsClose();openConv(v)};
+ACT.gsOpenConv=v=>{gsClose();openConv(v)};
 ACT.gsGo=v=>{gsClose();const [a,b]=v.split(':');if(a==='go')go(b);else if(ACT[a])ACT[a](b)};
 ACT.gsAct=v=>{gsClose();if(v==='newChat')newChat();else if(v==='settings')openSettings();else if(v==='providers')openSettings('providers');else if(v==='theme')ACT.cycleTheme();else if(v==='task'&&ACT.newTask)ACT.newTask();else if(v==='agent'&&ACT.editAgent)ACT.editAgent('new')};
 openPalette=openGS;ACT.palette=openGS;
@@ -4303,9 +4310,9 @@ function pvList(){
     <div class="empty" style="padding:32px 12px">${ill10('connectors')}<p style="margin:4px 0 2px;color:var(--ink);font-weight:500">Todavía no hay proveedores</p><p style="margin:0 0 12px;max-width:420px">Conectá un servidor local, como Basalt, o un proveedor en la nube con tu clave de API. Sin GPU, la app funciona solo con la nube.</p><button class="btn pri" data-act="pvAdd">${ic('plus','xs')}Agregar proveedor</button></div>`;
   return `<div class="pv-top"><h3 class="set-cat-title">Proveedores y modelos</h3><span class="grow"></span><button class="btn sec sm" data-act="pvAdd">${ic('plus','xs')}Agregar proveedor</button></div>
    <p class="set-row-desc" style="margin:0 0 6px">Un proveedor es el servicio que atiende los pedidos: un servidor local en esta computadora o una API en la nube. Cada proveedor ofrece sus modelos.</p>
-   <section class="set-section" aria-labelledby="pvDefH"><h4 class="set-section-title" id="pvDefH">Modelo predeterminado</h4>
-    ${apRow('row-def','Para conversaciones nuevas','Cada conversación recuerda el modelo con el que se usó por última vez.',`<select class="sel" id="pvDef" data-pv="def" style="width:min(280px,100%)">${PROV.map(p=>`<optgroup label="${esc(p.name)}${usable(p)?'':' · '+PST[p.st][0].toLowerCase()}">${p.models.filter(m=>m.on).map(m=>`<option value="${p.id}/${m.id}" ${p.id+'/'+m.id===S.defModel?'selected':''} ${usable(p)?'':'disabled'}>${esc(m.name)}</option>`).join('')}</optgroup>`).join('')}</select>`,'pvDef')}
-    ${usable(def.p)?'':`<div class="pv-note err">${ic('alert','sm')}<span>El modelo predeterminado no está disponible porque ${esc(def.p.name)} está ${PST[def.p.st][0].toLowerCase()}. Las conversaciones nuevas pedirán elegir otro.</span></div>`}
+   <section class="set-section" aria-labelledby="pvDefH"><h4 class="set-section-title" id="pvDefH">Modelo</h4>
+    ${apRow('row-def','Modelo en uso','Es el que usa el composer. Se recuerda al reiniciar; elegirlo acá o en el composer es lo mismo. Cada respuesta registra el modelo con que se generó.',`<select class="sel" id="pvDef" data-pv="def" style="width:min(280px,100%)">${PROV.map(p=>`<optgroup label="${esc(p.name)}${usable(p)?'':' · '+PST[p.st][0].toLowerCase()}">${p.models.filter(m=>m.on).map(m=>`<option value="${p.id}/${m.id}" ${p.id+'/'+m.id===S.defModel?'selected':''} ${usable(p)?'':'disabled'}>${esc(m.name)}</option>`).join('')}</optgroup>`).join('')}</select>`,'pvDef')}
+    ${usable(def.p)?'':`<div class="pv-note err">${ic('alert','sm')}<span>El modelo en uso no está disponible porque ${esc(def.p.name)} está ${PST[def.p.st][0].toLowerCase()}. Elegí otro para seguir conversando.</span></div>`}
    </section>
    <section class="set-section" aria-labelledby="pvListH"><h4 class="set-section-title" id="pvListH">Proveedores</h4>
     <div class="pv-list" role="list">${L.map(p=>`<button class="pv-item" role="listitem" data-act="pvOpen" data-v="${p.id}" aria-label="${esc(p.name)}, ${PST[p.st][0]}">${pvTile(p)}<span class="tx"><span class="t">${esc(p.name)}</span><span class="s">${p.loc==='local'?'Local':'Nube'} · ${esc(p.proto)} · ${p.models.length?p.models.filter(m=>m.on).length+' de '+p.models.length+' modelos':'sin modelos'}</span></span>${pvSt(p)}${ic('chevR','sm')}</button>`).join('')}</div>
@@ -4316,19 +4323,20 @@ function pvList(){
 const pvDemoSel=()=>`<div class="pv-demo">Estado (prototipo)<select class="sel" data-pv="demo" aria-label="Estado de demostración">${[['normal','Normal'],['loading','Cargando'],['empty','Sin proveedores']].map(o=>`<option value="${o[0]}" ${S.pv.demo===o[0]?'selected':''}>${o[1]}</option>`).join('')}</select></div>`;
 function pvModelRows(p){const q=(S.pv.q||'').toLowerCase();const L=p.models.filter(m=>!q||m.name.toLowerCase().includes(q)||m.id.includes(q));
   if(S.pv.disc==='run')return '<div class="pv-skel"></div>'.repeat(3);
-  if(!p.models.length)return `<div class="pv-note">${ic('info','sm')}<span>${p.st==='ok'?'El proveedor no informó modelos.':'No se pudieron descubrir modelos porque el proveedor no responde.'} Podés agregar un modelo por su identificador.<span class="act"><button class="btn sec sm" data-act="pvAddModel" data-v="${p.id}">${ic('plus','xs')}Agregar modelo por ID</button></span></span></div>`;
+  if(!p.models.length)return `<div class="pv-note">${ic('info','sm')}<span>${p.st==='ok'?'Todavía no hay modelos. Descubrilos o agregá uno por su identificador.':p.st==='unv'?'Los modelos se descubren después de una prueba de conexión correcta.':'No se pueden descubrir modelos mientras el proveedor no responda.'}<span class="act"><button class="btn sec sm" data-act="pvAddModel" data-v="${p.id}">${ic('plus','xs')}Agregar modelo por ID</button></span></span></div>`;
   if(!L.length)return `<p class="muted" style="font-size:12.5px;padding:10px 4px">Ningún modelo coincide con «${esc(S.pv.q)}».</p>`;
   return L.map(m=>{const ref=p.id+'/'+m.id;return `<div class="pv-m ${m.on?'':'dim'}">
-    <span class="tx"><span class="t">${esc(m.name)}${ref===S.defModel?'<span class="pv-cap def">Predeterminado</span>':''}${m.isNew?'<span class="pv-cap new">Nuevo</span>':''}${m.caps.includes('reasoning')?`<span class="pv-cap">${ic('bulb')}Razonamiento</span>`:''}${m.caps.includes('vision')?`<span class="pv-cap">${ic('eye')}Visión</span>`:''}${m.caps.includes('tools')?`<span class="pv-cap">${ic('tools')}Herramientas</span>`:''}</span><span class="s">${esc(m.id)} · contexto ${fmtCtx(m.ctx)} · salida ${fmtCtx(m.out)}</span></span>
+    <span class="tx"><span class="t">${esc(m.name)}${ref===S.defModel?'<span class="pv-cap def">En uso</span>':''}${m.isNew?'<span class="pv-cap new">Nuevo</span>':''}${m.caps.includes('reasoning')?`<span class="pv-cap">${ic('bulb')}Razonamiento</span>`:''}${m.caps.includes('vision')?`<span class="pv-cap">${ic('eye')}Visión</span>`:''}${m.caps.includes('tools')?`<span class="pv-cap">${ic('tools')}Herramientas</span>`:''}</span><span class="s">${esc(m.id)} · contexto ${fmtCtx(m.ctx)} · salida ${fmtCtx(m.out)}</span></span>
     <button class="btn ghost sm" data-act="pvModel" data-v="${p.id}|${esc(m.id)}" aria-label="Ajustes de ${esc(m.name)}">Ajustes</button>
-    <button class="sw ${m.on?'on':''}" role="switch" aria-checked="${m.on}" aria-label="Mostrar ${esc(m.name)} en el selector" data-act="pvToggleModel" data-v="${p.id}|${esc(m.id)}" ${ref===S.defModel?'disabled data-tip="Es el predeterminado: elegí otro antes de ocultarlo"':''}></button></div>`}).join('')}
+    <button class="sw ${m.on?'on':''}" role="switch" aria-checked="${m.on}" aria-label="Mostrar ${esc(m.name)} en el selector" data-act="pvToggleModel" data-v="${p.id}|${esc(m.id)}" ${ref===S.defModel?'disabled data-tip="Es el modelo en uso: elegí otro antes de ocultarlo"':''}></button></div>`}).join('')}
 function pvDetail(){
   const p=PROV.find(x=>x.id===S.pv.id);if(!p){S.pv.view='list';return pvList()}
   const err=PERR[p.st];const test=S.pv.test;
   return `<button class="pv-back" data-act="pvBack">${ic('chevL','sm')}Proveedores</button>
    <div class="pv-top"><span class="tile pv-tile">${ic(p.loc==='local'?'laptop':p.type==='remote'?'server':'cloud')}</span><h3 class="set-cat-title">${esc(p.name)}</h3>${pvSt(p)}<span class="grow"></span><button class="btn sec sm" data-act="pvTest" data-v="${p.id}" ${S.pv.testing?'disabled':''}>${ic('pulse','xs')}Probar conexión</button><button class="ib sm" data-act="pvMore" data-v="${p.id}" aria-haspopup="menu" aria-label="Más acciones" data-tip="Más acciones">${ic('more','sm')}</button></div>
    ${S.pv.testing===p.id?`<div class="pv-note" role="status"><span class="spin" style="width:14px;height:14px;border-width:1.5px"></span><span>Verificando la conexión con ${esc(p.name)}…</span></div>`
-     :test==='ok'?`<div class="pv-note ok" role="status">${ic('check','sm')}<span><b>Conexión correcta.</b> Respondió en ${nf(p.lat||0)} ms y ofrece ${p.models.length} modelo${p.models.length===1?'':'s'}.</span></div>`
+     :test==='ok'?`<div class="pv-note ok" role="status">${ic('check','sm')}<span><b>Conexión correcta.</b> Respondió en ${nf(p.lat||0)} ms.${p.models.length?` Ofrece ${p.models.length} modelo${p.models.length===1?'':'s'}.`:' Ya podés descubrir sus modelos.'}</span>${p.models.length?'':`<span class="grow"></span><button class="btn sec sm" data-act="pvDiscover" data-v="${p.id}">${ic('refresh','xs')}Descubrir modelos</button>`}</div>`
+     :p.st==='unv'?`<div class="pv-note info" role="status">${ic('info','sm')}<div><b>Sin verificar.</b> La configuración está guardada, pero todavía no hubo una prueba correcta. Probá la conexión cuando el servicio esté disponible; después podrás descubrir sus modelos.<div class="act"><button class="btn sec sm" data-act="pvTest" data-v="${p.id}">${ic('pulse','xs')}Probar conexión</button></div></div></div>`
      :err?`<div class="pv-note err" role="alert">${ic('alert','sm')}<div><b>${err.t}</b> <span class="mono" style="font-size:11px;opacity:.8">${err.code}</span><br>${err.b}<div class="act">${err.a.map(a=>`<button class="btn sec sm" data-act="${a[1]}" data-v="${p.id}">${a[0]}</button>`).join('')}<button class="btn ghost sm" data-act="pvTest" data-v="${p.id}">Reintentar</button></div></div></div>`:''}
    <section class="set-section" aria-labelledby="pvConnH"><div class="pv-sec"><h4 id="pvConnH">Conexión</h4><span class="hint">Parámetros del proveedor: valen para todos sus modelos</span><span class="grow"></span><button class="btn ghost sm" data-act="pvEdit" data-v="${p.id}">${ic('edit','xs')}Editar</button></div>
     <div class="pv-kv"><div>Ubicación</div><div>${p.loc==='local'?ic('laptop','xs')+'Esta computadora':ic('cloud','xs')+'Nube'}</div>
@@ -4337,9 +4345,9 @@ function pvDetail(){
      <div>Clave de API</div><div>${p.key?`<span class="mono">••••••••${esc(p.key)}</span>${ic('lock','xs')}<span class="muted" style="font-size:12px">Guardada cifrada en este equipo</span>`:'<span class="muted">No requiere</span>'}</div>
      <div>Tiempo de espera</div><div>${p.params.timeout} s</div>
      <div>Reintentos automáticos</div><div>${p.params.retries}</div>
-     <div>Última verificación</div><div class="muted">${rel(p.checked)}${p.lat!=null?' · '+nf(p.lat)+' ms':''}</div></div></section>
-   <section class="set-section" aria-labelledby="pvModH"><div class="pv-sec"><h4 id="pvModH">Modelos <span class="muted" style="font-weight:400">${p.models.length}</span></h4><span class="hint">Los ocultos no aparecen en el selector</span><span class="grow"></span>${p.models.length>6?`<input class="inp pv-filter" id="pvFilter" type="search" placeholder="Filtrar modelos" aria-label="Filtrar modelos" value="${esc(S.pv.q)}">`:''}<button class="btn ghost sm" data-act="pvDiscover" data-v="${p.id}" ${S.pv.disc==='run'||!usable(p)?'disabled':''} data-tip="${usable(p)?'Volver a consultar la lista de modelos':'El proveedor no responde'}">${S.pv.disc==='run'?'<span class="spin" style="width:12px;height:12px;border-width:1.5px"></span>Descubriendo…':ic('refresh','xs')+'Descubrir modelos'}</button></div>
-    ${S.pv.disc==='done'?`<div class="pv-note ok" role="status">${ic('check','sm')}<span>Lista actualizada: ${p.models.length} modelos, ninguno nuevo.</span></div>`:''}
+     <div>Última verificación</div><div class="muted">${p.checked?rel(p.checked)+(p.lat!=null?' · '+nf(p.lat)+' ms':''):'Nunca'}</div></div></section>
+   <section class="set-section" aria-labelledby="pvModH"><div class="pv-sec"><h4 id="pvModH">Modelos <span class="muted" style="font-weight:400">${p.models.length}</span></h4><span class="hint">Los ocultos no aparecen en el selector</span><span class="grow"></span>${p.models.length>6?`<input class="inp pv-filter" id="pvFilter" type="search" placeholder="Filtrar modelos" aria-label="Filtrar modelos" value="${esc(S.pv.q)}">`:''}<button class="btn ghost sm" data-act="pvDiscover" data-v="${p.id}" ${S.pv.disc==='run'||!usable(p)?'disabled':''} data-tip="${usable(p)?'Volver a consultar la lista de modelos':'Disponible cuando la conexión sea correcta'}">${S.pv.disc==='run'?'<span class="spin" style="width:12px;height:12px;border-width:1.5px"></span>Descubriendo…':ic('refresh','xs')+'Descubrir modelos'}</button></div>
+    ${S.pv.disc==='done'?`<div class="pv-note ok" role="status">${ic('check','sm')}<span>Lista actualizada: ${p.models.length} modelo${p.models.length===1?'':'s'}, ${S.pv.discNew?S.pv.discNew+' nuevo'+(S.pv.discNew===1?'':'s'):'ninguno nuevo'}.</span></div>`:''}
     <div id="pvMList">${pvModelRows(p)}</div>
     ${p.models.length?`<div class="pv-acts"><button class="btn ghost sm" data-act="pvAddModel" data-v="${p.id}">${ic('plus','xs')}Agregar modelo por ID</button></div>`:''}</section>
    ${S.r1?'':`<div class="pv-proj"><h4>${ic('info','xs')}Proyectado · prototipo</h4>${srow('Solicitudes simultáneas','Límite y cola propios del proveedor (R6)','<span class="tag dash">R6</span>')}${srow('Costo estimado','Precio por token y gasto acumulado (R6)','<span class="tag dash">R6</span>')}${p.type==='openrouter'?srow('Proveedores finales permitidos','Restringir quién atiende las solicitudes en OpenRouter','<span class="tag dash">Pendiente</span>'):''}${p.loc==='local'?srow('Métricas del motor','VRAM, RAM, tokens/s y cola en vivo (R6)','<span class="tag dash">R6</span>'):''}</div>`}`;
@@ -4349,7 +4357,7 @@ function pvModel(){
   const ref=p.id+'/'+m.id,P=m.p;
   const fld=(id,lab,desc,ctl)=>`<div class="pv-f"><label for="${id}">${lab}</label><div class="ctl">${ctl}</div>${desc?`<span class="d">${desc}</span>`:''}</div>`;
   return `<button class="pv-back" data-act="pvBackDetail">${ic('chevL','sm')}${esc(p.name)}</button>
-   <div class="pv-top"><h3 class="set-cat-title">${esc(m.name)}</h3>${ref===S.defModel?'<span class="pv-cap def">Predeterminado</span>':''}<span class="grow"></span>${ref===S.defModel?'':`<button class="btn sec sm" data-act="pvSetDef" data-v="${esc(ref)}" ${usable(p)?'':'disabled'}>Usar como predeterminado</button>`}</div>
+   <div class="pv-top"><h3 class="set-cat-title">${esc(m.name)}</h3>${ref===S.defModel?'<span class="pv-cap def">En uso</span>':''}<span class="grow"></span>${ref===S.defModel?'':`<button class="btn sec sm" data-act="pvSetDef" data-v="${esc(ref)}" ${usable(p)?'':'disabled'}>Usar este modelo</button>`}</div>
    <p class="mono muted" style="font-size:12px;margin:0 0 6px">${esc(p.id)} / ${esc(m.id)}</p>
    <section class="set-section" aria-labelledby="pmInfoH"><div class="pv-sec"><h4 id="pmInfoH">Información descubierta</h4><span class="hint">Fuente: ${m.src==='engine_props'?'propiedades del motor':m.src==='provider_api'?'API del proveedor':'catálogo'}</span></div>
     <div class="pv-kv"><div>Ventana de contexto</div><div>${m.ctx?nf(m.ctx)+' tokens':'Desconocida · se usa una política conservadora'}</div><div>Salida máxima</div><div>${m.out?nf(m.out)+' tokens':'Desconocida'}</div><div>Capacidades</div><div style="flex-wrap:wrap">${m.caps.length?m.caps.map(c=>`<span class="pv-cap">${ic({reasoning:'bulb',vision:'eye',tools:'tools'}[c]||'info')}${{reasoning:'Razonamiento',vision:'Visión',tools:'Herramientas'}[c]||c}</span>`).join(' '):'<span class="muted">Solo texto</span>'}</div></div></section>
@@ -4375,15 +4383,16 @@ function pvAdd(){
   return `<button class="pv-back" data-act="pvAddBack">${ic('chevL','sm')}Tipo de proveedor</button><div class="pv-top"><span class="tile" style="width:30px;height:30px;border-radius:8px;display:grid;place-items:center;background:var(--line2);color:var(--ink2)">${ic(T[1],'sm')}</span><h3 class="set-cat-title">${T[2]}</h3></div>
    <div class="pv-form">
     <div class="pv-f"><label for="paName">Nombre</label><div class="ctl"><input class="inp" id="paName" value="${T[0]==='compat'?'':esc(T[2])}" placeholder="${T[0]==='compat'?'Por ejemplo, Basalt':''}"></div></div>
-    <div class="pv-f"><label for="paUrl">URL base</label><div class="ctl"><input class="inp mono" id="paUrl" value="${esc(T[4])}" spellcheck="false"></div>${T[0]==='compat'?'<span class="d">Basalt usa el puerto 8080; Ollama, 11434; llama.cpp, 8080 u 8081.</span>':''}</div>
+    <div class="pv-f"><label for="paUrl">URL base</label><div class="ctl"><input class="inp mono" id="paUrl" value="${esc(T[4])}" spellcheck="false" aria-describedby="paUrlE"></div><span class="d err-t" id="paUrlE" hidden></span>${T[0]==='compat'?'<span class="d">Basalt usa el puerto 8080; Ollama, 11434; llama.cpp, 8080 u 8081.</span>':''}</div>
     <div class="pv-f"><label for="paProto">Protocolo</label><div class="ctl"><select class="sel" id="paProto" style="width:220px">${['OpenAI-compatible','Anthropic Messages','OpenAI Responses'].map(o=>`<option ${o===T[5]?'selected':''}>${o}</option>`).join('')}</select></div></div>
-    <div class="pv-f"><label for="paKey">Clave de API${T[6]?'':' <span class="muted">(opcional)</span>'}</label><div class="ctl"><input class="inp mono" id="paKey" type="${S.pv.reveal?'text':'password'}" autocomplete="off" spellcheck="false" placeholder="${T[6]?'Pegá tu clave':'Solo si el servidor la pide'}"><button class="ib sm" data-act="pvReveal" aria-pressed="${S.pv.reveal}" aria-label="${S.pv.reveal?'Ocultar la clave':'Mostrar la clave'}" data-tip="${S.pv.reveal?'Ocultar':'Mostrar'}">${ic('eye','sm')}</button></div><span class="d">${ic('lock','xs')} Se guarda cifrada con el almacén seguro de Windows y nunca se muestra completa.</span></div>
+    <div class="pv-f"><label for="paKey">Clave de API${T[6]?'':' <span class="muted">(opcional)</span>'}</label><div class="ctl"><input class="inp mono" id="paKey" type="${S.pv.reveal?'text':'password'}" autocomplete="off" spellcheck="false" aria-describedby="paKeyE" placeholder="${T[6]?'Pegá tu clave':'Solo si el servidor la pide'}"><button class="ib sm" data-act="pvReveal" aria-pressed="${S.pv.reveal}" aria-label="${S.pv.reveal?'Ocultar la clave':'Mostrar la clave'}" data-tip="${S.pv.reveal?'Ocultar':'Mostrar'}">${ic('eye','sm')}</button></div><span class="d">${ic('lock','xs')} Se guarda cifrada con el almacén seguro de Windows y nunca se muestra completa.</span><span class="d err-t" id="paKeyE" hidden></span></div>
    </div>
    ${t==='run'?`<div class="pv-note" role="status"><span class="spin" style="width:14px;height:14px;border-width:1.5px"></span><span>Probando la conexión…</span></div>`
      :t==='ok'?`<div class="pv-note ok" role="status">${ic('check','sm')}<span><b>Conexión correcta.</b> Se encontraron ${T[0]==='compat'?1:12} modelos. Podés elegir cuáles mostrar después de guardar.</span></div>`
      :t==='err'?`<div class="pv-note err" role="alert">${ic('alert','sm')}<span><b>${T[6]?PERR.auth.t:PERR.conn.t}</b> <span class="mono" style="font-size:11px">${T[6]?'AUTH_INVALID':'CONNECTIVITY'}</span><br>${T[6]?PERR.auth.b:PERR.conn.b}</span></div>`:''}
-   <div class="pv-acts"><button class="btn sec" data-act="pvAddTest" ${t==='run'?'disabled':''}>${ic('pulse','xs')}Probar conexión</button><span class="grow"></span><button class="btn ghost" data-act="pvBack">Cancelar</button><button class="btn pri" data-act="pvAddSave" ${t==='ok'?'':'disabled data-tip="Probá la conexión antes de guardar"'}>Guardar proveedor</button></div>
-   <p class="note" style="margin-top:8px">${ic('info','xs')}Prototipo: «Probar conexión» alterna entre éxito y error para mostrar ambos estados.</p>`;
+   <div class="pv-acts">${S.r1?`<button class="btn sec" disabled aria-describedby="paTestN" data-tip="Disponible después de guardar">${ic('pulse','xs')}Probar conexión</button>`:`<button class="btn sec" data-act="pvAddTest" ${t==='run'?'disabled':''}>${ic('pulse','xs')}Probar conexión</button>`}<span class="grow"></span><button class="btn ghost" data-act="pvBack">Cancelar</button><button class="btn pri" data-act="pvAddSave">Guardar proveedor</button></div>
+   <p class="note" style="margin-top:8px">${ic('info','xs')}Podés guardar sin probar o aunque el servicio no responda (por ejemplo, un motor local que todavía no iniciaste): queda «Sin verificar» o con su error hasta la próxima prueba correcta. Las reglas de seguridad de la URL y la clave se aplican siempre.</p>
+   ${S.r1?`<p class="note" id="paTestN" style="margin-top:4px">${ic('info','xs')}La prueba de conexión se hace sobre el proveedor guardado: guardalo y probalo desde su detalle.</p>`:`<p class="note" style="margin-top:4px">${ic('info','xs')}Prototipo: «Probar conexión» alterna entre éxito y error para mostrar ambos estados.</p>`}`;
 }
 function pvBody(){return {list:pvList,detail:pvDetail,model:pvModel,add:pvAdd}[S.pv.view]()}
 const pvRender=keep=>{renderSetPanel(keep);const b=$('#setPanel');if(b&&!keep){const f=b.querySelector('.pv-back,h3');if(f&&f.focus&&f.matches('button'))f.focus()}};
@@ -4397,14 +4406,28 @@ Object.assign(ACT,{
  pvReveal:()=>{const k=$('#paKey');const val=k?k.value:'';S.pv.reveal=!S.pv.reveal;pvRender(true);const n=$('#paKey');if(n){n.value=val}const b=$('[data-act=pvReveal]');if(b)b.focus()},
  pvAddTest:()=>{const keep={n:$('#paName')?.value,u:$('#paUrl')?.value,k:$('#paKey')?.value};S.pv.test='run';pvRender(true);restore();setTimeout(()=>{S.pv._alt=!S.pv._alt;S.pv.test=S.pv._alt?'ok':'err';if(S.setCat==='providers'&&S.pv.view==='add'){pvRender(true);restore()}},900);
    function restore(){const a=$('#paName'),b=$('#paUrl'),c=$('#paKey');if(a&&keep.n!=null)a.value=keep.n;if(b&&keep.u!=null)b.value=keep.u;if(c&&keep.k!=null)c.value=keep.k}},
- pvAddSave:()=>{const T=TYPES.find(x=>x[0]===S.pv.type);const name=($('#paName')?.value||T[2]).trim()||T[2];const id='p'+Date.now().toString(36);
-   PROV.push({id,name,loc:T[0]==='compat'?'local':'cloud',type:T[0],proto:$('#paProto')?.value||T[5],url:$('#paUrl')?.value||T[4],key:T[6]?'a1b2':null,st:'ok',lat:140,checked:Date.now(),params:{timeout:60,retries:2},models:[{id:'model-1',name:'Modelo descubierto',ctx:131072,out:8192,caps:[],on:true,isNew:true,src:'provider_api',p:{temp:0.7,topp:1,maxt:4096,rsn:false}}]});
-   S.pv={...S.pv,view:'detail',id,type:null,test:'idle'};pvRender();toast(`${name} agregado`,{icon:'check'})},
- pvTest:v=>{S.pv.testing=v;S.pv.test='idle';pvRender(true);setTimeout(()=>{S.pv.testing=null;const p=PROV.find(x=>x.id===v);if(p){p.checked=Date.now();S.pv.test=p.st==='ok'?'ok':'idle'}if(S.setCat==='providers')pvRender(true);renderSB()},1100)},
- pvDiscover:v=>{S.pv.disc='run';pvRender(true);setTimeout(()=>{S.pv.disc='done';if(S.setCat==='providers')pvRender(true)},1200)},
+ pvAddSave:()=>{const T=TYPES.find(x=>x[0]===S.pv.type);
+   /* Validación local: solo formato. La disponibilidad del servicio no bloquea el guardado. */
+   const u=$('#paUrl'),k=$('#paKey');const url=(u?.value||'').trim(),key=(k?.value||'').trim();let bad=null;
+   const setE=(inp,id,msg)=>{const e=$('#'+id);if(!inp||!e)return;inp.setAttribute('aria-invalid',msg?'true':'false');e.hidden=!msg;e.textContent=msg||'';if(msg&&!bad)bad=inp};
+   /* Mismas reglas que el contrato (providerBaseUrlSchema + isSecureEndpoint): URL http(s) absoluta, sin usuario, contraseña, consulta ni fragmento; con clave, HTTPS salvo loopback. */
+   let pu=null;try{pu=new URL(url);if(pu.protocol!=='http:'&&pu.protocol!=='https:')pu=null}catch(e){pu=null}
+   const loop=pu?(h=>h==='localhost'||h==='::1'||/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h))(pu.hostname.toLowerCase().replace(/^\[|\]$/g,'')):false;
+   const withKey=!!key||!!T[6];
+   setE(u,'paUrlE',!pu?'Escribí una URL que empiece con http:// o https://.':(pu.username||pu.password||pu.search||pu.hash)?'La URL no puede incluir usuario, contraseña, parámetros ni fragmento.':(withKey&&pu.protocol==='http:'&&!loop)?'Con una clave de API, la URL debe usar https://. http:// solo se admite en este equipo (localhost, 127.0.0.1 o ::1).':'');
+   setE(k,'paKeyE',T[6]&&!key?'Este proveedor necesita una clave de API.':key.length>512?'La clave no puede superar los 512 caracteres.':'');
+   if(bad){bad.focus();return}
+   const dn=(typeof LANG!=='undefined'&&LANG==='en'&&EN[T[2]])||T[2];const name=($('#paName')?.value||'').trim()||dn;const id='p'+Date.now().toString(36);const t=S.pv.test;
+   const st=t==='ok'?'ok':t==='err'?(T[6]?'auth':'conn'):'unv';
+   PROV.push({id,name,loc:T[0]==='compat'?'local':T[0]==='remote'?'remote':'cloud',type:T[0],proto:$('#paProto')?.value||T[5],url,key:key?key.slice(-4):null,st,lat:st==='ok'?140:null,checked:st==='unv'?null:Date.now(),params:{timeout:60,retries:2},models:[]});
+   if(k)k.value='';
+   S.pv={...S.pv,view:'detail',id,type:null,test:'idle',reveal:false};pvRender();
+   toast(st==='ok'?`${name} guardado. Ya podés descubrir sus modelos.`:st==='unv'?`${name} guardado sin verificar`:`${name} guardado con error de conexión`,{icon:st==='ok'?'check':'info'})},
+ pvTest:v=>{S.pv.testing=v;S.pv.test='idle';pvRender(true);setTimeout(()=>{S.pv.testing=null;const p=PROV.find(x=>x.id===v);if(p){p.checked=Date.now();if(p.st==='unv'){p.st='ok';p.lat=p.loc==='local'?12:180}S.pv.test=p.st==='ok'?'ok':'idle'}if(S.setCat==='providers')pvRender(true);renderSB()},1100)},
+ pvDiscover:v=>{const p=PROV.find(x=>x.id===v);if(!p||!usable(p))return;S.pv.disc='run';S.pv.test='idle';pvRender(true);setTimeout(()=>{S.pv.discNew=0;if(!p.models.length){p.models=[{id:'modelo-a',name:'Modelo A',ctx:131072,out:8192,caps:['reasoning'],on:true,isNew:true,src:p.loc==='local'?'engine_props':'provider_api',p:{temp:0.7,topp:1,maxt:4096,rsn:true}},{id:'modelo-b',name:'Modelo B',ctx:32768,out:4096,caps:[],on:true,isNew:true,src:p.loc==='local'?'engine_props':'provider_api',p:{temp:0.7,topp:1,maxt:2048,rsn:false}}];S.pv.discNew=2}S.pv.disc='done';if(S.setCat==='providers')pvRender(true)},1200)},
  pvToggleModel:v=>{const [pid,mid]=v.split('|');const m=PROV.find(x=>x.id===pid).models.find(x=>x.id===mid);m.on=!m.on;const L=$('#pvMList');if(L)L.innerHTML=pvModelRows(PROV.find(x=>x.id===pid));const b=$(`[data-act=pvToggleModel][data-v="${CSS.escape(v)}"]`);if(b)b.focus()},
  pvModel:v=>{const [pid,mid]=v.split('|');S.pv={...S.pv,view:'model',id:pid,mid};pvRender()},
- pvSetDef:v=>{S.defModel=v;store.set('r1Def',v);pvRender(true);toast('Modelo predeterminado actualizado',{icon:'check',ms:1500})},
+ pvSetDef:v=>{S.defModel=v;store.set('r1Model',v);pvRender(true);toast('Modelo en uso actualizado',{icon:'check',ms:1500})},
  pvSaveModel:()=>{const p=PROV.find(x=>x.id===S.pv.id),m=p.models.find(x=>x.id===S.pv.mid);const n=$('#pmName');if(n&&n.value.trim())m.name=n.value.trim();m.p.temp=+$('#pmTemp').value;m.p.topp=+$('#pmTopP').value;m.p.maxt=+$('#pmMax').value||m.p.maxt;toast('Parámetros del modelo guardados',{icon:'check',ms:1500});S.pv.view='detail';pvRender()},
  pvAddModel:v=>toast('Agregar modelo por ID: campo de identificador + «Probar» (ver la especificación)',{icon:'info'}),
  pvEdit:v=>{const p=PROV.find(x=>x.id===v);const T=TYPES.find(x=>x[0]===p.type)||TYPES[0];S.pv={...S.pv,view:'add',type:T[0],test:'idle',reveal:false};pvRender();setTimeout(()=>{$('#paName').value=p.name;$('#paUrl').value=p.url;$('#paProto').value=p.proto;const h=$('#setPanel h3');if(h)h.textContent='Editar '+p.name},0)},
@@ -4413,18 +4436,88 @@ Object.assign(ACT,{
  pvToggleProv:v=>{const p=PROV.find(x=>x.id===v);p.st=p.st==='off'?'ok':'off';pvRender(true)},
  pvDel:v=>{const p=PROV.find(x=>x.id===v);const n=CONVS.filter(c=>c.r1&&(c.model||'').startsWith(v+'/')).length;
    closePop();
-   const box=$('#setPanel');box.insertAdjacentHTML('afterbegin',`<div class="pv-note err" role="alertdialog" aria-labelledby="pvDelT" id="pvDelBox">${ic('trash','sm')}<div><b id="pvDelT">¿Eliminar ${esc(p.name)}?</b><br>Se borran su conexión y su clave guardada. ${n?`${n} conversación${n===1?' usa':'es usan'} sus modelos: se conservan, pero tendrás que elegir otro modelo para continuarlas.`:'Ninguna conversación usa sus modelos.'}<div class="act"><button class="btn danger sm" data-act="pvDelOk" data-v="${v}">Eliminar</button><button class="btn ghost sm" data-act="pvDelNo">Cancelar</button></div></div></div>`);box.scrollTop=0;$('#pvDelBox .btn.danger').focus()},
- pvDelOk:v=>{const i=PROV.findIndex(x=>x.id===v);const n=PROV[i].name;PROV.splice(i,1);if(S.defModel.startsWith(v+'/')){S.defModel=allModels()[0]?allModels()[0].ref:'';store.set('r1Def',S.defModel)}S.pv.view='list';pvRender();toast(`${n} eliminado`,{icon:'trash'})},
+   const box=$('#setPanel');box.insertAdjacentHTML('afterbegin',`<div class="pv-note err" role="alertdialog" aria-labelledby="pvDelT" id="pvDelBox">${ic('trash','sm')}<div><b id="pvDelT">¿Eliminar ${esc(p.name)}?</b><br>Se borran su conexión y su clave guardada. ${n?`${n} conversación${n===1?' tiene':'es tienen'} respuestas de sus modelos: el historial se conserva.`:'Ninguna conversación tiene respuestas de sus modelos.'}<div class="act"><button class="btn danger sm" data-act="pvDelOk" data-v="${v}">Eliminar</button><button class="btn ghost sm" data-act="pvDelNo">Cancelar</button></div></div></div>`);box.scrollTop=0;$('#pvDelBox .btn.danger').focus()},
+ pvDelOk:v=>{const i=PROV.findIndex(x=>x.id===v);const n=PROV[i].name;PROV.splice(i,1);if(S.defModel.startsWith(v+'/')){S.defModel=allModels()[0]?allModels()[0].ref:'';store.set('r1Model',S.defModel)}S.pv.view='list';pvRender();toast(`${n} eliminado`,{icon:'trash'})},
  pvDelNo:()=>{$('#pvDelBox')?.remove()}
 });
 document.addEventListener('change',e=>{const k=e.target.dataset&&e.target.dataset.pv;if(!k)return;
-  if(k==='def'){S.defModel=e.target.value;store.set('r1Def',S.defModel);pvRender(true);toast('Modelo predeterminado actualizado',{icon:'check',ms:1500})}
+  if(k==='def'){S.defModel=e.target.value;store.set('r1Model',S.defModel);pvRender(true);toast('Modelo en uso actualizado',{icon:'check',ms:1500})}
   if(k==='demo'){S.pv.demo=e.target.value;pvRender(true);const s=$('[data-pv=demo]');if(s)s.focus()}});
 /* Escape dentro de Configuración: primero vuelve un nivel en Proveedores */
 {const _cs=closeSettings;closeSettings=function(){const ev=window.event;
   if(ev&&ev.type==='keydown'&&ev.key==='Escape'&&S.setOpen&&S.setCat==='providers'&&S.pv&&S.pv.view!=='list'){
     if(S.pv.view==='model'){S.pv.view='detail';pvRender()}else ACT.pvBack();return}
   return _cs.apply(this,arguments)}}
+
+/* ================= V2.4 · Textos en inglés (es → en) ================= */
+Object.assign(EN,{
+/* Generales y header */
+'Vista R1 · implementado':'R1 view · implemented','Vista R1 activa. Volver a la vista proyectada':'R1 view active. Back to the projected view','Volver a la vista proyectada del prototipo':'Back to the projected view of the prototype','Vista R1 (solo lo implementado)':'R1 view (implemented only)','Desactivar para ver el producto proyectado':'Turn off to see the projected product','Distingue lo real de lo proyectado':'Separates what is real from what is projected','Vista R1: solo lo implementado en la aplicación real':'R1 view: only what the real app implements','Opciones del prototipo':'Prototype options','Implementado en R1':'Implemented in R1','Proyectado · prototipo':'Projected · prototype',
+'Generando':'Generating','Generando respuesta':'Generating a response','Renombrar':'Rename','Eliminar':'Delete','Renombrar conversación':'Rename conversation','Eliminar conversación':'Delete conversation','Atrás':'Back','Adelante':'Forward','Modo':'Mode',
+'¿Eliminar la conversación?':'Delete the conversation?','Conversación eliminada':'Conversation deleted','Todavía no hay conversaciones.':'No conversations yet.',
+'Los modos Work y Code se implementan en etapas posteriores. En R1 la conversación usa el modo Chat.':'Work and Code modes come in later stages. In R1, conversations use Chat mode.',
+'No hay modelos disponibles.':'No models available.','Agregá o reconectá un proveedor para empezar a conversar.':'Add or reconnect a provider to start a conversation.',
+/* Composer y mensajes */
+'Escribí un mensaje…':'Write a message…','El modelo no está disponible. Elegí otro o revisá el proveedor.':'The model is not available. Choose another or check the provider.','Razonar':'Reason','Razonamiento activado':'Reasoning on','Razonamiento desactivado':'Reasoning off','Razonamiento':'Reasoning','Razonamiento del modelo':'Model reasoning','Razonando…':'Reasoning…','Razonamiento interrumpido':'Reasoning interrupted',
+'Detener generación':'Stop generating','Generación detenida':'Generation stopped','Detuviste la generación. Se conservó la respuesta parcial.':'You stopped the generation. The partial response was kept.','Regenerar':'Regenerate','Reintentar':'Retry','Cambiar modelo':'Change model','Revisar proveedor':'Check provider',
+'Copiar':'Copy','Copiado':'Copied','Copiar código':'Copy code','Código copiado':'Code copied','Copiar mensaje':'Copy message','Texto':'Text','Solo texto':'Plain text','Expresión regular':'Regular expression',
+'respuesta parcial':'partial response','(estimado)':'(estimated)','Proveedores y modelos…':'Providers and models…','Sin modelos habilitados':'No models enabled','Sin modelos descubiertos':'No models discovered','razonamiento':'reasoning',
+/* Errores */
+'La clave de API fue rechazada':'The API key was rejected','El proveedor respondió 401. Revisá que la clave esté vigente y tenga permisos para la API.':'The provider returned 401. Check that the key is current and has API permissions.',
+'No se pudo conectar':'Could not connect','No hay un servidor escuchando en la dirección configurada. Verificá que el motor esté iniciado y que la URL y el puerto sean correctos.':'No server is listening at the configured address. Check that the engine is running and that the URL and port are correct.',
+'Límite de solicitudes alcanzado':'Rate limit reached','El proveedor pidió esperar 30 s antes de volver a intentar.':'The provider asked to wait 30 s before trying again.','El proveedor no está disponible':'The provider is unavailable','Respondió 503. Suele ser temporal.':'It returned 503. This is usually temporary.','Error':'Error',
+/* Buscador */
+'Buscar':'Search','Buscar en conversaciones o acciones…':'Search conversations or actions…','Buscar conversaciones, proyectos, artefactos…':'Search conversations, projects, artifacts…','Borrar búsqueda':'Clear search','Buscando':'Searching','Todo':'All','Conversaciones':'Conversations','Proyectos':'Projects','Artefactos':'Artifacts','Tareas programadas':'Scheduled tasks','Recientes':'Recent','Acciones rápidas':'Quick actions','Ver todo':'See all',
+'Nueva conversación':'New conversation','Abrir Configuración':'Open Settings','Cambiar tema':'Change theme','Nueva tarea programada':'New scheduled task','Nuevo agente':'New agent','Navegar':'Navigate','Abrir':'Open','Cerrar':'Close','Estado (prototipo)':'State (prototype)','Estado de demostración':'Demo state','Normal':'Normal','Cargando':'Loading','Sin conversaciones':'No conversations','Sin resultados':'No results',
+'Todavía no hay conversaciones':'No conversations yet','Lo que converses aparecerá acá y se podrá buscar por título y contenido.':'Your conversations will appear here and can be searched by title and content.','No se pudo buscar':'Search failed','El índice de búsqueda no respondió. Tus conversaciones no se modificaron.':"The search index didn't respond. Your conversations were not changed.",'Buscar en Todo':'Search in All','Nada para mostrar en esta categoría':'Nothing to show in this category','Probá con otras palabras.':'Try other words.','Probá con otras palabras o buscá en todas las categorías.':'Try other words or search all categories.',
+'Vista proyectada: Proyectos (R2), Artefactos (R10), Code (R9) y Tareas programadas (R12) aparecen cuando su etapa existe. En R1 solo se buscan conversaciones y acciones.':'Projected view: Projects (R2), Artifacts (R10), Code (R9) and Scheduled tasks (R12) appear when their stage exists. In R1 only conversations and actions are searched.',
+/* Proveedores */
+'Proveedores y modelos':'Providers and models','Proveedores':'Providers','Agregar proveedor':'Add provider','Un proveedor es el servicio que atiende los pedidos: un servidor local en esta computadora o una API en la nube. Cada proveedor ofrece sus modelos.':'A provider is the service that handles requests: a local server on this computer or a cloud API. Each provider offers its models.',
+'Modelo en uso':'Model in use','Es el que usa el composer. Se recuerda al reiniciar; elegirlo acá o en el composer es lo mismo. Cada respuesta registra el modelo con que se generó.':'It is the one the composer uses. It is remembered after a restart; choosing it here or in the composer is the same. Each response records the model that generated it.','Modelo en uso actualizado':'Model in use updated','En uso':'In use','Usar este modelo':'Use this model','Es el modelo en uso: elegí otro antes de ocultarlo':'It is the model in use: choose another before hiding it',
+'Conectado':'Connected','Clave inválida':'Invalid key','Sin conexión':'Offline','Verificando…':'Checking…','Desactivado':'Disabled','Falta la clave':'Missing key','Sin verificar':'Not verified','Sin verificar.':'Not verified.',
+'Local':'Local','Nube':'Cloud','sin modelos':'no models','Todavía no hay proveedores':'No providers yet','Conectá un servidor local, como Basalt, o un proveedor en la nube con tu clave de API. Sin GPU, la app funciona solo con la nube.':'Connect a local server, such as Basalt, or a cloud provider with your API key. Without a GPU, the app works with the cloud only.','Sin proveedores':'No providers',
+'Probar conexión':'Test connection','Más acciones':'More actions','Editar':'Edit','Editar conexión':'Edit connection','Cambiar clave de API':'Change API key','Cambiar clave':'Change key','Activar':'Enable','Desactivar':'Disable','Probando la conexión…':'Testing the connection…','Conexión correcta.':'Connection successful.',
+'La configuración está guardada, pero todavía no hubo una prueba correcta. Probá la conexión cuando el servicio esté disponible; después podrás descubrir sus modelos.':'The configuration is saved, but there has not been a successful test yet. Test the connection when the service is available; then you can discover its models.',
+'Conexión':'Connection','Parámetros del proveedor: valen para todos sus modelos':'Provider parameters: they apply to all its models','Ubicación':'Location','Esta computadora':'This computer','Protocolo':'Protocol','URL base':'Base URL','Clave de API':'API key','No requiere':'Not required','Guardada cifrada en este equipo':'Stored encrypted on this computer','Tiempo de espera':'Timeout','Reintentos automáticos':'Automatic retries','Última verificación':'Last check','Nunca':'Never','ahora':'now','ayer':'yesterday',
+'Modelos':'Models','Los ocultos no aparecen en el selector':'Hidden models do not appear in the selector','Descubrir modelos':'Discover models','Descubriendo…':'Discovering…','Volver a consultar la lista de modelos':'Query the model list again','Disponible cuando la conexión sea correcta':'Available once the connection succeeds','Filtrar modelos':'Filter models','Agregar modelo por ID':'Add model by ID','Ajustes':'Settings','Nuevo':'New','Visión':'Vision','Herramientas':'Tools',
+'Todavía no hay modelos. Descubrilos o agregá uno por su identificador.':'No models yet. Discover them or add one by its identifier.','Los modelos se descubren después de una prueba de conexión correcta.':'Models are discovered after a successful connection test.','No se pueden descubrir modelos mientras el proveedor no responda.':"Models can't be discovered while the provider doesn't respond.",
+'Información descubierta':'Discovered information','Ventana de contexto':'Context window','Salida máxima':'Max output','Capacidades':'Capabilities','Desconocida':'Unknown','se usa una política conservadora':'a conservative policy is used','propiedades del motor':'engine properties','API del proveedor':'provider API','catálogo':'catalog',
+'Parámetros del modelo':'Model parameters','Valores predeterminados para este modelo':'Default values for this model','Nombre visible':'Display name','Cómo aparece en el selector.':'How it appears in the selector.','Temperatura':'Temperature','0 = más predecible':'0 = more predictable','2 = más variado.':'2 = more varied.','Tokens máximos de salida':'Max output tokens','Valor inicial del botón «Razonar» del compositor.':'Initial value of the composer’s “Reason” button.','Activado':'On','Solo si el valor descubierto es incorrecto. Vacío = usar el descubierto.':'Only if the discovered value is wrong. Empty = use the discovered one.','Restablecer':'Reset','Guardar':'Save','Valores del modelo restablecidos':'Model values reset','Parámetros del modelo guardados':'Model parameters saved',
+'Tipo de proveedor':'Provider type','Elegí el tipo de servicio. Podés agregar más de uno del mismo tipo.':'Choose the type of service. You can add more than one of the same type.','Servidor local compatible':'Compatible local server','Basalt, Ollama, llama.cpp, LM Studio o vLLM en esta computadora (OpenAI-compatible).':'Basalt, Ollama, llama.cpp, LM Studio or vLLM on this computer (OpenAI-compatible).','Messages API con tu clave de Claude Console.':'Messages API with your Claude Console key.','Responses API con tu clave de la plataforma.':'Responses API with your platform key.','API compatible con OpenAI.':'OpenAI-compatible API.','Agregador: muchos modelos con una sola clave.':'Aggregator: many models with a single key.','Otro servidor compatible':'Other compatible server','Un servidor propio en otra máquina (OpenAI- o Anthropic-compatible).':'Your own server on another machine (OpenAI- or Anthropic-compatible).','Los nombres de los servicios se muestran como texto: la app no usa logotipos de terceros.':'Service names are shown as text: the app does not use third-party logos.',
+'Nombre':'Name','Por ejemplo, Basalt':'For example, Basalt','Basalt usa el puerto 8080; Ollama, 11434; llama.cpp, 8080 u 8081.':'Basalt uses port 8080; Ollama, 11434; llama.cpp, 8080 or 8081.','(opcional)':'(optional)','Pegá tu clave':'Paste your key','Solo si el servidor la pide':'Only if the server requires it','Mostrar la clave':'Show the key','Ocultar la clave':'Hide the key','Mostrar':'Show','Ocultar':'Hide','Se guarda cifrada con el almacén seguro de Windows y nunca se muestra completa.':'It is stored encrypted with Windows secure storage and is never shown in full.',
+'Escribí una URL que empiece con http:// o https://.':'Enter a URL that starts with http:// or https://.','Este proveedor necesita una clave de API.':'This provider needs an API key.','Cancelar':'Cancel','Guardar proveedor':'Save provider',
+'Podés guardar sin probar o aunque el servicio no responda (por ejemplo, un motor local que todavía no iniciaste): queda «Sin verificar» o con su error hasta la próxima prueba correcta.':'You can save without testing, or even if the service doesn’t respond (for example, a local engine you haven’t started yet): it stays “Not verified” or keeps its error until the next successful test.',
+'Prototipo: «Probar conexión» alterna entre éxito y error para mostrar ambos estados.':'Prototype: “Test connection” alternates between success and error to show both states.','Agregar modelo por ID: campo de identificador + «Probar» (ver la especificación)':'Add model by ID: identifier field + “Test” (see the specification)',
+'Se borran su conexión y su clave guardada.':'Its connection and stored key are deleted.','Ninguna conversación tiene respuestas de sus modelos.':'No conversation has responses from its models.',
+'Preferir modelos locales':'Prefer local models','Usar la nube solo si no hay un motor local disponible (R6)':'Use the cloud only if no local engine is available (R6)','Límites de concurrencia y colas':'Concurrency limits and queues','Por motor y proveedor (R6)':'Per engine and provider (R6)','Motores administrados':'Managed engines','Iniciar, detener y cargar modelos (R19, opcional)':'Start, stop and load models (R19, optional)','Ver Motores':'View Engines','Solicitudes simultáneas':'Simultaneous requests','Límite y cola propios del proveedor (R6)':'Provider’s own limit and queue (R6)','Costo estimado':'Estimated cost','Precio por token y gasto acumulado (R6)':'Price per token and accumulated spend (R6)','Proveedores finales permitidos':'Allowed upstream providers','Restringir quién atiende las solicitudes en OpenRouter':'Restrict who serves requests on OpenRouter','Pendiente':'Pending','Métricas del motor':'Engine metrics','VRAM, RAM, tokens/s y cola en vivo (R6)':'Live VRAM, RAM, tokens/s and queue (R6)',
+'Eliminar proveedor…':'Delete provider…','Modelo':'Model','La URL no puede incluir usuario, contraseña, parámetros ni fragmento.':'The URL cannot include a user name, password, query or fragment.','Con una clave de API, la URL debe usar https://. http:// solo se admite en este equipo (localhost, 127.0.0.1 o ::1).':'With an API key, the URL must use https://. http:// is only allowed on this computer (localhost, 127.0.0.1 or ::1).','La clave no puede superar los 512 caracteres.':'The key cannot be longer than 512 characters.','Disponible después de guardar':'Available after saving','La prueba de conexión se hace sobre el proveedor guardado: guardalo y probalo desde su detalle.':'The connection test runs on the saved provider: save it and test it from its details.','Podés guardar sin probar o aunque el servicio no responda (por ejemplo, un motor local que todavía no iniciaste): queda «Sin verificar» o con su error hasta la próxima prueba correcta. Las reglas de seguridad de la URL y la clave se aplican siempre.':'You can save without testing, or even if the service does not respond (for example, a local engine you have not started yet): it stays “Not verified” or shows its error until the next successful test. The URL and key security rules always apply.','¿En qué pensamos hoy?':'What shall we think about today?','¿Qué trabajo dejamos en marcha?':'What work shall we set in motion?','¿Qué construimos hoy?':'What shall we build today?'
+});
+EN_RX.unshift(
+ [/^Ajustes de (.+)$/,'$1 settings'],[/^Mostrar (.+) en el selector$/,'Show $1 in the selector'],
+ [/^Razonó durante (\d+) s$/,'Reasoned for $1 s'],
+ [/^Modo: (\w+)\. Cambiar modo$/,'Mode: $1. Change mode'],[/^Modo: (\w+)$/,'Mode: $1'],[/^Modelo: (.+)$/,'Model: $1'],
+ [/^(.+)\. Acciones de la conversación$/,'$1. Conversation actions'],
+ [/^(.+), (Conectado|Clave inválida|Sin conexión|Verificando…|Desactivado|Falta la clave|Sin verificar)$/,(m,a,b)=>a+', '+EN[b]],
+ [/^(\d+) de (\d+) modelos$/,'$1 of $2 models'],[/^contexto (\S+)$/,'context $1'],[/^salida (\S+)$/,'output $1'],
+ [/^Entrada ([\d.,]+)$/,'Input $1'],[/^Bloque de código (.+)$/,(m,a)=>'Code block '+(EN[a]||a)],[/^salida (.+?) tokens( \(estimado\))?$/,(m,a,b)=>'output '+a+' tokens'+(b?' (estimated)':'')],[/^([\d.,]+) s en total$/,'$1 s total'],
+ [/^Métricas: (.+)$/,(m,a)=>'Metrics: '+trCore(a)],
+ [/^(.+?): (La clave de API fue rechazada|No se pudo conectar|Límite de solicitudes alcanzado|El proveedor no está disponible)$/,(m,a,b)=>a+': '+EN[b]],
+ [/^(.+) Tu mensaje quedó guardado\.$/,(m,a)=>trCore(a)+' Your message was saved.'],
+ [/^Respondió en ([\d.,]+) ms\.(?: Ofrece (\d+) modelos?\.)?( Ya podés descubrir sus modelos\.)?$/,(m,ms,n,d)=>'Responded in '+ms+' ms.'+(n?' It offers '+n+' model'+(n==1?'':'s')+'.':'')+(d?' You can now discover its models.':'')],
+ [/^Lista actualizada: (\d+) modelos?, (?:(\d+) nuevos?|ninguno nuevo)\.$/,(m,a,b)=>'List updated: '+a+' model'+(a==1?'':'s')+', '+(b?b+' new':'none new')+'.'],
+ [/^Se encontraron (\d+) modelos\. Podés elegir cuáles mostrar después de guardar\.$/,'Found $1 models. You can choose which to show after saving.'],
+ [/^Verificando la conexión con (.+)…$/,'Checking the connection to $1…'],
+ [/^Esperando la primera respuesta de (.+)…$/,'Waiting for the first response from $1…'],
+ [/^El modelo en uso no está disponible porque (.+) está (.+)\. Elegí otro para seguir conversando\.$/,(m,a,b)=>'The model in use is not available because '+a+' is '+((EN[b.charAt(0).toUpperCase()+b.slice(1)]||b).toLowerCase())+'. Choose another to keep talking.'],
+ [/^Sin resultados para «(.+)»$/,'No results for “$1”'],[/^(\d+) resultados?$/,(m,n)=>n+' result'+(n==1?'':'s')],
+ [/^Ningún modelo coincide con «(.+)»\.$/,'No model matches “$1”.'],
+ [/^Se eliminará «(.+)» con todos sus mensajes\. No se puede deshacer\.$/,'“$1” will be deleted with all its messages. This cannot be undone.'],
+ [/^(\d+) conversación(?:es)? tienen? respuestas de sus modelos: el historial se conserva\.$/,(m,n)=>n+' conversation'+(n==1?' has':'s have')+' responses from its models: the history is kept.'],
+ [/^Fuente: (.+)$/,(m,a)=>'Source: '+(EN[a]||a)],[/^Hasta (.+) según el proveedor\.$/,'Up to $1 according to the provider.'],
+ [/^(.+) guardado\. Ya podés descubrir sus modelos\.$/,'$1 saved. You can now discover its models.'],[/^(.+) guardado sin verificar$/,'$1 saved, not verified'],[/^(.+) guardado con error de conexión$/,'$1 saved with a connection error'],[/^(.+) eliminado$/,'$1 deleted'],
+ [/^(.+): (clave inválida|sin conexión|sin verificar|desactivado|falta la clave)\. Revisá el proveedor\.$/,(m,a,b)=>a+': '+(EN[b.charAt(0).toUpperCase()+b.slice(1)]||b).toLowerCase()+'. Check the provider.'],
+ [/^(.+) · (clave inválida|sin conexión|sin verificar|desactivado|falta la clave)$/,(m,a,b)=>a+' · '+(EN[b.charAt(0).toUpperCase()+b.slice(1)]||b).toLowerCase()]
+);
 
 /* ================= Inicio ================= */
 applyLang(true);
