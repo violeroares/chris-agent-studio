@@ -4,6 +4,7 @@ import {
   memoryDtoSchema,
   memoryTitleSchema,
   newEntityId,
+  type TranscriptAccess,
   type MemoryDTO,
   type MemoryScope,
   type MemorySource,
@@ -11,7 +12,7 @@ import {
 } from '@cas/protocol';
 import type { SqlDriver } from './driver';
 import { withTransaction } from './transaction';
-import { toIso } from './row-helpers';
+import { cleanEvidenceSql, parseAccess, toIso } from './row-helpers';
 
 interface MemoryRow {
   readonly id: string;
@@ -39,6 +40,8 @@ export interface MemoryCreateInput {
   readonly source?: MemorySource;
   readonly status?: MemoryStatus;
   readonly sourceThreadId?: string | null;
+  /** For a memory the app derived: what it was drawn from depended on. */
+  readonly access?: TranscriptAccess | undefined;
 }
 
 export interface MemoryUpdateInput {
@@ -124,6 +127,23 @@ export class MemoryRepository {
       .map(toDto);
   }
 
+  /**
+   * The same memories with what each derived one depends on. Without a record that is nothing only
+   * with evidence of it; otherwise it is unknown.
+   */
+  listForContext(filter: MemoryListFilter = {}): (MemoryDTO & { access: TranscriptAccess | null })[] {
+    return this.list(filter).map((memory) => {
+      if (memory.source === 'user') return { ...memory, access: { folderIds: [], toolGroups: [] } };
+      const row = this.driver.get<{ access_json: string | null; clean: number }>(
+        `SELECT m.access_json, (m.source_thread_id IS NOT NULL AND ${cleanEvidenceSql('m.source_thread_id', 'm.created_at', 'm.id')}) AS clean
+         FROM memories m WHERE m.id = ?`,
+        [memory.id],
+      );
+      const stored = parseAccess(row?.access_json ?? null);
+      return { ...memory, access: stored ?? (row?.clean === 1 ? { folderIds: [], toolGroups: [] } : null) };
+    });
+  }
+
   get(memoryId: string): MemoryDTO | null {
     const row = this.driver.get<MemoryRow>(`${MEMORY_SELECT} WHERE m.id = ?`, [memoryId]);
     return row === undefined ? null : toDto(row);
@@ -135,9 +155,12 @@ export class MemoryRepository {
     if ((input.scope === 'project') !== (input.projectId !== undefined)) {
       throw new CasError('E_VALIDATION', 'projectId is required exactly for project memory');
     }
+    // The column is only named when there is something to record.
+    const record = input.access === undefined ? [] : [JSON.stringify(input.access)];
+    const [column, value] = record.length === 0 ? ['', ''] : [', access_json', ', ?'];
     this.driver.run(
       `INSERT INTO memories (id, scope, scope_id, title, content, source, status, pinned,
-         source_thread_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         source_thread_id, created_at, updated_at${column}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${value})`,
       [
         id,
         input.scope,
@@ -150,6 +173,7 @@ export class MemoryRepository {
         input.sourceThreadId ?? null,
         now,
         now,
+        ...record,
       ],
     );
     if ((input.source ?? 'user') === 'user') {

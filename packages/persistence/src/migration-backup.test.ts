@@ -94,7 +94,7 @@ describe.each(['better-sqlite3', 'node-sqlite'] as const)('migrateWithBackup (%s
     const before = snapshot(driver, columns);
     try {
       const result = await migrateWithBackup(driver, path, backend);
-      expect(result.applied).toEqual(['0013_r3_1_run_continuity']);
+      expect(result.applied).toEqual(['0013_r3_1_run_continuity', '0014_r3_1_call_access', '0015_r3_1_provenance']);
       expect(result.backupPath).toBe(`${path}.pre-0013`);
       expect(snapshot(driver, columns)).toEqual(before);
     } finally {
@@ -103,6 +103,27 @@ describe.each(['better-sqlite3', 'node-sqlite'] as const)('migrateWithBackup (%s
     const copy = await createSqlDriver({ path: `${path}.pre-0013`, backend });
     try {
       expect(appliedIds(copy).at(-1)).toBe('0012_r3_command_rule_identity');
+      expect(snapshot(copy, columns)).toEqual(before);
+    } finally {
+      copy.close();
+    }
+  });
+
+  it('copies a profile left in the middle of R3.1 before the rest of its migrations', async () => {
+    const driver = await r3Profile();
+    migrate(driver, CORE_MIGRATIONS.filter((migration) => migration.id < '0014'));
+    const columns = columnsBefore(driver);
+    const before = snapshot(driver, columns);
+    try {
+      const result = await migrateWithBackup(driver, path, backend);
+      expect(result).toEqual({ applied: ['0014_r3_1_call_access', '0015_r3_1_provenance'], backupPath: `${path}.pre-0014` });
+      expect(snapshot(driver, columns)).toEqual(before);
+    } finally {
+      driver.close();
+    }
+    const copy = await createSqlDriver({ path: `${path}.pre-0014`, backend });
+    try {
+      expect(appliedIds(copy).at(-1)).toBe('0013_r3_1_run_continuity');
       expect(snapshot(copy, columns)).toEqual(before);
     } finally {
       copy.close();

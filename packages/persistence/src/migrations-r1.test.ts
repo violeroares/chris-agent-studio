@@ -59,6 +59,8 @@ describe('R1 migrations', () => {
         '0011_r3_tools_permissions',
         '0012_r3_command_rule_identity',
         '0013_r3_1_run_continuity',
+        '0014_r3_1_call_access',
+        '0015_r3_1_provenance',
       ]);
       for (const table of R1_TABLES) {
         expect(tableNames(driver)).toContain(table);
@@ -109,6 +111,8 @@ describe('R1 migrations', () => {
           '0011_r3_tools_permissions',
         '0012_r3_command_rule_identity',
         '0013_r3_1_run_continuity',
+        '0014_r3_1_call_access',
+        '0015_r3_1_provenance',
         ]);
         const r1Settings = new SettingsRepository(r1);
         expect(r1Settings.get('theme')).toBe('dark');

@@ -105,12 +105,12 @@ export function createWorkspace(driver: SqlDriver) {
         agent,
         project,
         memories: [
-          ...memories.list({ scope: 'global' }),
-          ...(project === null ? [] : memories.list({ projectId: project.id })),
+          ...memories.listForContext({ scope: 'global' }),
+          ...(project === null ? [] : memories.listForContext({ projectId: project.id })),
         ],
       };
     },
-    suggestMemories(threadId, items) {
+    suggestMemories(threadId, items, access) {
       const projectId = threads.get(threadId)?.projectId;
       if (!projectId) {
         return;
@@ -128,6 +128,7 @@ export function createWorkspace(driver: SqlDriver) {
           source: 'agent',
           status: 'suggested',
           sourceThreadId: threadId,
+          access,
         });
       }
     },

@@ -1,4 +1,12 @@
-import type { RunUsage, ToolCallStatus, TranscriptEntry, TranscriptEntryKind, TranscriptPart } from '@cas/protocol';
+import type {
+  RunUsage,
+  ToolCallStatus,
+  TranscriptAccess,
+  TranscriptEntry,
+  TranscriptEntryKind,
+  TranscriptPart,
+} from '@cas/protocol';
+import type { OperationRecord } from './facts';
 
 /**
  * Port for run transcripts (R3.1-DISENO §2, §4). `@cas/persistence` satisfies it; the in-memory
@@ -47,8 +55,32 @@ export interface TranscriptPort {
     readonly projectId: string | null;
     readonly agentId: string | null;
   }): void;
-  append(input: TranscriptAppend): void;
-  load(threadId: string, triggerMessageIds: readonly string[]): readonly RunTranscript[];
+  /** Returns the characters stored. */
+  append(input: TranscriptAppend): number;
+  /**
+   * Every run of these requests that has a transcript; with `after`, only the entries past the given
+   * sequence of each run. Entries are never changed, so what was read before stays valid.
+   */
+  load(
+    threadId: string,
+    triggerMessageIds: readonly string[],
+    after?: ReadonlyMap<string, number>,
+  ): readonly RunTranscript[];
+  /** Characters stored for a run. */
+  size(runId: string): number;
+  /** What a call depends on, kept with it for the host record. */
+  setAccess(toolCallId: string, access: TranscriptAccess): void;
+  /** Calls of these tools in a conversation, for the host record. */
+  operations(threadId: string, toolNames: readonly string[]): readonly OperationRecord[];
+  /** What the final answer of a run depended on, recorded when it completes. */
+  setAnswerAccess(runId: string, access: TranscriptAccess): void;
+  /**
+   * The same for every run of a conversation. A run without a record counts as depending on
+   * nothing only when there is evidence of it; otherwise it is null.
+   */
+  answerAccess(threadId: string): ReadonlyMap<string, TranscriptAccess | null>;
+  /** Whether there is evidence that nothing restricted could have reached the conversation by then. */
+  cleanUntil(threadId: string, at: string): boolean;
   lastTurn(runId: string): number;
   unanswered(runId?: string): readonly UnansweredToolCall[];
   runInfo(runId: string): RunTranscriptState | null;
@@ -62,6 +94,7 @@ interface MemoryRun {
   readonly projectId: string | null;
   readonly agentId: string | null;
   stopReason: string | null;
+  access?: TranscriptAccess;
   readonly entries: (TranscriptEntry & { readonly toolCallId: string | null })[];
 }
 
@@ -72,20 +105,57 @@ export class InMemoryTranscript implements TranscriptPort {
     this.runs.set(run.runId, { ...run, stopReason: null, entries: this.runs.get(run.runId)?.entries ?? [] });
   }
 
-  append(input: TranscriptAppend): void {
+  append(input: TranscriptAppend): number {
     const run = this.runs.get(input.runId);
     const toolCallId = input.toolCallId ?? null;
     if (run === undefined || (toolCallId !== null && run.entries.some((entry) => entry.toolCallId === toolCallId))) {
-      return;
+      return 0;
     }
     run.entries.push({ runId: input.runId, seq: run.entries.length, kind: input.kind, turn: input.turn, parts: [...input.parts], toolCallId });
+    return JSON.stringify(input.parts).length;
   }
 
-  load(threadId: string, triggerMessageIds: readonly string[]): RunTranscript[] {
+  load(threadId: string, triggerMessageIds: readonly string[], after?: ReadonlyMap<string, number>): RunTranscript[] {
     const wanted = new Set(triggerMessageIds);
     return [...this.runs.entries()]
       .filter(([, run]) => run.threadId === threadId && wanted.has(run.triggerMessageId) && run.entries.length > 0)
-      .map(([runId, run]) => ({ runId, ...run }));
+      .map(([runId, run]) => ({
+        runId,
+        ...run,
+        entries: run.entries.filter((entry) => entry.seq > (after?.get(runId) ?? -1)),
+      }));
+  }
+
+  size(runId: string): number {
+    return this.runs.get(runId)?.entries.reduce((total, entry) => total + JSON.stringify(entry.parts).length, 0) ?? 0;
+  }
+
+  setAccess(): void {
+    // There is no host record without a journal on disk.
+  }
+
+  operations(): OperationRecord[] {
+    return [];
+  }
+
+  setAnswerAccess(runId: string, access: TranscriptAccess): void {
+    const run = this.runs.get(runId);
+    if (run !== undefined) run.access = access;
+  }
+
+  answerAccess(threadId: string): Map<string, TranscriptAccess | null> {
+    const clean = this.cleanUntil(threadId);
+    return new Map(
+      [...this.runs]
+        .filter(([, run]) => run.threadId === threadId)
+        .map(([runId, run]) => [runId, run.access ?? (clean ? { folderIds: [], toolGroups: [] } : null)]),
+    );
+  }
+
+  cleanUntil(threadId: string): boolean {
+    return ![...this.runs.values()].some(
+      (run) => run.threadId === threadId && run.entries.some((entry) => entry.kind === 'tool_result'),
+    );
   }
 
   lastTurn(runId: string): number {

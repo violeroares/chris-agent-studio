@@ -126,6 +126,8 @@ export interface CoreHostServicesOptions {
   readonly driver: SqlDriver;
   /** How long cancellation waits for a running tool; tests shorten it. */
   readonly cancelGraceMs?: number;
+  /** Transcript characters one run may keep; tests lower it. */
+  readonly maxTranscriptChars?: number;
   /** Private main↔Core Host secret channel (R1-D7). */
   readonly secretChannel: SecretChannel;
   readonly appName?: string;
@@ -233,6 +235,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     contextSources: workspace.contextSources,
     ...(toolsService !== null ? { tools: toolsService.host } : {}),
     ...(options.cancelGraceMs === undefined ? {} : { cancelGraceMs: options.cancelGraceMs }),
+    ...(options.maxTranscriptChars === undefined ? {} : { maxTranscriptChars: options.maxTranscriptChars }),
     threads: threadsRepo,
     messages: messagesRepo,
     runs: runsRepo,

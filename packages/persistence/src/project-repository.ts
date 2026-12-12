@@ -101,6 +101,11 @@ export class ProjectRepository {
    */
   delete(projectId: string): void {
     withTransaction(this.driver, () => {
+      // Runs written before they recorded it keep the project they ran in (ADR-074).
+      this.driver.run(
+        'UPDATE runs SET project_id = ? WHERE project_id IS NULL AND thread_id IN (SELECT id FROM threads WHERE project_id = ?)',
+        [projectId, projectId],
+      );
       this.driver.run('UPDATE threads SET project_id = NULL WHERE project_id = ?', [projectId]);
       this.driver.run("DELETE FROM memories WHERE scope = 'project' AND scope_id = ?", [projectId]);
       this.driver.run('DELETE FROM project_docs WHERE project_id = ?', [projectId]);

@@ -3,6 +3,7 @@ import type {
   CompactionSummary,
   DomainErrorDTO,
   MemoryDTO,
+  TranscriptAccess,
   MessageDTO,
   MessageRole,
   MessageStatus,
@@ -164,18 +165,27 @@ export interface CompactionStorePort {
 }
 
 /** Everything outside the history that shapes the context of a thread. */
+/**
+ * A memory as the context reads it. One the app derived is only sent while what it came from is
+ * still granted; approving it does not change that. Null or absent: it cannot be known.
+ */
+export type ContextMemory = MemoryDTO & { readonly access?: TranscriptAccess | null };
+
 export interface ContextSources {
   readonly globalInstructions: string;
   readonly agent: { readonly name: string; readonly role: string; readonly instructions: string } | null;
   readonly project: { readonly name: string; readonly instructions: string } | null;
   /** Global memory plus the memory of the thread's project. */
-  readonly memories: readonly MemoryDTO[];
+  readonly memories: readonly ContextMemory[];
 }
 
 export interface ContextSourcePort {
   load(threadId: string): ContextSources;
-  /** Stores memory proposals for the thread's project, pending user approval. */
-  suggestMemories(threadId: string, items: readonly string[]): void;
+  /**
+   * Stores memory proposals for the thread's project, pending user approval, with what the
+   * content they were drawn from depended on.
+   */
+  suggestMemories(threadId: string, items: readonly string[], access: TranscriptAccess): void;
 }
 
 export const EMPTY_CONTEXT_SOURCES: ContextSourcePort = {

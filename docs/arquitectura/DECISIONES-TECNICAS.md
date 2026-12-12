@@ -293,7 +293,7 @@ Decisión:
 
 ### ADR-068 — Compactación dentro de la ejecución (R3.1)
 
-Estado: **aprobado**. E4a (compactación básica dentro de la ejecución) implementada; recorte de resultados y bloque de hechos del host pendientes (E4b). Extiende ADR-048.
+Estado: **aprobado**. E4a (compactación básica dentro de la ejecución) implementada; recorte de resultados y bloque de hechos del host implementados en E4b. Extiende ADR-048.
 
 Decisión: antes de cada inferencia se mide la entrada completa, incluida la transcripción; al superar el 80 % se recortan resultados antiguos de lectura y, si no alcanza, se resume por un corte que nunca separa una llamada de su resultado. El pedido del usuario va literal y los hechos (archivos modificados, operaciones inciertas) los genera el host.
 
@@ -354,3 +354,64 @@ Decisión: `run_entries.content_json` es una lista ordenada y versionada de part
 
 Se agrega, respecto del diseño aprobado, la columna `compactions.scope_json`: la condición B exige que un resumen construido con resultados de herramientas lleve la huella de su ámbito (proyecto, agente y carpetas), y las columnas previstas no permitían guardarla. NULL = resumen de mensajes visibles, con el comportamiento de R2.
 
+### ADR-072 — Dependencias de acceso de la historia y registro del host (R3.1, E4b)
+
+Estado: **aprobado** (2026-12-12). Extiende ADR-065.
+
+Contexto: el texto y los argumentos de un turno pueden repetir cualquier contenido que el modelo hubiera visto, aunque la llamada no se atribuya a una carpeta. Atribuir solo los resultados dejaba salir ese contenido tras revocar el permiso.
+
+Decisión:
+- Cada turno guarda, en una parte `access` que nunca se envía, las carpetas y grupos de herramientas de los que dependía **todo** lo que había en la solicitud que lo produjo. La dependencia se acumula: lo visto en un turno marca los siguientes.
+- Cada resultado guarda la carpeta de la que salió. Si no puede nombrarse una (la llamada falló antes, o es un comando, que no está confinado a su carpeta), depende de **todas** las carpetas alcanzables en ese momento.
+- Si falta alguna dependencia vigente: se omiten el texto intermedio, los argumentos (`{}`) y el resultado, conservando el par llamada–resultado. Un turno sin `access` se trata como no autorizado. Los resúmenes sin la marca `complete` se ignoran.
+- El **registro del host** (`<host-record>`) se arma desde `tool_calls` y el diario, no desde el modelo: ejecutada, fallida, no ejecutada, resultado desconocido y decisiones manuales («marcada como hecha/descartada por el usuario, no verificada»). Se envía cuando hay un resumen vigente o algo sin resolver, como dato en el turno del usuario. Lo que exige permisos revocados solo se cuenta. Lista hasta 50 sin resolver y 40 resueltas y dice cuántas omite.
+
+La respuesta final se guarda aparte (parte `final`); la narración entre herramientas pertenece a su turno y sigue sus permisos, también al cambiar de proyecto o agente. Sin ese registro, el mensaje visible solo se envía si todos sus turnos están autorizados.
+
+Las respuestas finales y las memorias derivadas se rigen por ADR-074.
+
+### ADR-073 — Recorte de lecturas antiguas, límite de transcripción y carga incremental (R3.1, E4b)
+
+Estado: **aprobado** (2026-12-12).
+
+Recorte: al superar el umbral preventivo, las lecturas idempotentes exitosas de más de 1.000 caracteres, anteriores a las dos últimas rondas con herramientas, se reemplazan **en la solicitud** por una línea; después, si hace falta, se resume. La transcripción y el diario no cambian. Solo actúa si se conoce la ventana del modelo. Tras un recorte nuevo, el detector de bucles permite releer una vez.
+
+Límite: 64 Mi caracteres de transcripción por ejecución, sumando las continuaciones. Estimación: una llamada corriente ocupa 1–12 mil caracteres (4.000 llamadas ≈ 4–48 M); el incidente de 40 operaciones, menos de 0,5 M; el extremo teórico (4.000 llamadas con argumentos de 256 KiB) superaría 1 GiB. Al alcanzarlo, la ejecución se detiene (`storage_limit`), no se ejecuta nada más y no puede continuarse; un mensaje nuevo abre otra ejecución. Se cuentan caracteres del JSON de `run_entries`, no bytes: **no son 64 MiB de disco** (UTF-8, índices y páginas de SQLite ocupan otra cantidad). El límite no abarca el diario, `tool_calls`, los mensajes ni los puntos de restauración, que crecen aparte.
+
+Cuando algo no cabe en lo que queda, **se guarda entero** y el límite se aplica al paso siguiente:
+- Una respuesta del modelo que lo supera queda registrada con sus llamadas; esas llamadas **no se ejecutan** y se anotan como `not_executed`, cada una con su resultado.
+- El resultado de una operación ya ejecutada se guarda completo, aunque se pase. Antes de ejecutar, la intención ya está en el diario; después, el resultado.
+- Por eso puede excederse a lo sumo por el turno en curso (sus argumentos, su texto y hasta 8 resultados).
+
+El usuario ve el motivo `storage_limit` («La ejecución alcanzó el máximo de actividad que puede guardar y se detuvo. No se ejecutó nada más.») y no puede continuar esa ejecución. Después puede consultar el texto parcial, la actividad de herramientas con sus resultados, el diario y los puntos de restauración; un mensaje nuevo abre otra ejecución, que ve lo anterior según sus permisos. No se borra nada: no hay pérdida silenciosa de evidencia.
+
+El recorte no permite eludir el detector de bucles: cada resultado puede releerse una vez «gratis» tras salir del contexto, y las repeticiones siguientes cuentan como estancamiento (regresión en `e4b-privacy.test.ts`: una lectura idéntica se detiene con 10 llamadas como máximo).
+
+Rendimiento: el gestor de contexto conserva en memoria las entradas ya leídas (nunca cambian) y pide solo las posteriores; el alcance, los permisos, las compactaciones y el motivo de cada ejecución se leen y aplican en cada solicitud. Se descarta al terminar la ejecución; guarda como máximo cuatro conversaciones. Medido con 499 lecturas: 998 filas leídas frente a 249.500, y 2,7 s frente a 4,5 s en total.
+
+### ADR-074 — Procedencia de respuestas y memorias (R3.1, E4b)
+
+Estado: **aprobado** (2026-12-12). Reemplaza, en lo que hace a la respuesta final, lo que R3.1-DISENO §2 heredaba de R2.
+
+Principio: **conservar algo en el historial no autoriza a volver a ponerlo frente a un modelo.** La revocación no borra conversaciones, mensajes, resultados ni memorias: impide nuevas exposiciones automáticas. No puede retirar lo que ya se envió a un proveedor.
+
+Decisión:
+- La **memoria de un proyecto** (manual o derivada) que estaba en la solicitud marca la respuesta, el resumen y lo sugerido con ese proyecto (`projectIds`): al cambiar de proyecto, salir de él o borrarlo, no se envían. La memoria global no marca nada. No hay memoria de agente (R12) y cambiar de agente no lo afecta.
+- Al completar una ejecución se guarda en `runs.access_json` la dependencia de **toda** la solicitud que produjo la respuesta: turnos, respuestas anteriores, resumen, registro del host y memorias enviadas. No se analiza el texto.
+- Si falta alguna dependencia, la respuesta se ve en el historial pero en la solicitud va una nota del host en su lugar, para mantener la alternancia. Se omite entera.
+- Todo resumen nuevo guarda su alcance. Si no depende de nada, sirve en cualquier parte.
+- Una memoria **escrita por el usuario** no cambia: vale por su ámbito. Una **derivada** (sugerida desde una compactación) hereda en `memories.access_json` la dependencia de lo resumido; aprobarla o editarla no la quita. Si no se envía, sigue listada en la interfaz.
+- **Sin registro** (filas anteriores): no depende de herramientas solo si hay evidencia: la conversación no había llamado ninguna y no existía una memoria aprobada, derivada de herramientas o de origen desconocido, que pudiera haber recibido. Una memoria solo llega a su proyecto, así que cuentan las de los proyectos en los que estuvo la conversación (`threads.project_id` y `runs.project_id`). Sin evidencia no se envía.
+- Una respuesta sin registro que sí pasa esa prueba queda ligada al proyecto en que se ejecutó. Antes de que una conversación cambie o pierda su proyecto, las ejecuciones que no lo habían registrado lo anotan. La interfaz publicada nunca cambió el proyecto de una conversación existente (solo el agente); la excepción es borrar el proyecto, que desde ahora también lo anota.
+- La migración `0015_r3_1_provenance` solo agrega las dos columnas. Se separa de `0014` para no modificar una migración ya escrita.
+
+Límites de la garantía:
+- Los **mensajes del usuario** se envían siempre, aunque pegue o repita contenido de un archivo: lo que escribe voluntariamente es parte de su mensaje y no se intenta inferir su procedencia (decisión aprobada).
+- Las **instrucciones** activas son siempre las del proyecto y el agente vigentes: se leen en cada solicitud. Las respuestas anteriores pueden conservar referencias a instrucciones previas como parte del historial de la conversación. Las instrucciones **no** tienen las garantías de revocación de las memorias privadas y las herramientas (limitación aceptada).
+- En un proyecto con memoria, toda respuesta queda ligada a él aunque no la haya usado: no se puede determinar la utilización individual (exclusión amplia aceptada).
+- Si un proyecto se cambió **antes** de esta versión mediante una llamada IPC (la interfaz no lo permite), o se borró, lo anterior no puede reconstruirse.
+- Las memorias escritas a mano también, aunque el usuario haya copiado en ellas una respuesta.
+- La evidencia para filas antiguas no puede considerar memorias ya borradas.
+- La atribución es por carpeta y grupo de herramientas, y es amplia: puede omitir respuestas que no citaban nada sensible.
+
+Consecuencias: tras actualizar, las conversaciones que usaron herramientas dejan de aportar sus respuestas anteriores al contexto, y las memorias derivadas de ellas dejan de enviarse. La interfaz no lo señala.

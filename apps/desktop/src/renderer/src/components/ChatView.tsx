@@ -114,6 +114,7 @@ const STOP_KEYS: Readonly<Record<string, string>> = {
   app_restart: 'stop_app_restart',
   round_fuse: 'stop_round_fuse',
   loop_detected: 'stop_loop_detected',
+  storage_limit: 'stop_storage_limit',
   context_overflow: 'stop_context_overflow',
   persistence_error: 'stop_persistence_error',
 };

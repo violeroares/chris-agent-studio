@@ -64,6 +64,8 @@ Revisión 3 (2026-12-10); RG-22…RG-28 y PV-19…PV-24 nuevos. Escala: Probabil
 | PV-23 | ~~Reconciliar TypeScript y reproducir 144/144~~ **Resuelto 2026-12-10**: 144/144 con TS 5.9.3 y 7.0.2; el lockfile está desincronizado (auditoría §3). Versión del monorepo y lockfile consistente: se resuelven en R0 (decisión de Chris) | R0 |
 | PV-24 | ~~Igualdad copia ↔ original~~ **Resuelto 2026-12-10**: 70/70 hashes iguales | — |
 
+| PV-25 | Caída intermitente de `pnpm test`: un proceso de pruebas de `packages/providers` (`redirect-security`, `transport-robustness`) termina al arrancar con `0xC0000409`. Ocurre también en el commit `4b35411`, anterior a E4b (1 de 8 ejecuciones). Causa no investigada | Antes del cierre integral de R3.1 |
+
 ## 3. Decisiones que requieren aprobación
 
 Ver HANDOFF.md §3.2 (D-11, D-13, D-15, D-16, D-18).

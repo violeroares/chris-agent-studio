@@ -8,11 +8,12 @@ import {
   TRANSCRIPT_VERSION,
   type TranscriptEntry,
   type TranscriptEntryKind,
+  type TranscriptAccess,
   type TranscriptPart,
   type ToolCallStatus,
 } from '@cas/protocol';
 import type { SqlDriver } from './driver';
-import { parseJsonColumn } from './row-helpers';
+import { cleanEvidenceSql, parseAccess, parseJsonColumn } from './row-helpers';
 
 export interface TranscriptAppendInput {
   readonly runId: string;
@@ -56,10 +57,18 @@ interface EntryRow {
   readonly kind: string;
   readonly turn: number;
   readonly content_json: string;
-  readonly trigger_message_id: string;
-  readonly project_id: string | null;
-  readonly agent_id: string | null;
-  readonly stop_reason: string | null;
+}
+
+export interface StoredOperation {
+  readonly toolName: string;
+  readonly target: string;
+  readonly status: ToolCallStatus;
+  readonly attempted: boolean;
+  readonly outcome: 'succeeded' | 'failed' | 'unknown' | null;
+  readonly resolution: string | null;
+  readonly projectId: string | null;
+  readonly agentId: string | null;
+  readonly access: TranscriptAccess | null;
 }
 
 /** SQLite's default limit of bound parameters is well above this. */
@@ -99,7 +108,7 @@ export class TranscriptRepository {
   }
 
   /** Appends at the end of the run. Nothing is written for a conversation that was deleted. */
-  append(input: TranscriptAppendInput, now: number = Date.now()): void {
+  append(input: TranscriptAppendInput, now: number = Date.now()): number {
     const content = JSON.stringify(transcriptContentSchema.parse({ schemaVersion: TRANSCRIPT_VERSION, parts: input.parts }));
     const toolCallId = input.toolCallId ?? null;
     this.driver.run(
@@ -122,38 +131,132 @@ export class TranscriptRepository {
         toolCallId,
       ],
     );
+    // At most one result per call is inserted; counting a refused one only makes the limit stricter.
+    return content.length;
   }
 
-  /** Transcripts of the runs started by these messages; runs without entries are left out. */
-  load(threadId: string, triggerMessageIds: readonly string[]): StoredRunTranscript[] {
-    const runs = new Map<string, StoredRunTranscript & { readonly entries: TranscriptEntry[] }>();
+  /**
+   * Transcripts of the runs started by these messages; runs without entries are left out. With
+   * `after`, only what each run added since.
+   */
+  load(threadId: string, triggerMessageIds: readonly string[], after?: ReadonlyMap<string, number>): StoredRunTranscript[] {
+    const runs: StoredRunTranscript[] = [];
     for (let start = 0; start < triggerMessageIds.length; start += TRIGGERS_PER_QUERY) {
       const ids = triggerMessageIds.slice(start, start + TRIGGERS_PER_QUERY);
-      const rows = this.driver.all<EntryRow>(
-        `SELECT e.run_id, e.seq, e.kind, e.turn, e.content_json,
-                r.trigger_message_id, r.project_id, r.agent_id, r.stop_reason
-         FROM run_entries e JOIN runs r ON r.id = e.run_id
-         WHERE e.thread_id = ? AND r.trigger_message_id IN (${ids.map(() => '?').join(', ')})
-         ORDER BY e.run_id, e.seq`,
+      const headers = this.driver.all<{
+        id: string;
+        trigger_message_id: string;
+        project_id: string | null;
+        agent_id: string | null;
+        stop_reason: string | null;
+      }>(
+        `SELECT r.id, r.trigger_message_id, r.project_id, r.agent_id, r.stop_reason FROM runs r
+         WHERE r.thread_id = ? AND r.trigger_message_id IN (${ids.map(() => '?').join(', ')})
+           AND EXISTS (SELECT 1 FROM run_entries e WHERE e.run_id = r.id)
+         ORDER BY r.id`,
         [threadId, ...ids],
       );
-      for (const row of rows) {
-        let run = runs.get(row.run_id);
-        if (run === undefined) {
-          run = {
-            runId: row.run_id,
-            triggerMessageId: row.trigger_message_id,
-            projectId: row.project_id,
-            agentId: row.agent_id,
-            stopReason: row.stop_reason,
-            entries: [],
-          };
-          runs.set(row.run_id, run);
-        }
-        run.entries.push(this.toEntry(row));
+      for (const header of headers) {
+        const entries = this.driver
+          .all<EntryRow>(
+            `SELECT run_id, seq, kind, turn, content_json FROM run_entries WHERE run_id = ? AND seq > ? ORDER BY seq`,
+            [header.id, after?.get(header.id) ?? -1],
+          )
+          .map((row) => this.toEntry(row));
+        runs.push({
+          runId: header.id,
+          triggerMessageId: header.trigger_message_id,
+          projectId: header.project_id,
+          agentId: header.agent_id,
+          stopReason: header.stop_reason,
+          entries,
+        });
       }
     }
-    return [...runs.values()];
+    return runs;
+  }
+
+  size(runId: string): number {
+    return this.driver.get<{ n: number }>('SELECT COALESCE(SUM(LENGTH(content_json)), 0) AS n FROM run_entries WHERE run_id = ?', [runId])?.n ?? 0;
+  }
+
+  setAccess(toolCallId: string, access: TranscriptAccess): void {
+    this.driver.run('UPDATE tool_calls SET access_json = ? WHERE id = ?', [JSON.stringify(access), toolCallId]);
+  }
+
+  operations(threadId: string, toolNames: readonly string[]): StoredOperation[] {
+    if (toolNames.length === 0) return [];
+    return this.driver
+      .all<{
+        tool_name: string;
+        target: string | null;
+        status: string;
+        attempted: number;
+        outcome: 'succeeded' | 'failed' | 'unknown' | null;
+        resolution: string | null;
+        project_id: string | null;
+        agent_id: string | null;
+        access_json: string | null;
+      }>(
+        `SELECT c.tool_name, COALESCE(json_extract(c.view_json, '$.target'), c.input_summary) AS target, c.status,
+                j.id IS NOT NULL AS attempted, j.resolution,
+                (SELECT o.outcome FROM operation_journal o WHERE o.tool_call_id = c.id AND o.phase = 'outcome'
+                   ORDER BY o.at DESC LIMIT 1) AS outcome,
+                r.project_id, r.agent_id, c.access_json
+         FROM tool_calls c
+         JOIN runs r ON r.id = c.run_id
+         LEFT JOIN operation_journal j ON j.tool_call_id = c.id AND j.phase = 'intent'
+         WHERE c.thread_id = ? AND c.tool_name IN (${toolNames.map(() => '?').join(', ')})
+         ORDER BY c.started_at, c.run_id, c.seq`,
+        [threadId, ...toolNames],
+      )
+      .map((row) => ({
+        toolName: row.tool_name,
+        target: row.target ?? '',
+        status: row.status as ToolCallStatus,
+        attempted: row.attempted === 1,
+        outcome: row.outcome,
+        resolution: row.resolution,
+        projectId: row.project_id,
+        agentId: row.agent_id,
+        access: parseAccess(row.access_json),
+      }));
+  }
+
+  setAnswerAccess(runId: string, access: TranscriptAccess): void {
+    this.driver.run('UPDATE runs SET access_json = ? WHERE id = ?', [JSON.stringify(access), runId]);
+  }
+
+  /**
+   * Without a record, a run depends on nothing from tools only with evidence of it. The memory of
+   * the project it ran in may have been in front of it, so it stays in that project.
+   */
+  answerAccess(threadId: string): Map<string, TranscriptAccess | null> {
+    const rows = this.driver.all<{ id: string; access_json: string | null; project: string | null; clean: number }>(
+      `SELECT r.id, r.access_json, COALESCE(r.project_id, t.project_id) AS project,
+         ${cleanEvidenceSql('r.thread_id', 'COALESCE(r.ended_at, r.started_at)')} AS clean
+       FROM runs r JOIN threads t ON t.id = r.thread_id WHERE r.thread_id = ?`,
+      [threadId],
+    );
+    return new Map(
+      rows.map((row) => {
+        const unrecorded = row.clean === 1
+          ? { folderIds: [], toolGroups: [], ...(row.project === null ? {} : { projectIds: [row.project] }) }
+          : null;
+        return [row.id, parseAccess(row.access_json) ?? unrecorded];
+      }),
+    );
+  }
+
+  /** The same for a summary without a record, which must also come from where the conversation is. */
+  cleanUntil(threadId: string, at: string): boolean {
+    const row = this.driver.get<{ clean: number }>(
+      `SELECT (${cleanEvidenceSql('t.id', '?')} AND NOT EXISTS (SELECT 1 FROM runs r
+         WHERE r.thread_id = t.id AND r.project_id IS NOT NULL AND r.project_id IS NOT t.project_id)) AS clean
+       FROM threads t WHERE t.id = ?`,
+      [Date.parse(at), Date.parse(at), threadId],
+    );
+    return row?.clean === 1;
   }
 
   lastTurn(runId: string): number {

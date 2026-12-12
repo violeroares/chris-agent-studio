@@ -68,7 +68,7 @@ export interface InvokeParams {
   /** A note of the host to add after the result the model receives. */
   readonly annotate?: (outcome: CallOutcome) => string | null;
   /** The tool is about to run: from here on it may change things until `invoke` returns. */
-  readonly onExecute?: () => void;
+  readonly onExecute?: (access: { readonly folderIds: string[]; readonly toolGroups: string[] }) => void;
 }
 
 /** What a finished call was, for spotting repetitions. */
@@ -85,6 +85,10 @@ export interface InvokeResult {
   /** Granted folder the content came from, and the tool group that obtained it. */
   readonly folderId?: string;
   readonly toolGroup?: string;
+  /** When no single folder can be named: every folder the content may have come from. */
+  readonly folderIds?: readonly string[];
+  /** A successful read that can be asked for again. */
+  readonly replayable?: boolean;
 }
 
 interface Extra {
@@ -97,12 +101,13 @@ interface Extra {
 type Finish = (status: ToolCallDTO['status'], code: ToolErrorCode | null, message: string, isError: boolean, extra?: Extra) => InvokeResult;
 
 /** Why a call recorded from a model turn was not started. */
-export type SkipReason = 'cancelled' | 'too_many' | 'paused';
+export type SkipReason = 'cancelled' | 'too_many' | 'paused' | 'storage';
 
 const SKIPPED: Record<SkipReason, readonly [ToolCallDTO['status'], ToolErrorCode, string]> = {
   cancelled: ['cancelled', 'CANCELLED', 'The run was cancelled.'],
   too_many: ['not_executed', 'NOT_EXECUTED', 'Too many tool calls in one step; this call was not executed.'],
   paused: ['not_executed', 'NOT_EXECUTED', 'The run paused; this call was not executed.'],
+  storage: ['not_executed', 'NOT_EXECUTED', 'The run reached its storage limit; this call was not executed.'],
 };
 
 export interface OfferedTools {
@@ -280,6 +285,11 @@ export class ToolHost {
     return this.finisher(toolCallId, fromWireToolName(name), () => undefined, onRecord)(status, code, message, true);
   }
 
+  /** Tools whose calls can change things: what the host record lists. */
+  writeToolNames(): string[] {
+    return [...this.tools.values()].filter((tool) => !tool.idempotent).map((tool) => tool.name);
+  }
+
   /**
    * Records an outcome: journal, audit row and the caller's transcript entry in one transaction
    * (T4). A failure to save is not swallowed: the run must stop before doing anything else.
@@ -290,6 +300,8 @@ export class ToolHost {
     folderId: () => string | undefined,
     onRecord: InvokeParams['onRecord'],
     note?: (status: ToolCallDTO['status'], code: ToolErrorCode | null, message: string) => string | null,
+    /** Folders the content may have come from when none can be named, and whether it is a read. */
+    origin?: () => { readonly folderIds: readonly string[]; readonly everywhere: boolean; readonly read: boolean },
   ): Finish {
     const token = newBoundaryToken();
     return (status, code, message, isError, extra = {}) => {
@@ -297,12 +309,17 @@ export class ToolHost {
       const stored = message.length > STORED_RESULT_CHARS ? `${message.slice(0, STORED_RESULT_CHARS - 1)}…` : message;
       const folder = folderId();
       const group = this.tools.get(name)?.group;
+      const from = origin?.();
+      const several = from !== undefined && (folder === undefined || from.everywhere) ? from.folderIds : [];
       // The note is the host's own text: it goes outside the frame and is not part of the outcome.
       const added = note?.(status, code, message) ?? null;
       const result: InvokeResult = {
         text: added === null ? framed.text : `${framed.text}\n${added}`,
         isError,
-        ...(folder === undefined ? {} : { folderId: folder, ...(group === undefined ? {} : { toolGroup: group }) }),
+        ...(folder === undefined ? {} : { folderId: folder }),
+        ...(several.length === 0 ? {} : { folderIds: several }),
+        ...((folder === undefined && from === undefined) || group === undefined ? {} : { toolGroup: group }),
+        ...(status === 'succeeded' && from?.read === true ? { replayable: true } : {}),
       };
       const row = persisting(() =>
         this.uow.transaction(() => {
@@ -334,7 +351,9 @@ export class ToolHost {
         ? persisting(() => this.createRow(params, 'running'))
         : persisting(() => this.toolCalls.update(params.toolCallId!, { status: 'running' }));
     this.publish(row);
-    const touched: { folderId?: string; writes?: boolean } = {};
+    const touched: { folderId?: string; writes?: boolean; everywhere?: boolean } = {};
+    // Every folder that could be reached while the call was handled.
+    const reachable = new Set<string>(tool === undefined ? [] : this.scopes.resolve(params.threadId).folders.map((folder) => folder.id));
     const annotate = params.annotate;
     const finish = this.finisher(
       row.id,
@@ -349,6 +368,13 @@ export class ToolHost {
               fingerprint: this.hash.sha256Hex(`${status}\n${code ?? ''}\n${message}`),
               mutated: status === 'succeeded' && touched.writes === true,
             }),
+      tool === undefined
+        ? undefined
+        : () => ({
+            folderIds: [...reachable],
+            everywhere: touched.everywhere === true,
+            read: tool.idempotent && touched.writes !== true,
+          }),
     );
 
     if (tool === undefined) {
@@ -392,6 +418,9 @@ export class ToolHost {
       return finish('failed', 'OPERATION_CHANGED', 'The permissions changed repeatedly while the operation was prepared; nothing was executed.', true);
     }
     const { scope } = stable;
+    for (const folder of scope.folders) reachable.add(folder.id);
+    // A command is not confined to its folder: what it prints may come from any of them.
+    touched.everywhere = tool.trustLevel === 'N2';
     let { prepared } = stable;
     if (prepared.classification.folderId !== null) touched.folderId = prepared.classification.folderId;
     touched.writes = prepared.classification.needsWrite;
@@ -636,6 +665,10 @@ export class ToolHost {
     if (input.grantedApproval !== null) {
       this.activateRule(input.grantedApproval);
     }
+    params.onExecute?.({
+      folderIds: tool.trustLevel === 'N2' || classification.folderId === null ? scope.folders.map((item) => item.id) : [classification.folderId],
+      toolGroups: [tool.group],
+    });
     persisting(() => this.journal.appendIntent({
       runId: params.runId,
       toolCallId: rowId,
@@ -650,7 +683,6 @@ export class ToolHost {
     this.update(rowId, { status: 'running', checkpointId, approvalId: input.approvalId });
 
     let output: Awaited<ReturnType<ToolDefinition['execute']>>;
-    params.onExecute?.();
     try {
       output = await tool.execute(prepared, {
         runId: params.runId,

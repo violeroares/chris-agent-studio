@@ -350,5 +350,5 @@ Definidos en `packages/protocol/src/tools.ts` y `tool-definition.ts`: `ToolDefin
 - `RunDTO.stopReason`, `stopDetail`; `resumeBlocked`: `side_effects` (sin transcripción y con efectos), `unreconciled` (llamadas sin resultado) o `uncertain` (resultado incierto sin resolver).
 - `run.state`: `status: 'interrupted'` con `stopReason`; `cancelling: true` mientras una operación termina (el estado persistido sigue en `streaming`). `run.cancel` devuelve `cancelling`.
 - `run.completed.unconfirmed`: cancelada sin confirmar el fin de la operación; hasta entonces `chat.send` y `run.resume` rechazan con `details.reason = 'operation_still_running'`.
-- `messages.list.unconfirmed`: `{runId, stillRunning}` de la última ejecución cancelada sin confirmar. `resumeBlocked` admite además `superseded` y `scope_changed`.
+- `messages.list.unconfirmed`: `{runId, stillRunning}` de la última ejecución cancelada sin confirmar. `resumeBlocked` admite además `superseded`, `scope_changed` y `storage_limit`.
 - `messages.list.active`: `startedAt`, `cancelling`. Advertencias de aprobación nuevas: `repeat_done`, `repeat_uncertain`.

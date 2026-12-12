@@ -144,11 +144,18 @@ LIMIT ?`;
   assign(threadId: string, input: ThreadAssignInput): ThreadSummary {
     const now = Date.now();
     if (input.projectId !== undefined) {
-      this.driver.run('UPDATE threads SET project_id = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL', [
-        input.projectId,
-        now,
-        threadId,
-      ]);
+      withTransaction(this.driver, () => {
+        // Runs written before they recorded it keep the project they ran in (ADR-074).
+        this.driver.run(
+          'UPDATE runs SET project_id = (SELECT project_id FROM threads WHERE id = ?) WHERE thread_id = ? AND project_id IS NULL',
+          [threadId, threadId],
+        );
+        this.driver.run('UPDATE threads SET project_id = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL', [
+          input.projectId,
+          now,
+          threadId,
+        ]);
+      });
     }
     if (input.agentId !== undefined) {
       this.driver.run('UPDATE threads SET agent_id = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL', [

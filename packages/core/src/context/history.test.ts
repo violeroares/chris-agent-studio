@@ -14,6 +14,7 @@ function entry(seq: number, kind: TranscriptEntry['kind'], turn: number, parts: 
 }
 
 const call = (ref: string, text = ''): TranscriptPart[] => [
+  { type: 'access', folderIds: ['fld_1'], toolGroups: [] },
   ...(text === '' ? [] : [{ type: 'text' as const, text }]),
   { type: 'reasoning', text: 'private thoughts' },
   { type: 'tool_call', id: 'call_0', ref, name: 'fs_read_file', arguments: '{"path":"secret.txt"}' },
@@ -91,6 +92,21 @@ describe('buildHistory', () => {
     expect(text).not.toContain('secret.txt');
     expect(text).toContain(OMITTED_RESULT_TEXT);
     expect(messages.filter((item) => item.role === 'tool')).toHaveLength(2);
+  });
+
+  it('treats a turn without recorded access as not granted', () => {
+    const legacy = TWO_TURNS.map((item) => ({ ...item, parts: item.parts.filter((part) => part.type !== 'access') }));
+    const text = flat(historyMessages(buildHistory({ messages: [message('m1', 'user', 'go')], transcripts: [run(legacy)], scope: SCOPE })));
+    expect(text).not.toContain('secret.txt');
+    expect(text).not.toContain('Looking');
+    expect(text).toContain(OMITTED_RESULT_TEXT);
+  });
+
+  it('omits a turn that was written after seeing a folder no longer granted', () => {
+    const seen: TranscriptPart[] = [{ type: 'access', folderIds: ['fld_gone'], toolGroups: [] }, ...call('tcl_1', 'REPEATED').filter((part) => part.type !== 'access')];
+    const entries = [entry(0, 'assistant', 1, seen), TWO_TURNS[1]!];
+    const text = flat(historyMessages(buildHistory({ messages: [message('m1', 'user', 'go')], transcripts: [run(entries)], scope: SCOPE })));
+    for (const hidden of ['REPEATED', 'secret.txt', 'ONE']) expect(text).not.toContain(hidden);
   });
 
   it('omits a result obtained with a tool group the agent no longer has', () => {

@@ -24,7 +24,7 @@ export const useTool = (id: string, name: string, args: unknown): ModelEvent[] =
   { type: 'stop', reason: 'tool_use' },
 ];
 
-export async function setup(options: { confirmWrite?: boolean; script?: Step[]; cancelGraceMs?: number } = {}) {
+export async function setup(options: { confirmWrite?: boolean; script?: Step[]; cancelGraceMs?: number; contextWindow?: number; summary?: string; maxTranscriptChars?: number } = {}) {
   const driver: SqlDriver = await createSqlDriver({ path: ':memory:' });
   migrate(driver);
   const dataDir = tempDir('cas-r3-data-');
@@ -34,10 +34,18 @@ export async function setup(options: { confirmWrite?: boolean; script?: Step[]; 
     id: 'scripted',
     kind: 'openai',
     location: 'cloud',
-    listModels: async () => [],
+    listModels: async () =>
+      options.contextWindow === undefined
+        ? []
+        : [{ id: 'scripted-model', displayName: 'scripted', contextWindow: options.contextWindow, maxOutputTokens: 1024, capabilities: [], source: 'provider_api' }],
     healthCheck: async () => ({ ok: true }),
     async *stream(request, signal) {
       requests.push(request);
+      // Summaries are the only requests without tools.
+      if (request.tools === undefined && options.summary !== undefined) {
+        yield* say(options.summary);
+        return;
+      }
       const step = script.shift();
       if (step === undefined) throw new Error('script exhausted');
       for (const event of step(request)) {
@@ -48,6 +56,7 @@ export async function setup(options: { confirmWrite?: boolean; script?: Step[]; 
   });
   const create = (): CoreHostServices => createCoreHostServices({
     ...(options.cancelGraceMs === undefined ? {} : { cancelGraceMs: options.cancelGraceMs }),
+    ...(options.maxTranscriptChars === undefined ? {} : { maxTranscriptChars: options.maxTranscriptChars }),
     driver,
     secretChannel: { encrypt: async (v) => v, decrypt: async (v) => v, close: () => undefined },
     providerFactory: provider,
@@ -85,6 +94,7 @@ export async function setup(options: { confirmWrite?: boolean; script?: Step[]; 
     baseUrl: 'https://api.example.test/v1',
   });
   const modelRef = { providerId: prv.id, modelId: 'scripted-model' };
+  if (options.contextWindow !== undefined) await call('models.refresh', { providerId: prv.id });
 
   async function project(folder: string, access: 'read' | 'write') {
     const { project: created } = await call<{ project: ProjectDTO }>('projects.create', { name: 'p' });
@@ -99,9 +109,9 @@ export async function setup(options: { confirmWrite?: boolean; script?: Step[]; 
     return { project: created, folderId, thread };
   }
 
-  async function runUntilSettled(threadId: string, text: string): Promise<RunDTO> {
-    const { runId } = await call<{ runId: string }>('chat.send', { threadId, text, modelRef });
-    for (let i = 0; i < 1000; i += 1) {
+  async function runUntilSettled(threadId: string, text: string, ref = modelRef): Promise<RunDTO> {
+    const { runId } = await call<{ runId: string }>('chat.send', { threadId, text, modelRef: ref });
+    for (let i = 0; i < 6000; i += 1) {
       const { runs } = await call<{ runs: RunDTO[] }>('runs.list', { threadId });
       const run = runs.find((candidate) => candidate.id === runId);
       if (run !== undefined && !['queued', 'streaming'].includes(run.status)) return run;

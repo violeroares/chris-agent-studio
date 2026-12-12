@@ -29,9 +29,30 @@ const toolResultPartSchema = z.object({
   folderId: z.string().optional(),
   /** Tool group that obtained it; it stops being sent if the agent loses the group. */
   toolGroup: z.string().optional(),
+  /** When no single folder can be named: every folder the content may have come from. */
+  folderIds: z.array(z.string()).optional(),
+  /** A successful read that can be asked for again, so it may be left out of old history. */
+  replayable: z.boolean().optional(),
+});
+/**
+ * What had been obtained from folders and tool groups when the model produced a turn: its text and
+ * arguments may repeat any of it. Never sent; a turn without it is treated as unknown.
+ */
+const accessPartSchema = z.object({
+  type: z.literal('access'),
+  folderIds: z.array(z.string()),
+  toolGroups: z.array(z.string()),
+  /** Projects whose memory was in front of the model: it stays with them. */
+  projectIds: z.array(z.string()).optional(),
 });
 
-const KNOWN_PARTS = ['text', 'reasoning', 'tool_call', 'tool_result'];
+/**
+ * The answer a run that used tools ended with, kept apart from what the model said between its
+ * tools: only the former follows the conversation into another scope.
+ */
+const finalPartSchema = z.object({ type: z.literal('final'), text: z.string() });
+
+const KNOWN_PARTS = ['text', 'reasoning', 'tool_call', 'tool_result', 'access', 'final'];
 /**
  * A part this version does not know (for instance, provider protocol data added later) is kept
  * exactly as stored and never sent.
@@ -45,11 +66,16 @@ export const transcriptPartSchema = z.union([
   reasoningPartSchema,
   toolCallPartSchema,
   toolResultPartSchema,
+  accessPartSchema,
+  finalPartSchema,
   unknownPartSchema,
 ]);
 export type TranscriptPart = z.infer<typeof transcriptPartSchema>;
 export type ToolCallPart = z.infer<typeof toolCallPartSchema>;
 export type ToolResultPart = z.infer<typeof toolResultPartSchema>;
+export type AccessPart = z.infer<typeof accessPartSchema>;
+/** Folders, tool groups and project memory something depends on. */
+export type TranscriptAccess = Omit<AccessPart, 'type'>;
 
 export const transcriptContentSchema = z.object({
   schemaVersion: z.literal(TRANSCRIPT_VERSION),
@@ -74,5 +100,8 @@ export const transcriptScopeSchema = z.object({
   agentId: z.string().nullable(),
   folderIds: z.array(z.string()),
   toolGroups: z.array(z.string()).optional(),
+  projectIds: z.array(z.string()).optional(),
+  /** Set on stored compactions: the scope accounts for everything the summary was built from. */
+  complete: z.literal(true).optional(),
 });
 export type TranscriptScope = z.infer<typeof transcriptScopeSchema>;

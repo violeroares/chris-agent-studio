@@ -414,4 +414,15 @@ ALTER TABLE compactions ADD COLUMN covers_to_entry_seq INTEGER NULL;
 ALTER TABLE compactions ADD COLUMN covers_run_id TEXT NULL;
 ALTER TABLE compactions ADD COLUMN scope_json TEXT NULL;`,
   },
+  {
+    id: '0014_r3_1_call_access',
+    sql: `ALTER TABLE tool_calls ADD COLUMN access_json TEXT NULL;`,
+  },
+  {
+    // What an answer and a memory the app derived depended on, so revoking a permission also
+    // stops them from being sent. Additive only: existing rows stay null, which reads as unknown.
+    id: '0015_r3_1_provenance',
+    sql: `ALTER TABLE runs ADD COLUMN access_json TEXT NULL;
+ALTER TABLE memories ADD COLUMN access_json TEXT NULL;`,
+  },
 ];

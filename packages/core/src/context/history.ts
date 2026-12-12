@@ -1,4 +1,13 @@
-import type { MessageDTO, ModelMessage, ToolResultPart, TranscriptEntry, TranscriptPart, TranscriptScope } from '@cas/protocol';
+import type {
+  AccessPart,
+  MessageDTO,
+  ModelMessage,
+  ToolResultPart,
+  TranscriptAccess,
+  TranscriptEntry,
+  TranscriptPart,
+  TranscriptScope,
+} from '@cas/protocol';
 import type { RunTranscript } from './transcript';
 
 /**
@@ -7,6 +16,17 @@ import type { RunTranscript } from './transcript';
  */
 
 export const OMITTED_RESULT_TEXT = 'Omitted by the application: this result belongs to a different scope.';
+/** Reads shorter than this are not worth leaving out of old history. */
+const REDUCIBLE_CHARS = 1_000;
+
+function reducedText(name: string, chars: number): string {
+  return `[Result omitted by the application to save context: ${name}, ${String(chars)} characters. Call it again if you still need it.]`;
+}
+
+/** Stands where an answer is not sent: the conversation keeps its shape, the content stays on screen. */
+export const WITHHELD_ANSWER_TEXT =
+  '[Application note: the answer to this request is not included: it may hold information from access that is no longer granted.]';
+
 export const MISSING_RESULT_TEXT =
   'No result was recorded for this call: do not assume it happened, and do not repeat it without verifying.';
 
@@ -24,6 +44,9 @@ export interface HistoryBlock {
   /** Folders whose content the block carries, and the tool groups that read it. */
   readonly folderIds: readonly string[];
   readonly toolGroups: readonly string[];
+  readonly projectIds?: readonly string[];
+  /** The same turn with old reads replaced by a line, when that saves anything. */
+  readonly reduced?: ModelMessage[];
 }
 
 export interface HistoryInput {
@@ -31,6 +54,11 @@ export interface HistoryInput {
   readonly messages: readonly MessageDTO[];
   readonly transcripts: readonly RunTranscript[];
   readonly scope: TranscriptScope;
+  /**
+   * What each run's final answer depended on, by run; null or absent when that cannot be known.
+   * Left out altogether only where no transcripts exist, so no tool ever ran.
+   */
+  readonly answers?: ReadonlyMap<string, TranscriptAccess | null> | undefined;
   /** A compaction that cut inside a run: its request and the entry it summarized up to. */
   readonly resume?: { readonly trigger: MessageDTO; readonly afterSeq: number } | undefined;
 }
@@ -44,9 +72,21 @@ export function scopeAllows(stored: TranscriptScope, current: TranscriptScope): 
   return (
     stored.projectId === current.projectId &&
     stored.agentId === current.agentId &&
-    stored.folderIds.every((id) => current.folderIds.includes(id)) &&
-    (stored.toolGroups ?? []).every((group) => groupAllowed(group, current))
+    accessAllows({ folderIds: stored.folderIds, toolGroups: stored.toolGroups ?? [], projectIds: stored.projectIds }, current)
   );
+}
+
+/** Whether every folder and tool group something depends on is still granted, in its project. */
+export function accessAllows(access: TranscriptAccess, current: TranscriptScope): boolean {
+  return (
+    access.folderIds.every((id) => current.folderIds.includes(id)) &&
+    access.toolGroups.every((group) => groupAllowed(group, current)) &&
+    (access.projectIds ?? []).every((id) => id === current.projectId)
+  );
+}
+
+function isAccess(part: TranscriptPart): part is AccessPart {
+  return part.type === 'access' && 'folderIds' in part;
 }
 
 export function historyMessages(blocks: readonly HistoryBlock[]): ModelMessage[] {
@@ -57,7 +97,12 @@ function textMessage(role: ModelMessage['role'], text: string): ModelMessage {
   return { role, parts: [{ type: 'text', text }] };
 }
 
-function messageBlock(message: MessageDTO, text: string, pinned = false): HistoryBlock {
+function messageBlock(
+  message: MessageDTO,
+  text: string,
+  pinned = false,
+  access: TranscriptAccess = { folderIds: [], toolGroups: [] },
+): HistoryBlock {
   return {
     kind: 'message',
     messages: [textMessage(message.role, text)],
@@ -65,8 +110,9 @@ function messageBlock(message: MessageDTO, text: string, pinned = false): Histor
     runId: message.runId ?? null,
     seq: -1,
     pinned,
-    folderIds: [],
-    toolGroups: [],
+    folderIds: access.folderIds,
+    toolGroups: access.toolGroups,
+    projectIds: access.projectIds ?? [],
   };
 }
 
@@ -113,6 +159,20 @@ function textOf(part: TranscriptPart): string | null {
   return part.type === 'text' && 'text' in part && typeof part.text === 'string' ? part.text : null;
 }
 
+/**
+ * What the run answered at the end. Recorded apart; without that record the visible message cannot
+ * be split safely, so it is used only when every turn in it may be sent.
+ */
+function finalAnswer(run: RunTranscript): string | null {
+  // The latest one: an attempt that did not get to be recorded as completed may have left another.
+  for (const entry of [...run.entries].sort((a, b) => b.seq - a.seq)) {
+    for (const part of entry.parts) {
+      if (part.type === 'final' && 'text' in part && typeof part.text === 'string') return part.text;
+    }
+  }
+  return null;
+}
+
 /** The final answer repeats what the turns already said; only what is new is kept. */
 function remainder(text: string, turns: readonly Turn[]): string {
   let rest = text;
@@ -142,7 +202,36 @@ export function buildHistory(input: HistoryInput): HistoryBlock[] {
 
   const blocks: HistoryBlock[] = [];
   /** Turns of runs whose final answer has not appeared yet, by run. */
-  const open = new Map<string, { turns: Turn[]; stopReason: string | null; included: boolean }>();
+  const open = new Map<string, RunTranscript>();
+  const byRun = new Map(input.transcripts.map((run) => [run.runId, run]));
+
+  const allowedTurn = (turn: Turn, run: RunTranscript): boolean => {
+    const access = turn.assistant.parts.find(isAccess);
+    return (
+      run.projectId === input.scope.projectId &&
+      run.agentId === input.scope.agentId &&
+      access !== undefined &&
+      accessAllows(access, input.scope) &&
+      [...turn.results.values()].every((result) =>
+        accessAllows(
+          {
+            folderIds: [...(result.folderId === undefined ? [] : [result.folderId]), ...(result.folderIds ?? [])],
+            toolGroups: result.toolGroup === undefined ? [] : [result.toolGroup],
+          },
+          input.scope,
+        ),
+      )
+    );
+  };
+
+  /** What of a visible answer may be sent, whether or not its request is still in the history. */
+  const answerText = (message: MessageDTO): string => {
+    const run = message.runId === null || message.runId === undefined ? undefined : byRun.get(message.runId);
+    const turns = run === undefined ? [] : turnsOf(run.entries);
+    // No tools: the message is the answer.
+    if (run === undefined || turns.length === 0) return message.text;
+    return finalAnswer(run) ?? (turns.every((turn) => allowedTurn(turn, run)) ? remainder(message.text, turns) : '');
+  };
 
   const close = (): void => {
     for (const [runId, run] of open) {
@@ -167,44 +256,64 @@ export function buildHistory(input: HistoryInput): HistoryBlock[] {
       const all = turnsOf(run.entries);
       const turns = all.filter((turn) => turn.lastSeq > afterSeq);
       for (const turn of turns) {
+        const access = turn.assistant.parts.find(isAccess);
+        // Unknown access is treated as not granted: what the model wrote may repeat anything it saw.
+        const turnAllowed = sameScope && access !== undefined && accessAllows(access, input.scope);
         const calls: ModelMessage['parts'] = [];
         const results: ModelMessage['parts'] = [];
-        const folderIds: string[] = [];
-        const toolGroups: string[] = [];
+        const reduced: ModelMessage['parts'] = [];
+        let saved = false;
+        const folderIds = new Set<string>(turnAllowed ? access.folderIds : []);
+        const toolGroups = new Set<string>(turnAllowed ? access.toolGroups : []);
         for (const part of turn.assistant.parts) {
           const said = textOf(part);
           if (said !== null) {
             // What another scope's turns said is only visible through the answer the user got.
-            if (sameScope && said !== '') calls.push({ type: 'text', text: said });
+            if (turnAllowed && said !== '') calls.push({ type: 'text', text: said });
           } else if (isCall(part)) {
             const result = turn.results.get(part.ref);
-            const folder = result?.folderId;
+            const from = [...(result?.folderId === undefined ? [] : [result.folderId]), ...(result?.folderIds ?? [])];
             const group = result?.toolGroup;
-            const allowed =
-              sameScope &&
-              (folder === undefined || input.scope.folderIds.includes(folder)) &&
-              (group === undefined || groupAllowed(group, input.scope));
-            if (allowed && folder !== undefined) folderIds.push(folder);
-            if (allowed && group !== undefined) toolGroups.push(group);
+            const needs = { folderIds: from, toolGroups: group === undefined ? [] : [group] };
+            const allowed = turnAllowed && accessAllows(needs, input.scope);
+            if (allowed) {
+              for (const folder of needs.folderIds) folderIds.add(folder);
+              for (const name of needs.toolGroups) toolGroups.add(name);
+            }
             const id = wireId(part.id);
             calls.push({ type: 'tool_call', id, name: part.name, arguments: allowed ? part.arguments : '{}' });
-            results.push({
-              type: 'tool_result',
+            const answer = {
+              type: 'tool_result' as const,
               callId: id,
               name: part.name,
               text: !allowed ? OMITTED_RESULT_TEXT : (result?.text ?? MISSING_RESULT_TEXT),
               isError: result === undefined ? true : result.isError,
-            });
+            };
+            results.push(answer);
+            const old = allowed && result?.replayable === true && answer.text.length > REDUCIBLE_CHARS;
+            saved ||= old;
+            reduced.push(old ? { ...answer, text: reducedText(part.name, answer.text.length) } : answer);
           }
           // Reasoning and provider data are kept in storage and never sent.
         }
         if (calls.length === 0) continue;
         const messages: ModelMessage[] = [{ role: 'assistant', parts: calls }];
         if (results.length > 0) messages.push({ role: 'tool', parts: results });
-        blocks.push({ kind: 'turn', messages, messageId: trigger.id, runId: run.runId, seq: turn.lastSeq, pinned: false, folderIds, toolGroups });
+        blocks.push({
+          kind: 'turn',
+          messages,
+          messageId: trigger.id,
+          runId: run.runId,
+          seq: turn.lastSeq,
+          pinned: false,
+          folderIds: [...folderIds],
+          toolGroups: [...toolGroups],
+          projectIds: turnAllowed ? (access.projectIds ?? []) : [],
+          ...(saved ? { reduced: [messages[0]!, { role: 'tool' as const, parts: reduced }] } : {}),
+        });
       }
-      if (turns.length > 0) {
-        open.set(run.runId, { turns: sameScope ? all : [], stopReason: run.stopReason, included: true });
+      if (all.length > 0) {
+        open.set(run.runId, run);
       }
     }
   };
@@ -220,16 +329,18 @@ export function buildHistory(input: HistoryInput): HistoryBlock[] {
       addTurns(message, -1);
       continue;
     }
-    const run = message.runId === null || message.runId === undefined ? undefined : open.get(message.runId);
-    if (run === undefined) {
-      blocks.push(messageBlock(message, message.text));
-      continue;
+    const access =
+      input.answers === undefined
+        ? { folderIds: [], toolGroups: [] }
+        : (input.answers.get(message.runId ?? '') ?? null);
+    if (access === null || !accessAllows(access, input.scope)) {
+      if (message.text !== '') blocks.push(messageBlock(message, WITHHELD_ANSWER_TEXT));
+    } else {
+      const rest = answerText(message);
+      if (rest !== '') blocks.push(messageBlock(message, rest, false, access));
     }
-    const rest = remainder(message.text, run.turns);
-    if (rest !== '') {
-      blocks.push(messageBlock(message, rest));
-      open.delete(message.runId!);
-    }
+    // The run answered, whether or not anything of the answer may be sent.
+    if (message.runId !== null && message.runId !== undefined) open.delete(message.runId);
   }
   return blocks;
 }

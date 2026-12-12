@@ -62,7 +62,7 @@ export const runUsageSchema = z.object({
 export type RunUsage = z.infer<typeof runUsageSchema>;
 
 /** Why an interrupted run cannot be continued. */
-export const RUN_RESUME_BLOCKS = ['side_effects', 'unreconciled', 'uncertain', 'superseded', 'scope_changed'] as const;
+export const RUN_RESUME_BLOCKS = ['side_effects', 'unreconciled', 'uncertain', 'superseded', 'scope_changed', 'storage_limit'] as const;
 export type RunResumeBlock = (typeof RUN_RESUME_BLOCKS)[number];
 
 export const runDtoSchema = z.object({

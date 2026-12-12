@@ -662,7 +662,10 @@ describe('R3.1 continuity: compaction inside a run', () => {
     const step: Step = (request) => {
       if (request.tools === undefined) return say('{"narrative":"earlier reads of big.txt"}');
       reads += 1;
-      return reads <= 8 ? useTool(`c${String(reads)}`, 'fs__read_file', { path: 'big.txt', startLine: reads }) : say('done');
+      // What the model writes cannot be left out like an old read, so it has to be summarized.
+      return reads <= 8
+        ? [{ type: 'text_delta' as const, text: 'notes '.repeat(1_500) }, ...useTool(`c${String(reads)}`, 'fs__read_file', { path: 'big.txt', startLine: reads })]
+        : say('done');
     };
     const ctx = await setup({ script: Array.from({ length: 40 }, () => step) });
     new ModelRepository(ctx.driver).upsert({

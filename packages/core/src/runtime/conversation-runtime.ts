@@ -89,6 +89,8 @@ export interface ConversationRuntimeOptions {
   readonly tools?: ToolHost;
   /** Where run transcripts live; in memory when the host does not persist them. */
   readonly transcripts?: TranscriptPort;
+  /** Characters of transcript one run may keep; tests lower it. */
+  readonly maxTranscriptChars?: number;
 }
 
 export { INFERENCE_FUSE, MAX_TOOL_CALLS_PER_ROUND } from './run-engine';
@@ -102,6 +104,7 @@ const RESUME_BLOCK_MESSAGES: Record<RunResumeBlock, string> = {
   uncertain: 'run has operations with an uncertain outcome',
   superseded: 'run was superseded by a later message',
   scope_changed: 'the conversation changed project or agent since this run',
+  storage_limit: 'run reached the storage limit of one run',
 };
 const UNKNOWN_OUTCOME_TEXT =
   'The result of this operation is unknown. Do not assume it happened, and do not repeat it without verifying.';
@@ -221,6 +224,8 @@ export class ConversationRuntime {
       logger: this.logger,
       transcripts: this.transcripts,
       scope: (threadId) => this.scopeOf(threadId),
+      operations: (threadId) =>
+        this.tools === null ? [] : this.transcripts.operations(threadId, this.tools.writeToolNames()),
     });
     this.engine = new RunEngine({
       context: this.context,
@@ -232,6 +237,7 @@ export class ConversationRuntime {
       logger: this.logger,
       clock: this.clock,
       partialFlushMs: this.partialFlushMs,
+      maxTranscriptChars: options.maxTranscriptChars,
     });
   }
 
@@ -481,6 +487,10 @@ export class ConversationRuntime {
       floorInputTokens: undefined,
       spent: 0,
       loops: new LoopGuard(),
+      access: { folderIds: [], toolGroups: [] },
+      trimmed: 0,
+      trimmedTokens: 0,
+      stored: 0,
       executing: false,
       cancelTimer: null,
     };
@@ -612,6 +622,7 @@ export class ConversationRuntime {
         this.finalizeFailed(record, domain);
       }
     } finally {
+      this.context.release(record.threadId);
       // The tool a cancellation gave up on has ended: the conversation is free.
       if (this.lingering.get(record.threadId) === record.runId) this.confirmEnded(record);
     }
@@ -1078,6 +1089,10 @@ export class ConversationRuntime {
       // A new stretch: the user asked to continue.
       spent: 0,
       loops: new LoopGuard(),
+      access: { folderIds: [], toolGroups: [] },
+      trimmed: 0,
+      trimmedTokens: 0,
+      stored: 0,
       executing: false,
       cancelTimer: null,
     };
@@ -1164,6 +1179,8 @@ export class ConversationRuntime {
    */
   private resumeBlock(run: RunDTO): RunResumeBlock | null {
     if (run.status !== 'interrupted') return null;
+    // Continuing would hit the same limit before doing anything.
+    if (run.stopReason === 'storage_limit') return 'storage_limit';
     // Offering to continue something that would be refused only leads to an error.
     const thread = this.threads.get(run.threadId);
     if (thread !== null) {

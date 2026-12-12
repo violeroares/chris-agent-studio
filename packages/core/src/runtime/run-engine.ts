@@ -1,4 +1,4 @@
-import { DomainError, fromWireToolName, type ModelEvent, type ModelRef, type ModelRequest, type RunStepPayload, type RunUsage, type StopReason, type TranscriptPart } from '@cas/protocol';
+import { DomainError, fromWireToolName, type ModelEvent, type ModelRef, type ModelRequest, type RunStepPayload, type RunUsage, type StopReason, type TranscriptAccess, type TranscriptPart } from '@cas/protocol';
 import type { StudioEventBus } from '../event-bus';
 import type { ClockPort, LoggerPort, ResolvedProvider, RunStepStorePort, UnitOfWorkPort } from '../ports';
 import type { ContextManager, ContextPlan, ContextPlanInput } from '../context/context-manager';
@@ -20,6 +20,12 @@ import { during, writing } from './run-errors';
  * two decisions of the user (sending, or continuing), retries and summaries included.
  */
 export const INFERENCE_FUSE = 500;
+
+/**
+ * Characters of transcript a run may keep (ADR-072): about four thousand ordinary calls. Not a
+ * limit the user manages; reaching it stops the run before anything else runs.
+ */
+export const MAX_TRANSCRIPT_CHARS = 64 * 1024 * 1024;
 
 /** Calls honored per model turn; the rest are recorded as not executed. */
 export const MAX_TOOL_CALLS_PER_ROUND = 8;
@@ -64,6 +70,13 @@ export interface ActiveRunRecord {
   /** Model calls started in this stretch, for the fuse. */
   spent: number;
   readonly loops: LoopGuard;
+  /** What the request being answered held from granted folders and tool groups. */
+  access: TranscriptAccess;
+  /** Old turns the last request left their reads out of, and the tokens that saved. */
+  trimmed: number;
+  trimmedTokens: number;
+  /** Characters of transcript the run has stored. */
+  stored: number;
   /** A tool is running and may still change something. */
   executing: boolean;
   /** Set while cancellation waits for that tool. */
@@ -136,12 +149,14 @@ export interface RunEngineOptions {
   readonly logger: LoggerPort;
   readonly clock: ClockPort;
   readonly partialFlushMs: number;
+  /** Tests lower it; production keeps the default. */
+  readonly maxTranscriptChars?: number | undefined;
 }
 
 export type RunOutcome =
   | { readonly kind: 'completed' }
   | { readonly kind: 'cancelled' }
-  | { readonly kind: 'interrupted'; readonly reason: 'round_fuse' | 'loop_detected'; readonly detail?: string };
+  | { readonly kind: 'interrupted'; readonly reason: 'round_fuse' | 'loop_detected' | 'storage_limit'; readonly detail?: string };
 
 const FUSE: RunOutcome = { kind: 'interrupted', reason: 'round_fuse' };
 
@@ -159,6 +174,7 @@ export class RunEngine {
   private readonly logger: LoggerPort;
   private readonly clock: ClockPort;
   private readonly partialFlushMs: number;
+  private readonly maxTranscriptChars: number;
 
   constructor(options: RunEngineOptions) {
     this.context = options.context;
@@ -170,6 +186,7 @@ export class RunEngine {
     this.logger = options.logger;
     this.clock = options.clock;
     this.partialFlushMs = options.partialFlushMs;
+    this.maxTranscriptChars = options.maxTranscriptChars ?? MAX_TRANSCRIPT_CHARS;
   }
 
   flushPartial(record: ActiveRunRecord): void {
@@ -184,9 +201,11 @@ export class RunEngine {
       this.runSteps.append({ runId: record.runId, kind: 'model_call', payload: { text: '', reasoning: '' } }),
     );
     record.stepId = step.id;
+    record.stored = persisting(() => this.transcripts.size(record.runId));
     const stopped = (): boolean => record.cancelRequested || signal.aborted;
     while (!stopped()) {
       if (record.spent >= INFERENCE_FUSE) return FUSE;
+      if (record.stored >= this.maxTranscriptChars) return { kind: 'interrupted', reason: 'storage_limit' };
       record.pendingCalls = [];
       record.parts = [];
       record.turnUsage = null;
@@ -215,7 +234,28 @@ export class RunEngine {
         return { kind: 'interrupted', reason: 'loop_detected', detail: loop };
       }
     }
-    return stopped() ? { kind: 'cancelled' } : { kind: 'completed' };
+    if (stopped()) return { kind: 'cancelled' };
+    this.recordFinalAnswer(record);
+    return { kind: 'completed' };
+  }
+
+  /**
+   * What the answer depended on, kept with the run. After tools, the last inference's text is the
+   * answer; what came before stays with its turns.
+   */
+  private recordFinalAnswer(record: ActiveRunRecord): void {
+    persisting(() => this.transcripts.setAnswerAccess(record.runId, record.access));
+    if (record.turn === 0) return;
+    const text = record.parts.map((part) => (part.type === 'text' && 'text' in part ? String(part.text) : '')).join('');
+    persisting(() =>
+      this.transcripts.append({
+        runId: record.runId,
+        threadId: record.threadId,
+        kind: 'control',
+        turn: record.turn,
+        parts: [{ type: 'final', text }],
+      }),
+    );
   }
 
   private async streamInto(record: ActiveRunRecord, request: ModelRequest): Promise<void> {
@@ -237,7 +277,7 @@ export class RunEngine {
   /** Builds the request, compacting first when the context asks for it. */
   private async prepareRequest(record: ActiveRunRecord): Promise<ModelRequest> {
     const input = contextInput(record.threadId, record.modelRef, record.resolved, record.offered);
-    const bounded = { ...input, floorInputTokens: record.floorInputTokens };
+    const bounded = { ...input, floorInputTokens: record.floorInputTokens, trimmedTokensBefore: record.trimmedTokens };
     let plan = this.context.plan(bounded);
     if (plan.fixedOverflow) {
       // Compacting the history cannot free what instructions and pinned memory take.
@@ -263,7 +303,7 @@ export class RunEngine {
     if (!plan.fits) {
       throw this.context.overflowError(plan, record.modelRef.modelId);
     }
-    record.estimatedInputTokens = plan.dto.estimatedInputTokens;
+    this.adopt(record, plan);
     return buildRequest(record, plan);
   }
 
@@ -289,7 +329,19 @@ export class RunEngine {
     }
     record.floorInputTokens = undefined;
     const plan = this.context.plan(input);
-    return plan.fits ? buildRequest(record, plan) : null;
+    if (!plan.fits) return null;
+    this.adopt(record, plan);
+    return buildRequest(record, plan);
+  }
+
+  /** What the request about to be sent holds. */
+  private adopt(record: ActiveRunRecord, plan: ContextPlan): void {
+    record.estimatedInputTokens = plan.dto.estimatedInputTokens;
+    record.access = plan.access;
+    // What was just left out may be read once more without counting as going round.
+    if (plan.trimmed > record.trimmed) record.loops.forget();
+    record.trimmed = plan.trimmed;
+    record.trimmedTokens = plan.trimmedTokens;
   }
 
   private compactionCall(record: ActiveRunRecord): { signal: AbortSignal; onInference: () => void } {
@@ -326,7 +378,12 @@ export class RunEngine {
         const rows = calls.map((call) => host.plan({ ...identity, call, turn }));
         let next = 0;
         const parts = record.parts.map((part) => (part.type === 'tool_call' ? { ...part, ref: rows[next++]!.id } : part));
-        this.transcripts.append({ ...identity, kind: 'assistant', turn, parts });
+        record.stored += this.transcripts.append({
+          ...identity,
+          kind: 'assistant',
+          turn,
+          parts: [{ type: 'access', ...record.access }, ...parts],
+        });
         if (record.usage !== null) this.transcripts.setUsage(record.runId, record.usage);
         return rows;
       }),
@@ -339,8 +396,21 @@ export class RunEngine {
     );
     for (const [index, call] of calls.entries()) {
       const toolCallId = planned[index]!.id;
+      let used = record.access;
+      const attribute = (more: TranscriptAccess): void => {
+        used = {
+          ...used,
+          folderIds: [...new Set([...used.folderIds, ...more.folderIds])],
+          toolGroups: [...new Set([...used.toolGroups, ...more.toolGroups])],
+        };
+        this.transcripts.setAccess(toolCallId, used);
+      };
       const onRecord = (result: InvokeResult): void => {
-        this.transcripts.append({
+        attribute({
+          folderIds: [...(result.folderId === undefined ? [] : [result.folderId]), ...(result.folderIds ?? [])],
+          toolGroups: result.toolGroup === undefined ? [] : [result.toolGroup],
+        });
+        record.stored += this.transcripts.append({
           ...identity,
           kind: 'tool_result',
           turn,
@@ -354,6 +424,8 @@ export class RunEngine {
               isError: result.isError,
               ...(result.folderId === undefined ? {} : { folderId: result.folderId }),
               ...(result.toolGroup === undefined ? {} : { toolGroup: result.toolGroup }),
+              ...(result.folderIds === undefined ? {} : { folderIds: [...result.folderIds] }),
+              ...(result.replayable === undefined ? {} : { replayable: result.replayable }),
             },
           ],
         });
@@ -363,6 +435,8 @@ export class RunEngine {
         result = host.skip(toolCallId, call.name, 'cancelled', onRecord);
       } else if (loop !== null) {
         result = host.skip(toolCallId, call.name, 'paused', onRecord);
+      } else if (record.stored >= this.maxTranscriptChars) {
+        result = host.skip(toolCallId, call.name, 'storage', onRecord);
       } else if (index >= MAX_TOOL_CALLS_PER_ROUND) {
         result = host.skip(toolCallId, call.name, 'too_many', onRecord);
       } else {
@@ -373,7 +447,10 @@ export class RunEngine {
             toolCallId,
             onRecord,
             signal: record.controller.signal,
-            onExecute: () => void (record.executing = true),
+            onExecute: (access) => {
+              persisting(() => attribute(access));
+              record.executing = true;
+            },
             annotate: (outcome) => {
               const verdict = record.loops.observe(outcome);
               if (verdict.stop) loop = fromWireToolName(call.name);

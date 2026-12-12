@@ -3,11 +3,11 @@ import type {
   CompactionDTO,
   CompactionSummary,
   ContextPlanDTO,
-  MemoryDTO,
   ModelInfo,
   ModelMessage,
   ModelProvider,
   ModelRef,
+  TranscriptAccess,
   TranscriptScope,
 } from '@cas/protocol';
 import type { StudioEventBus } from '../event-bus';
@@ -15,6 +15,7 @@ import {
   EMPTY_CONTEXT_SOURCES,
   NULL_LOGGER,
   type CompactionStorePort,
+  type ContextMemory,
   type ContextSourcePort,
   type ContextSources,
   type LoggerPort,
@@ -30,8 +31,9 @@ import {
 } from './budget';
 import { frameSummary, mergeSummaries, parseSummary, renderSummary, SUMMARIZER_INSTRUCTIONS } from './summary';
 import { estimateMessagesTokens, estimateTokens } from './tokens';
-import { buildHistory, historyMessages, scopeAllows, type HistoryBlock } from './history';
-import type { TranscriptPort } from './transcript';
+import { accessAllows, buildHistory, historyMessages, scopeAllows, type HistoryBlock } from './history';
+import type { RunTranscript, TranscriptPort } from './transcript';
+import { factsAccess, hasUnsettled, renderFacts, type OperationRecord } from './facts';
 
 /** Share of the input budget kept verbatim after a compaction. */
 const RECENT_TAIL_RATIO = 0.4;
@@ -47,6 +49,8 @@ const CHUNK_CHARS_PER_TOKEN = 2.2;
 const MAX_SUGGESTIONS_PER_COMPACTION = 5;
 /** Tool turns that stay word for word when a run is compacted from the inside. */
 const KEPT_TOOL_TURNS = 2;
+/** Conversations whose transcript entries are kept in memory between inferences. */
+const CACHED_THREADS = 4;
 /** What the summarizer reads of one tool result or argument document. */
 const SUMMARIZED_PART_CHARS = 4_000;
 
@@ -70,6 +74,8 @@ export interface ContextPlanInput {
   readonly tools?: { readonly preamble: string; readonly specTokens: number } | undefined;
   /** What the provider counted for the last request plus what was added since: a lower bound. */
   readonly floorInputTokens?: number | undefined;
+  /** Tokens already left out of the last request: what the floor was counted without. */
+  readonly trimmedTokensBefore?: number | undefined;
 }
 
 export interface ContextPlan {
@@ -87,6 +93,11 @@ export interface ContextPlan {
   /** Tokens of the parts that never shrink, for the error shown to the user. */
   readonly fixedTokens: { readonly instructions: number; readonly pinnedMemory: number };
   readonly dto: ContextPlanDTO;
+  /** What the request holds that came from granted folders and tool groups. */
+  readonly access: TranscriptAccess;
+  /** Old turns sent with their reads left out, and the tokens that saved. */
+  readonly trimmed: number;
+  readonly trimmedTokens: number;
 }
 
 export interface CompactInput extends ContextPlanInput {
@@ -105,7 +116,9 @@ export interface ContextManagerOptions {
   readonly bus: StudioEventBus;
   readonly logger?: LoggerPort;
   /** Without it the history holds the visible messages only. */
-  readonly transcripts?: Pick<TranscriptPort, 'load'> | undefined;
+  readonly transcripts?: Pick<TranscriptPort, 'load' | 'answerAccess' | 'cleanUntil'> | undefined;
+  /** What the host recorded about operations that change things. */
+  readonly operations?: ((threadId: string) => readonly OperationRecord[]) | undefined;
   /** The scope a thread is in right now; content from another one is not sent. */
   readonly scope?: ((threadId: string) => TranscriptScope) | undefined;
 }
@@ -114,6 +127,8 @@ const NO_SCOPE: TranscriptScope = { projectId: null, agentId: null, folderIds: [
 
 interface Assembled {
   readonly sources: ContextSources;
+  /** Every memory, including those not sent: what is not proposed again. */
+  readonly known: ContextSources['memories'];
   /** The compaction in force, or null when there is none usable in this scope. */
   readonly compaction: CompactionDTO | null;
   /** History not covered by it; partials of unfinished answers excluded. */
@@ -139,7 +154,7 @@ function words(text: string): Set<string> {
   );
 }
 
-function memoryLine(memory: MemoryDTO): string {
+function memoryLine(memory: ContextMemory): string {
   return `- ${memory.title === memory.content ? memory.content : `${memory.title}: ${memory.content}`}`;
 }
 
@@ -148,16 +163,16 @@ function memoryLine(memory: MemoryDTO): string {
  * word overlap with the latest user text and then by recency. The chosen
  * entries keep a stable order so prefix caches survive between turns.
  */
-function pinnedMemories(memories: readonly MemoryDTO[]): MemoryDTO[] {
+function pinnedMemories(memories: readonly ContextMemory[]): ContextMemory[] {
   return memories.filter((memory) => memory.status === 'active' && memory.pinned);
 }
 
-function selectMemories(memories: readonly MemoryDTO[], query: string, budget: number): MemoryDTO[] {
+function selectMemories(memories: readonly ContextMemory[], query: string, budget: number): ContextMemory[] {
   const active = memories.filter((memory) => memory.status === 'active');
   const pinned = pinnedMemories(memories);
   const others = active.filter((memory) => !memory.pinned);
   const queryWords = words(query);
-  const score = (memory: MemoryDTO) =>
+  const score = (memory: ContextMemory) =>
     [...words(`${memory.title} ${memory.content}`)].filter((word) => queryWords.has(word)).length;
   const ranked = others
     .map((memory, index) => ({ memory, index, score: score(memory) }))
@@ -314,7 +329,13 @@ export class ContextManager {
   private readonly sources: ContextSourcePort;
   private readonly bus: StudioEventBus;
   private readonly logger: LoggerPort;
-  private readonly transcripts: Pick<TranscriptPort, 'load'> | undefined;
+  private readonly transcripts: Pick<TranscriptPort, 'load' | 'answerAccess' | 'cleanUntil'> | undefined;
+  private readonly operations: (threadId: string) => readonly OperationRecord[];
+  /**
+   * Entries already read, per conversation. They are never changed once written, and every run's
+   * scope and every permission is still read and applied on each request.
+   */
+  private readonly entries = new Map<string, Map<string, RunTranscript['entries']>>();
   private readonly scope: (threadId: string) => TranscriptScope;
   private readonly running = new Map<string, Promise<unknown>>();
 
@@ -325,12 +346,74 @@ export class ContextManager {
     this.bus = options.bus;
     this.logger = options.logger ?? NULL_LOGGER;
     this.transcripts = options.transcripts;
+    this.operations = options.operations ?? (() => []);
     this.scope = options.scope ?? (() => NO_SCOPE);
   }
 
+  /** Forgets what was read of a conversation, once nothing is running in it. */
+  release(threadId: string): void {
+    this.entries.delete(threadId);
+  }
+
+  private loadTranscripts(threadId: string, triggers: readonly string[]): readonly RunTranscript[] {
+    if (this.transcripts === undefined) return [];
+    const known = this.entries.get(threadId) ?? new Map<string, RunTranscript['entries']>();
+    const after = new Map([...known].map(([runId, entries]) => [runId, entries.at(-1)?.seq ?? -1]));
+    const next = new Map<string, RunTranscript['entries']>();
+    const runs = this.transcripts.load(threadId, triggers, after).map((run) => {
+      const entries = [...(known.get(run.runId) ?? []), ...run.entries];
+      next.set(run.runId, entries);
+      return { ...run, entries };
+    });
+    this.entries.delete(threadId);
+    this.entries.set(threadId, next);
+    if (this.entries.size > CACHED_THREADS) this.entries.delete(this.entries.keys().next().value!);
+    return runs;
+  }
+
+  /**
+   * The blocks as they are sent. Old reads give way to a line once the request passes the preventive
+   * threshold, before anything is summarized; the last tool rounds stay whole.
+   */
+  private trim(blocks: readonly HistoryBlock[], over: boolean): { blocks: readonly HistoryBlock[]; trimmed: number } {
+    if (!over) return { blocks, trimmed: 0 };
+    const turns = blocks.flatMap((block, index) => (block.kind === 'turn' ? [index] : []));
+    const old = new Set(turns.slice(0, -KEPT_TOOL_TURNS));
+    let trimmed = 0;
+    const next = blocks.map((block, index) => {
+      if (!old.has(index) || block.reduced === undefined) return block;
+      trimmed += 1;
+      return { ...block, messages: block.reduced };
+    });
+    return { blocks: next, trimmed };
+  }
+
   plan(input: ContextPlanInput): ContextPlan {
-    const { sources, compaction, blocks } = this.assemble(input.threadId);
+    const { sources, compaction, blocks: whole, scope } = this.assemble(input.threadId);
     const window = input.model.modelInfo?.contextWindow ?? null;
+    const records = this.operations(input.threadId);
+    // Without a summary the turns themselves show what happened, unless something is unsettled.
+    const factsText = compaction !== null || hasUnsettled(records) ? renderFacts(records, scope) : '';
+    const userLimit = planReservation({
+      inputTokens: 0,
+      contextWindow: window,
+      userLimit: input.userMaxOutput,
+      modelMaxOutput: input.model.modelInfo?.maxOutputTokens,
+    }).reservation;
+    const over = exceedsCompactionThreshold({
+      inputTokens: Math.max(
+        inflate(estimateMessagesTokens(historyMessages(whole)) + (input.tools?.specTokens ?? 0) + estimateTokens(input.tools?.preamble ?? '')),
+        // The floor was counted on a request already trimmed: put that back to decide.
+        input.floorInputTokens === undefined ? 0 : input.floorInputTokens + (input.trimmedTokensBefore ?? 0),
+      ),
+      reservation: userLimit ?? DEFAULT_OUTPUT_RESERVATION,
+      contextWindow: window,
+    });
+    const { blocks, trimmed } = this.trim(whole, over);
+    const trimmedTokens = inflate(estimateMessagesTokens(historyMessages(whole)) - estimateMessagesTokens(historyMessages(blocks)));
+    // What the provider counted included what is being left out for the first time, and nothing else.
+    const newlyOut = Math.max(0, trimmedTokens - (input.trimmedTokensBefore ?? 0));
+    const floor = Math.max(0, (input.floorInputTokens ?? 0) - newlyOut);
     const history = historyMessages(blocks);
     if (input.pendingText !== undefined) {
       history.push(textMessage('user', input.pendingText));
@@ -339,12 +422,7 @@ export class ContextManager {
     const query = input.pendingText ?? (lastRequest === undefined ? '' : messageText(lastRequest));
     const instructions = instructionsText(sources);
     const summaryText = compaction === null ? '' : frameSummary(compaction.summary);
-    const wantedReservation = planReservation({
-      inputTokens: 0,
-      contextWindow: window,
-      userLimit: input.userMaxOutput,
-      modelMaxOutput: input.model.modelInfo?.maxOutputTokens,
-    }).reservation;
+    const wantedReservation = userLimit;
     // Pinned memory always goes in and is counted first; the rest of the memory
     // only gets what is left of the window, so it never crowds out the turn.
     const pinned = pinnedMemories(sources.memories);
@@ -373,13 +451,13 @@ export class ContextManager {
     // Only the user's own configuration is a system instruction; the model-written
     // summary goes with the conversation, in the user role (H5.2).
     const system = [instructions, toolsText, memoryText].filter((part) => part !== '').join('\n\n');
-    const conversation = withSummary(history, summaryText);
+    const conversation = withSummary(history, [summaryText, factsText].filter((part) => part !== '').join('\n\n'));
     const messages = system === '' ? conversation : [textMessage('system', system), ...conversation];
 
     // The tool definitions travel outside the messages and count too.
     const inputTokens = Math.max(
       inflate(estimateMessagesTokens(messages) + (input.tools?.specTokens ?? 0)),
-      input.floorInputTokens ?? 0,
+      floor,
     );
     const reservation = planReservation({
       inputTokens,
@@ -402,14 +480,34 @@ export class ContextManager {
         ['instructions', estimateTokens(instructions)],
         ['tools', toolsTokens],
         ['memory', estimateTokens(memoryText)],
-        ['summary', estimateTokens(summaryText)],
+        ['summary', estimateTokens(summaryText) + estimateTokens(factsText)],
         ['history', estimateMessagesTokens(history)],
       ] as const
     )
       .filter(([, tokens]) => tokens > 0)
       .map(([kind, tokens]) => ({ kind, tokens: inflate(tokens) }));
+    // Everything restricted the request holds: what is answered from it depends on all of it.
+    const named = factsText === '' ? [] : [factsAccess(records, scope)];
+    // A project's memory, written or derived, keeps what was answered with it in that project.
+    const remembered = memories.map((memory) => ({
+      folderIds: memory.access?.folderIds ?? [],
+      toolGroups: memory.access?.toolGroups ?? [],
+      projectIds: [...(memory.access?.projectIds ?? []), ...(memory.projectId === null ? [] : [memory.projectId])],
+    }));
+    // A summary without a record passed as clean, but its project's memory may have been in front of it.
+    const unrecorded =
+      compaction !== null && compaction.scope == null && scope.projectId !== null ? [scope.projectId] : [];
+    const used = [...blocks, ...named, ...remembered];
+    const projectIds = [...new Set([...(compaction?.scope?.projectIds ?? []), ...unrecorded, ...used.flatMap((item) => ('projectIds' in item ? (item.projectIds ?? []) : []))])];
     return {
       messages,
+      access: {
+        folderIds: [...new Set([...(compaction?.scope?.folderIds ?? []), ...used.flatMap((item) => item.folderIds)])],
+        toolGroups: [...new Set([...(compaction?.scope?.toolGroups ?? []), ...used.flatMap((item) => item.toolGroups ?? [])])],
+        ...(projectIds.length === 0 ? {} : { projectIds }),
+      },
+      trimmed,
+      trimmedTokens,
       maxOutputTokens: reservation.reservation,
       fits: reservation.fits && !fixedOverflow,
       needsCompaction,
@@ -477,24 +575,49 @@ export class ContextManager {
   }
 
   private assemble(threadId: string): Assembled {
-    const sources = this.sources.load(threadId);
+    const loaded = this.sources.load(threadId);
     const scope = this.scope(threadId);
+    // Only what the user wrote is sent regardless of the folders and tool groups granted now.
+    const sources = {
+      ...loaded,
+      memories: loaded.memories.filter(
+        (memory) => memory.source === 'user' || (memory.access != null && accessAllows(memory.access, scope)),
+      ),
+    };
     const latest = this.compactions?.latest(threadId) ?? null;
-    // A summary built from tool results is only usable where those results could be sent.
-    const compaction = latest === null || latest.scope == null || scopeAllows(latest.scope, scope) ? latest : null;
+    // A summary is only usable where all it was built from could be sent. One without a record of
+    // that needs evidence that there was nothing to record.
+    const usable =
+      latest === null ||
+      (latest.scope == null
+        ? (this.transcripts?.cleanUntil(threadId, latest.createdAt) ?? true)
+        : latest.scope.complete === true &&
+          // What tools read stays with the agent and project that read it; memory, with its project.
+          (latest.scope.folderIds.length + (latest.scope.toolGroups?.length ?? 0) === 0
+            ? accessAllows({ folderIds: [], toolGroups: [], projectIds: latest.scope.projectIds }, scope)
+            : scopeAllows(latest.scope, scope)));
+    const compaction = usable ? latest : null;
     const all = this.messages.list(threadId);
     const covered =
       compaction === null ? -1 : all.findIndex((message) => message.id === compaction.coversToMessageId);
     const tail = all.slice(covered + 1).filter((message) => message.status === 'complete');
     const resumed = compaction?.coversRunId == null || covered < 0 ? undefined : all[covered];
-    const triggers = [resumed, ...tail].flatMap((message) => (message?.role === 'user' ? [message.id] : []));
+    // An answer can outlive its request in a summary: its run is still needed to know what of it
+    // may be sent. A run is always started by the request before its answer.
+    const requests = tail.map((message) => {
+      if (message.role === 'user') return message.id;
+      const at = all.indexOf(message);
+      return message.runId == null ? undefined : all.slice(0, at).findLast((earlier) => earlier.role === 'user')?.id;
+    });
+    const triggers = [...new Set([resumed?.role === 'user' ? resumed.id : undefined, ...requests].filter((id) => id !== undefined))];
     const blocks = buildHistory({
       messages: tail,
-      transcripts: this.transcripts?.load(threadId, triggers) ?? [],
+      transcripts: this.loadTranscripts(threadId, triggers),
       scope,
+      ...(this.transcripts === undefined ? {} : { answers: this.transcripts.answerAccess(threadId) }),
       ...(resumed === undefined ? {} : { resume: { trigger: resumed, afterSeq: compaction?.coversToEntrySeq ?? -1 } }),
     });
-    return { sources, compaction, blocks, scope };
+    return { sources, known: loaded.memories, compaction, blocks, scope };
   }
 
   private async runCompaction(input: CompactInput): Promise<CompactionDTO | null> {
@@ -506,7 +629,7 @@ export class ContextManager {
       throw cancelled();
     }
     const before = this.plan({ ...input, floorInputTokens: undefined });
-    const { sources, compaction, blocks, scope } = this.assemble(input.threadId);
+    const { sources, known, compaction, blocks, scope } = this.assemble(input.threadId);
     const all = withPending(blocks, input.pendingText);
     const historyTokens = blocks.reduce((total, block) => total + blockTokens(block), 0);
     const budget = before.dto.availableInputTokens ?? historyTokens;
@@ -533,22 +656,33 @@ export class ContextManager {
         this.bus.emit('compaction.state', { threadId: input.threadId, status: 'finished' });
         return null;
       }
-      const tokensBefore = before.dto.estimatedInputTokens;
+      // Measured without the trimming, like what the summary removes.
+      const tokensBefore = before.dto.estimatedInputTokens + before.trimmedTokens;
       const covers = coverage(all, cut);
-      const fromTools = old.some((block) => block.kind === 'turn') || compaction?.scope != null;
+      const projectIds = [
+        ...new Set([
+          ...(compaction?.scope?.projectIds ?? []),
+          ...(compaction !== null && compaction.scope == null && scope.projectId !== null ? [scope.projectId] : []),
+          ...old.flatMap((block) => block.projectIds ?? []),
+        ]),
+      ];
       const folderIds = new Set([...(compaction?.scope?.folderIds ?? []), ...old.flatMap((block) => block.folderIds)]);
       const toolGroups = new Set([...(compaction?.scope?.toolGroups ?? []), ...old.flatMap((block) => block.toolGroups)]);
       const created = store.create({
         threadId: input.threadId,
         coversFromMessageId: compaction?.coversFromMessageId ?? old.find((block) => block.messageId !== null)!.messageId!,
         ...covers,
-        ...(fromTools ? { scope: { projectId: scope.projectId, agentId: scope.agentId, folderIds: [...folderIds], toolGroups: [...toolGroups] } } : {}),
+        scope: { projectId: scope.projectId, agentId: scope.agentId, folderIds: [...folderIds], toolGroups: [...toolGroups], ...(projectIds.length === 0 ? {} : { projectIds }), complete: true as const },
         summary,
         modelRef: input.model.modelRef,
         tokensBefore,
         tokensAfter: Math.max(0, tokensBefore - inflate(removed - replaced)),
       });
-      this.suggest(input.threadId, sources, summary);
+      this.suggest(input.threadId, { ...sources, memories: known }, summary, {
+        folderIds: [...folderIds],
+        toolGroups: [...toolGroups],
+        projectIds,
+      });
       this.bus.emit('compaction.created', {
         compactionId: created.id,
         threadId: input.threadId,
@@ -627,7 +761,7 @@ export class ContextManager {
   }
 
   /** R2-D6: decisions and constraints of a project become memory proposals. */
-  private suggest(threadId: string, sources: ContextSources, summary: CompactionSummary): void {
+  private suggest(threadId: string, sources: ContextSources, summary: CompactionSummary, access: TranscriptAccess): void {
     if (sources.project === null) {
       return;
     }
@@ -639,7 +773,7 @@ export class ContextManager {
       return;
     }
     try {
-      this.sources.suggestMemories(threadId, items);
+      this.sources.suggestMemories(threadId, items, access);
     } catch {
       // A proposal is optional: it never invalidates a persisted compaction.
       this.logger.log('warn', 'memory suggestions could not be stored', { threadId });

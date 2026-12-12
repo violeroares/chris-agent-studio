@@ -108,6 +108,8 @@ Convenciones: `id TEXT PRIMARY KEY` (ULID con prefijo), `created_at`/`updated_at
 >
 > **Copia previa y recuperación.** Antes de `0013`, una instalación existente se copia con `VACUUM INTO` (incluye lo que está en el WAL) a `studio.db.pre-0013`; se verifica con `integrity_check` y comparando filas por tabla. Nunca se sobrescribe una copia anterior (`-2`, `-3`, …). Si la copia falla, no se migra y la aplicación no arranca. Para volver atrás: cerrar la aplicación, apartar `studio.db`, `studio.db-wal` y `studio.db-shm`, y renombrar la copia a `studio.db`. **Se pierde todo lo escrito después de la copia** y hace falta la versión anterior de la aplicación.
 
+> **R3.1 (E4b)**: la migración `0014_r3_1_call_access` solo agrega `tool_calls.access_json`. Las entradas de la transcripción admiten la parte `access` y, en resultados, `folderIds` y `replayable`; `compactions.scope_json` agrega `complete`. `runs.stop_reason` admite `storage_limit`. La migración `0015_r3_1_provenance` agrega `runs.access_json` y `memories.access_json` (nulo = desconocido). La copia previa se hace antes de cualquiera de `0013`–`0015` que falte y lleva el número de la primera (`.pre-0013` desde R3, `.pre-0014` desde una base que ya tenía `0013`).
+
 ## 4. Migraciones
 
 - Archivos SQL numerados en `packages/persistence/migrations/NNNN_descripcion.sql`, aplicados en transacción; tabla `schema_migrations(version, applied_at, checksum)`.
