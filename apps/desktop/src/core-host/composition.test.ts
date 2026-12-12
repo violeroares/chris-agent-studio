@@ -218,7 +218,7 @@ describe('core host composition', () => {
     const harness = await createHarness();
     try {
       const info = call<{ name: string; version: string; protocol: number }>(harness.services, APP_INFO_METHOD);
-      expect(info).toEqual({ name: 'Chris Agent Studio', version: '0.0.2', protocol: ENVELOPE_VERSION });
+      expect(info).toEqual({ name: 'Chris Agent Studio', version: '0.0.3', protocol: ENVELOPE_VERSION });
       call(harness.services, SETTINGS_SET_METHOD, { key: 'theme', value: 'dark' });
       const got = call<{ key: string; value: unknown }>(harness.services, SETTINGS_GET_METHOD, { key: 'theme' });
       expect(got).toEqual({ key: 'theme', value: 'dark' });

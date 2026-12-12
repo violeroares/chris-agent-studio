@@ -17,7 +17,7 @@ describe('method schemas', () => {
     expect(METHOD_PARAMS_SCHEMAS[APP_INFO_METHOD].safeParse({}).success).toBe(true);
     const result = appInfoResultSchema.parse({
       name: 'Chris Agent Studio',
-      version: '0.0.2',
+      version: '0.0.3',
       protocol: 1,
     });
     expect(result.protocol).toBe(1);
