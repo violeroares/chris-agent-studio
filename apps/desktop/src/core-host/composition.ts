@@ -1,3 +1,4 @@
+import { version as desktopVersion } from '../../package.json';
 import type { ClockPort, LoggerPort, UnitOfWorkPort } from '@cas/core';
 import { ConversationRuntime, StudioEventBus, type ConversationRuntimeOptions } from '@cas/core';
 import {
@@ -189,7 +190,7 @@ export function forwardBusEvents(
 export function createCoreHostServices(options: CoreHostServicesOptions): CoreHostServices {
   const { driver } = options;
   const appName = options.appName ?? 'Chris Agent Studio';
-  const appVersion = options.appVersion ?? '0.0.1';
+  const appVersion = options.appVersion ?? desktopVersion;
 
   const settingsRepo = new SettingsRepository(driver);
   const threadsRepo = new ThreadRepository(driver);

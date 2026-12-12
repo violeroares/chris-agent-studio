@@ -27,7 +27,7 @@
  *   --keep  keeps the temporary user-data directory for inspection.
  */
 import { execFileSync, spawn } from 'node:child_process';
-import { closeSync, existsSync, openSync, readSync, rmSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -35,6 +35,7 @@ import { fileURLToPath } from 'node:url';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const appDir = join(repoRoot, 'apps', 'desktop');
+const { productName, version } = JSON.parse(readFileSync(join(appDir, 'package.json'), 'utf8'));
 const exePath =
   process.env['CAS_VERIFY_EXE'] ?? join(appDir, 'release', 'win-unpacked', 'Chris Agent Studio.exe');
 const exeDir = dirname(exePath);
@@ -217,7 +218,7 @@ async function run() {
     'status ready + app.info',
     status !== null &&
       status.state === 'ready' &&
-      status.text.includes('Chris Agent Studio v0.0.1') &&
+      status.text.includes(`${productName} v${version}`) &&
       status.text.includes('protocol 1'),
     status === null ? 'no status element' : `${status.state}: "${status.text}"`,
   );

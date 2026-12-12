@@ -4,7 +4,7 @@
 
 Aplicación de escritorio para Windows destinada a trabajar con agentes de inteligencia artificial locales y cloud, propios y externos.
 
-**Estado:** etapa **R0 completada y aprobada definitivamente** (10 dic 2026, por Chris; incluye las revisiones de diseño R0-UX, R0-UX.2 y R0-UX.3, con validación manual satisfactoria del instalador y de la aplicación real). Versión inicial **0.0.1**. Siguiente etapa: **R1 — pendiente de autorización explícita** (ver `docs/arquitectura/ROADMAP.md` y `docs/desarrollo/R0-PROGRESO.md`).
+**Estado de la aplicación** — R3.1, versión técnica **0.0.2** para Windows. Ver [progreso de R3.1](docs/desarrollo/R3.1-PROGRESO.md) y [hoja de ruta](docs/arquitectura/ROADMAP.md).
 
 ## Documentación
 

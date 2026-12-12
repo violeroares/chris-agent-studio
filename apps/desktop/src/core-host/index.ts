@@ -36,7 +36,6 @@ import {
  */
 
 const APP_NAME = 'Chris Agent Studio';
-const APP_VERSION = '0.0.1';
 
 interface ChildPort {
   postMessage(message: unknown, transfer?: object[]): void;
@@ -142,7 +141,6 @@ async function initialize(
       confirmWriteAccess,
     },
     appName: APP_NAME,
-    appVersion: APP_VERSION,
   });
   handlers = services.handlers;
   // Process-lifetime subscription: the utility process is killed by main, so
