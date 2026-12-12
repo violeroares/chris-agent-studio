@@ -6,7 +6,7 @@
 
 R0 a R3 integradas en `main` (`addb4fd`). En `feat/r3.1-agent-execution-continuity`, Chris cerró la auditoría y las correcciones de R3.1. Codex auditó de forma independiente el candidato E7 e implementó E8.1. Chris aceptó la validación por regresiones, check, build y E2E, sin segunda auditoría independiente. Ver `docs/desarrollo/R3.1-PROGRESO.md`.
 
-E9 autorizada para integrar, empaquetar sin firma y publicar solo el código tras verificar el paquete. La versión técnica de R3.1 es `0.0.2`, tomada de `apps/desktop/package.json` también por el Core Host. Chris hará la instalación limpia manualmente. No iniciar E10 ni R4 ni tocar `chris-agent-studio-dev`. Las secciones siguientes son históricas y describen el cierre de R0.
+E9 autorizada para integrar, empaquetar sin firma y publicar solo el código tras verificar el paquete. La versión técnica de R3.1 es `0.0.2`, tomada de `apps/desktop/package.json` también por el Core Host. El paquete excluye fuentes y archivos de desarrollo de las dependencias y conserva solo el binario SQLite para la arquitectura Windows de destino. Ejecutar verify:packaged desde esa misma arquitectura. Chris hará la instalación limpia manualmente. No iniciar E10 ni R4 ni tocar `chris-agent-studio-dev`. Las secciones siguientes son históricas y describen el cierre de R0.
 
 ## 1. Estado actual
 

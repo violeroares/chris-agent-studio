@@ -354,8 +354,7 @@ async function run() {
       await sleep(250);
     }
   }
-  const h01Status =
-    h01Page === null ? null : await waitForStatusReady(h01Page.webSocketDebuggerUrl, 20000);
+  const h01Status = h01Page === null ? null : await waitForStatusReady(h01Page.webSocketDebuggerUrl, 20000);
   record(
     'H01: packaged renderer ignores ELECTRON_RENDERER_URL',
     h01Page !== null &&
@@ -403,7 +402,23 @@ async function run() {
       ? 'no docs/ or graphics resources inside'
       : graphicsLeaks.slice(0, 5).join(', '),
   );
+  const developmentFiles = paths.filter((entry) =>
+    /\.(?:tsx?|mts|cts|tsbuildinfo|map|gypi?|c|cc|cpp|h|hpp|sh|patch|test\.js|spec\.js)$|(?:^|\/)tsconfig[^/]*\.json$/i.test(
+      entry,
+    ),
+  );
+  record(
+    'asar excludes development files',
+    developmentFiles.length === 0,
+    developmentFiles.slice(0, 5).join(', ') || 'no sources, tests or build metadata',
+  );
   const nodeFiles = paths.filter((p) => p.endsWith('.node'));
+  const sqliteFiles = nodeFiles.filter((entry) => entry.includes('better-sqlite3/prebuilds/'));
+  record(
+    'asar contains only the matching SQLite prebuild',
+    sqliteFiles.length === 1 && sqliteFiles[0].endsWith('/win32-' + process.arch + '.node'),
+    sqliteFiles.join(', ') || 'none',
+  );
   const unpackedOk = nodeFiles.length > 0 && nodeFiles.every((p) => existsSync(join(unpackedDir, p)));
   record(
     'native .node files unpacked from asar',

@@ -22,9 +22,12 @@ files:
   - package.json
   - '!**/*.map'
   - '!**/{.DS_Store,Thumbs.db,desktop.ini}'
-# Production dependencies (@cas/*, better-sqlite3, zod, react, i18next) are
-# collected separately by electron-builder's pnpm collector (hoisted layout
-# supported since v26) and are not governed by the `files` patterns above.
+  # Negative patterns also apply to dependencies collected by pnpm.
+  - '!**/*.{ts,tsx,mts,cts,tsbuildinfo,gyp,gypi,c,cc,cpp,h,hpp,sh,patch}'
+  - '!**/tsconfig*.json'
+  - '!**/node-addon-api/tools/**'
+  - '!**/better-sqlite3/{src,deps}/**'
+  - '!**/better-sqlite3/prebuilds/!(win32-${arch}).node'
 win:
   icon: build/icon.ico
   target:
