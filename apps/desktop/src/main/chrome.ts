@@ -20,15 +20,15 @@ export interface ChromeColors {
 }
 
 export const CHROME_LIGHT: ChromeColors = Object.freeze({
-  color: '#FAF9F6',
-  symbolColor: '#242522',
-  backgroundColor: '#FAF9F6',
+  color: '#FFFFFF',
+  symbolColor: '#242424',
+  backgroundColor: '#FFFFFF',
 });
 
 export const CHROME_DARK: ChromeColors = Object.freeze({
-  color: '#20211F',
-  symbolColor: '#EAE8E2',
-  backgroundColor: '#20211F',
+  color: '#262626',
+  symbolColor: '#EEEEEB',
+  backgroundColor: '#262626',
 });
 
 export const CHROME_OVERLAY_HEIGHT = 46;

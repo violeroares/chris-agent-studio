@@ -12,25 +12,25 @@ import {
   UI_FONT_STACKS,
 } from './tokens';
 
-describe('design tokens (approved V2 prototype)', () => {
+describe('design tokens (V2.5 prototype)', () => {
   it('matches the light palette anchors', () => {
-    expect(LIGHT_PALETTE.bg).toBe('#FAF9F6');
+    expect(LIGHT_PALETTE.bg).toBe('#FFFFFF');
     expect(LIGHT_PALETTE.acc).toBe('#537B64');
-    expect(LIGHT_PALETTE.ink).toBe('#242522');
+    expect(LIGHT_PALETTE.ink).toBe('#242424');
     expect(LIGHT_PALETTE.colorScheme).toBe('light');
   });
 
   it('matches the dark palette anchors', () => {
-    expect(DARK_PALETTE.bg).toBe('#20211F');
-    expect(DARK_PALETTE.acc).toBe('#A0B49C');
-    expect(DARK_PALETTE.ink).toBe('#EAE8E2');
+    expect(DARK_PALETTE.bg).toBe('#262626');
+    expect(DARK_PALETTE.acc).toBe('#83AA91');
+    expect(DARK_PALETTE.ink).toBe('#EEEEEB');
     expect(DARK_PALETTE.colorScheme).toBe('dark');
   });
 
   it('carries the approved small-secondary token (DESIGN-SYSTEM.md §1, V2)', () => {
-    expect(LIGHT_PALETTE.ink2s).toBe('#6C6E65');
-    expect(DARK_PALETTE.ink2s).toBe('#A5A59D');
-    expect(themeCssVariables(LIGHT_PALETTE)).toContain('--ink2s:#6C6E65;');
+    expect(LIGHT_PALETTE.ink2s).toBe('#666663');
+    expect(DARK_PALETTE.ink2s).toBe('#AAAAA6');
+    expect(themeCssVariables(LIGHT_PALETTE)).toContain('--ink2s:#666663;');
   });
 
   it('keeps the approved layout metrics', () => {
@@ -44,7 +44,7 @@ describe('design tokens (approved V2 prototype)', () => {
 
   it('serializes a palette to CSS declarations (custom properties + color-scheme descriptor)', () => {
     const css = themeCssVariables(LIGHT_PALETTE);
-    expect(css).toContain('--bg:#FAF9F6;');
+    expect(css).toContain('--bg:#FFFFFF;');
     expect(css).toContain('--acc-soft:rgba(83,123,100,.11);');
     expect(css).toContain('color-scheme:light;');
     expect(css).not.toContain('colorScheme');

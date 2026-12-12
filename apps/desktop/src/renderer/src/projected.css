@@ -93,14 +93,15 @@ h2.sec.first {
 
 /* ---------- Lists ---------- */
 .list {
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--line2);
 }
 .li {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 14px 8px;
-  border-bottom: 1px solid var(--line);
+  gap: 12px;
+  min-height: 46px;
+  padding: 8px;
+  border-bottom: 1px solid var(--line2);
   width: 100%;
   text-align: left;
   transition: background var(--t-fast);
@@ -114,7 +115,7 @@ button.li:hover:not([disabled]),
 }
 .li .t {
   display: block;
-  font-size: 14.5px;
+  font-size: 14px;
   font-weight: 500;
 }
 .li .s,
@@ -129,12 +130,11 @@ button.li:hover:not([disabled]),
 }
 .li .tile,
 .tile-lg {
-  width: 38px;
-  height: 38px;
+  width: 32px;
+  height: 32px;
   border-radius: var(--r-md);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  display: grid;
+  background: var(--side);
+    display: grid;
   place-items: center;
   color: var(--ink2);
   flex: none;
@@ -846,7 +846,7 @@ dialog.dlg::backdrop {
   border-radius: 0 var(--r-lg) var(--r-lg) 0;
 }
 .layer .n {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink2);
   margin-bottom: 4px;
 }
@@ -909,7 +909,7 @@ dialog.dlg::backdrop {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink2);
 }
 .cap .ic {
@@ -1688,7 +1688,7 @@ button.art-it:disabled {
 .tray-menu-title {
   padding: 8px 10px 4px;
   color: var(--ink2);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
 }
 .tray-menu button {
@@ -1874,7 +1874,7 @@ button.art-it:disabled {
 }
 .ctx-rows thead th {
   color: var(--ink3);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 .ctx-rows th:first-child {
   text-align: left;
@@ -1899,7 +1899,7 @@ button.art-it:disabled {
 }
 .ctx-meta {
   margin: 6px 0 0;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink3);
 }
 .ctx-actions {
@@ -2030,4 +2030,17 @@ button.art-it:disabled {
 .proj-panel > .page {
   width: 100%;
   box-sizing: border-box;
+}
+
+/* V2.5 (UX-21): secondary actions of a row appear on hover and with keyboard focus; where there is
+ * no hover they stay visible. They remain focusable either way. */
+@media (hover: hover) {
+  .li > .ib {
+    opacity: 0;
+  }
+
+  .li:hover > .ib,
+  .li:focus-within > .ib {
+    opacity: 1;
+  }
 }

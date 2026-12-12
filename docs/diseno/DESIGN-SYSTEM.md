@@ -382,3 +382,25 @@ Autorizado por Chris exclusivamente para reflejar las correcciones de la aceptac
 4. **Detalles del proyecto (UX-04).** Dos columnas (1,2 fr / 1 fr, la derecha con mínimo de 320 px) con las rutas aprovechando el ancho y ajustándose sin desbordar; una sola columna bajo 940 px de contenedor.
 5. **Escala de iconos (UX-05).** Glifos de encabezado, pestañas y acciones de 18 px; filas de lista de 16 px; zonas de interacción sin cambios. Solo iconos oficiales del Icon System 1.0.0.
 6. **Textos vigentes (UX-06).** Nota de carpetas: «Los agentes pueden acceder a las carpetas asociadas según los permisos concedidos. Asociar una carpeta no autoriza automáticamente la lectura, escritura ni ejecución de comandos». La nota de política de herramientas del agente y la introducción de la página Herramientas dejan de decir que no existen.
+
+## 19. V2.5: claridad y densidad (12 dic 2026)
+
+Prototipo vigente: `prototipos/claude-v2.5.html` (V2.4 queda como referencia histórica). Los valores de esta sección sustituyen a los de §1 donde difieran. Se conservan logo, verde salvia e Icon System 1.0.0.
+
+| Token | Claro | Oscuro |
+|---|---|---|
+| Contenido y paneles (`--bg`) | `#FFFFFF` | `#262626` |
+| Barra lateral (`--side`) | `#F7F7F5` | `#202020` |
+| Hover (`--hover`) | `#F0F0EE` | `#333333` |
+| Bordes (`--line`) | `#E5E5E3` | `#3D3D3D` |
+| Texto (`--ink`) | `#242424` | `#EEEEEB` |
+| Secundario (`--ink2`) | `#70706D` | `#AAAAA6` |
+| Acento (`--acc`) | `#537B64` | `#83AA91` |
+
+`--ink2s` (secundario pequeño) es `#666663` en claro, para sostener el contraste sobre la barra lateral. La fuente única sigue siendo `packages/ui/src/tokens.ts`.
+
+- **Tipografía:** respuestas 15–16px, interfaz 14px, barra lateral 13–14px, secundario nunca por debajo de 12px, título de pantalla 27px. Se respetan la fuente y el zoom elegidos.
+- **Iconos y filas:** navegación ~18px, acciones ~16px, ficha de categoría 32px sin borde; filas de navegación ~34px y de contenido ~46px.
+- **Superficies:** filas limpias con separadores suaves antes que tarjetas; sombra solo en capas flotantes y en el composer.
+- **Acciones secundarias:** visibles al pasar el cursor y con el foco del teclado; donde no hay hover, siempre visibles. Las acciones importantes no dependen del ratón.
+

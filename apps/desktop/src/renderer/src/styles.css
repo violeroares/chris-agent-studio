@@ -209,8 +209,8 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
 }
 
 .ic.sm {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
 }
 
 .ic.xs {
@@ -370,7 +370,7 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
   padding: 0 10px;
   border-radius: var(--r-md);
   color: var(--ink);
-  font-size: 14px;
+  font-size: 13.5px;
   width: 100%;
   text-align: left;
   white-space: nowrap;
@@ -410,7 +410,7 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
 /* Shortcut hint at the end of a navigation row (V2.4, NAVEGACION.md §7). */
 .ni .cnt {
   margin-left: auto;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink2);
 }
 
@@ -512,7 +512,7 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
   border-radius: 50%;
   display: inline-grid;
   place-items: center;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--bg);
   flex: none;
@@ -689,7 +689,7 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
 
 .kbd {
   font-family: var(--f-mono);
-  font-size: 11px;
+  font-size: 12px;
   padding: 1px 6px;
   border-radius: 5px;
   border: 1px solid var(--line);
@@ -728,7 +728,7 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink2);
   padding: 8px 10px 4px;
   font-weight: 500;
@@ -805,7 +805,7 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
 
 .mi .mdl-sub {
   display: block;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink2);
   font-family: var(--f-mono);
   overflow: hidden;
@@ -828,7 +828,7 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
   height: 22px;
   padding: 0 8px;
   border-radius: var(--r-pill);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   background: var(--press);
   color: var(--ink2);
@@ -1308,7 +1308,7 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
 }
 
 .ph h1 {
-  font: 500 32px/1.1 var(--f-serif);
+  font: 500 27px/1.2 var(--f-serif);
   margin: 0;
   letter-spacing: -0.01em;
   text-wrap: balance;
@@ -1820,7 +1820,7 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
 }
 
 .gs-cat .n {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink3);
   font-variant-numeric: tabular-nums;
 }
@@ -1834,7 +1834,7 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
 
 .gs-grp {
   padding: 10px 10px 4px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--ink2);
   display: flex;
@@ -1918,7 +1918,7 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
 }
 
 .gs-row .r {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink3);
   white-space: nowrap;
   flex-shrink: 0;
@@ -1984,7 +1984,7 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
   height: 36px;
   padding: 0 14px;
   border-top: 1px solid var(--line2);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink2);
   flex-shrink: 0;
 }
@@ -2190,7 +2190,7 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
 }
 
 .prov-field-desc {
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .prov-field .sel {
@@ -2456,7 +2456,7 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
 }
 
 .prov-model-sub {
-  font-size: 11.5px;
+  font-size: 12px;
   word-break: break-all;
 }
 
@@ -2664,7 +2664,7 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
 
 .bubble {
   background: var(--press);
-  border-radius: 16px 16px 4px 16px;
+  border-radius: var(--r-lg);
   padding: 10px 16px;
   max-width: 85%;
   white-space: pre-wrap;
@@ -3152,7 +3152,7 @@ html[data-motion='reduced'] .cursor::after {
   width: 100%;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 18px;
+  border-radius: 14px;
   box-shadow:
     0 1px 2px rgba(0, 0, 0, 0.03),
     0 6px 24px rgba(36, 37, 34, 0.05);
@@ -3393,7 +3393,7 @@ html[data-motion='reduced'] .cursor::after {
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
   background: var(--surface);
-  padding: 14px 16px;
+  padding: 12px 14px;
   margin: 8px 0 14px;
 }
 
@@ -3439,7 +3439,7 @@ html[data-motion='reduced'] .cursor::after {
 
 .tag.mono {
   height: 20px;
-  font-size: 11px;
+  font-size: 12px;
   font-family: var(--f-mono);
   background: var(--press);
   color: var(--ink2);
