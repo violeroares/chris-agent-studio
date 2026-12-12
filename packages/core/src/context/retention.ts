@@ -2,8 +2,8 @@
  * Which old results give way to a notice when a request passes its budget (R3.1-DISENO §6). Pure.
  *
  * Nothing is left out while the request, as it would be sent, stays within the preventive
- * threshold. Past it, only what is needed to get down to a target goes, oldest first: copies read
- * again later, then reads of requests older than the previous one. The current and the previous
+ * threshold. Past it, only what is needed to get down to a target goes, oldest first: results that
+ * appear again later word for word, then reads of requests older than the previous one. The current and the previous
  * request stay whole, and a summary is what makes room for them; their oldest reads go only where no
  * summary can be made. What was left out stays out, so the start of the history does not change
  * from one inference to the next.
@@ -49,7 +49,7 @@ export interface Omission {
   readonly key: string;
   readonly name: string;
   readonly arguments: string;
-  /** The same call was made again later: nothing is lost by leaving this copy out. */
+  /** The same call returned the same content later: nothing is lost by leaving this copy out. */
   readonly superseded: boolean;
 }
 
@@ -80,8 +80,8 @@ function describeCall(raw: string): string {
 export function omissionNotice(omission: Omission, chars: number): string {
   const what = [omission.name, describeCall(omission.arguments)].filter((part) => part !== '').join(' ');
   return omission.superseded
-    ? `[Older result omitted by the application to save context: ${what}. The same call was made again later in this conversation.]`
-    : `[Older result omitted by the application to save context: ${what} (${String(chars)} characters). The call succeeded; its content is not in this request. Run it again only if your next step needs that content.]`;
+    ? `[Older result omitted by the application to save context: ${what}. The same result appears again later in this conversation.]`
+    : `[Older result omitted by the application to save context: ${what} (${String(chars)} characters). The call succeeded; this result is left out. Run it again only if your next step needs that content.]`;
 }
 
 function withOmissions(block: HistoryBlock, chosen: ReadonlyMap<string, Omission>): HistoryBlock {
@@ -110,8 +110,8 @@ export interface RetentionInput {
   readonly blocks: readonly HistoryBlock[];
   /** Index of the block where the previous request starts: from there on reads are protected. */
   readonly protectedFrom: number;
-  /** What earlier inferences left out. */
-  readonly committed: ReadonlySet<string>;
+  /** What earlier inferences left out, and whether each notice said a later copy stands for it. */
+  readonly committed: ReadonlyMap<string, boolean>;
   readonly budget: RetentionBudget | null;
   /** The size of the whole request with these blocks, as the provider is expected to count it. */
   readonly measure: (blocks: readonly HistoryBlock[]) => number;
@@ -144,11 +144,15 @@ export function applyRetention(input: RetentionInput): RetentionResult {
   }
 
   const all = blocks.flatMap((block, index) => (block.reducible ?? []).map((result) => ({ result, block: index })));
+  // A copy is the same call, from the same place, that returned the same content: a read after a
+  // change to the file is other information, however alike the two calls look.
+  const identity = ({ name, arguments: args, source, text }: ReducibleResult): string =>
+    JSON.stringify([name, args, source, text]);
   const last = new Map<string, string>();
-  for (const { result } of all) last.set(`${result.name}\n${result.arguments}`, result.key);
+  for (const { result } of all) last.set(identity(result), result.key);
   const candidates: Candidate[] = all.map((entry) => ({
     ...entry,
-    superseded: last.get(`${entry.result.name}\n${entry.result.arguments}`) !== entry.result.key,
+    superseded: last.get(identity(entry.result)) !== entry.result.key,
   }));
 
   const chosen = new Map<string, Omission>();
@@ -156,20 +160,34 @@ export function applyRetention(input: RetentionInput): RetentionResult {
     chosen.set(result.key, { key: result.key, name: result.name, arguments: result.arguments, superseded });
   };
   for (const candidate of candidates) {
-    if (input.committed.has(candidate.result.key)) choose(candidate);
+    // The notice already sent stays, so the start of the history does not change; unless it points
+    // at a later copy that is no longer here.
+    const sent = input.committed.get(candidate.result.key);
+    if (sent !== undefined) choose({ ...candidate, superseded: sent && candidate.superseded });
   }
   const apply = () => blocks.map((block) => withOmissions(block, chosen));
   let size = input.measure(apply());
 
   if (size > budget.threshold) {
+    /** `size` is a running estimate since the last real measure. */
+    let estimated = false;
+    const reached = (): boolean => {
+      if (size > budget.target) return false;
+      if (estimated) {
+        size = input.measure(apply());
+        estimated = false;
+      }
+      return size <= budget.target;
+    };
     const omit = (candidate: Candidate): void => {
       // What the model has just asked for is never taken from it: it would only ask again.
       if (candidate.block === candidates.at(-1)!.block) return;
-      if (size <= budget.target || chosen.has(candidate.result.key)) return;
+      if (chosen.has(candidate.result.key) || reached()) return;
       choose(candidate);
       const omission = chosen.get(candidate.result.key)!;
-      const saved = estimateTokens('x'.repeat(candidate.result.chars)) - estimateTokens(omissionNotice(omission, candidate.result.chars));
+      const saved = estimateTokens(candidate.result.text) - estimateTokens(omissionNotice(omission, candidate.result.chars));
       size -= Math.max(0, Math.floor(saved * input.factor));
+      estimated = true;
     };
     for (const candidate of candidates) if (candidate.superseded) omit(candidate);
     // Leaving out repeated copies loses nothing: if that is enough, nothing else goes.
@@ -177,11 +195,12 @@ export function applyRetention(input: RetentionInput): RetentionResult {
       for (const candidate of candidates) if (candidate.block < input.protectedFrom) omit(candidate);
     }
     size = input.measure(apply());
+    estimated = false;
     if (input.lastResort && size > budget.threshold) {
       let recent = 0;
       let kept = candidates.length;
       for (let index = candidates.length - 1; index >= 0; index -= 1) {
-        recent += estimateTokens('x'.repeat(candidates[index]!.result.chars)) * input.factor;
+        recent += estimateTokens(candidates[index]!.result.text) * input.factor;
         if (recent > budget.protectedRecent) break;
         kept = index;
       }

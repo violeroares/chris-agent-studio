@@ -39,6 +39,10 @@ export interface ReducibleResult {
   readonly name: string;
   readonly arguments: string;
   readonly chars: number;
+  /** The result as it would be sent. */
+  readonly text: string;
+  /** Where it came from: folders and tool group. */
+  readonly source: string;
 }
 
 /** A piece of history that is kept or summarized whole. */
@@ -328,6 +332,8 @@ export function buildHistory(input: HistoryInput): HistoryBlock[] {
                 name: part.name,
                 arguments: part.arguments,
                 chars: answer.text.length,
+                text: answer.text,
+                source: JSON.stringify([needs.folderIds, needs.toolGroups]),
               });
             }
             results.push(answer);

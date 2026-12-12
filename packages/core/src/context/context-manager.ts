@@ -31,6 +31,7 @@ import {
 } from './budget';
 import { applyRetention, retentionBudget, type Omission } from './retention';
 import { frameSummary, mergeSummaries, parseSummary, renderSummary, SUMMARIZER_INSTRUCTIONS } from './summary';
+import { filesTouched, summaryChunks } from './summary-input';
 import { estimateMessagesTokens, estimateTokens } from './tokens';
 import { transportFailure } from '../transport-failure';
 import { accessAllows, buildHistory, historyMessages, scopeAllows, type HistoryBlock } from './history';
@@ -65,8 +66,9 @@ const CALIBRATION_MIN = 0.75;
 const CALIBRATION_MAX = 2;
 const CALIBRATION_IMPLAUSIBLE = 0.4;
 const CALIBRATION_HEADROOM = 1.03;
-/** What the summarizer reads of one tool result or argument document. */
-const SUMMARIZED_PART_CHARS = 4_000;
+/** Requests the tool content of one compaction should fit in before any of it is cut. */
+const SUMMARY_CHUNKS = 6;
+const MAX_SUMMARY_FILES = 60;
 
 export interface ContextModel {
   readonly modelRef: ModelRef;
@@ -349,23 +351,6 @@ function coverage(
   return { coversToMessageId: blocks.slice(0, cut).findLast((block) => block.kind === 'message')!.messageId! };
 }
 
-/** A message as the summarizer reads it. */
-function transcriptLines(message: ModelMessage): string {
-  const clip = (text: string): string =>
-    text.length > SUMMARIZED_PART_CHARS ? `${text.slice(0, SUMMARIZED_PART_CHARS)}…` : text;
-  let lines = '';
-  for (const part of message.parts) {
-    if (part.type === 'text') {
-      lines += `${message.role}: ${part.text}\n`;
-    } else if (part.type === 'tool_call') {
-      lines += `assistant called ${part.name}(${clip(part.arguments)})\n`;
-    } else {
-      lines += `result of ${part.name}${part.isError ? ' (error)' : ''}: ${clip(part.text)}\n`;
-    }
-  }
-  return lines;
-}
-
 /**
  * Context Manager (CONTRATOS-TECNICOS §7), adapted from E5. The persisted
  * history is the single source and is never modified; the plan is rebuilt
@@ -390,7 +375,7 @@ export class ContextManager {
   private readonly scope: (threadId: string) => TranscriptScope;
   private readonly running = new Map<string, Promise<unknown>>();
   /** Results left out of the last request sent, per conversation. */
-  private readonly omitted = new Map<string, ReadonlySet<string>>();
+  private readonly omitted = new Map<string, ReadonlyMap<string, boolean>>();
   /** Factor from estimated to counted tokens, per model. */
   private readonly factors = new Map<string, number>();
 
@@ -431,7 +416,7 @@ export class ContextManager {
     const before = this.omitted.get(threadId);
     this.omitted.delete(threadId);
     if (plan.omissions.length === 0) return [];
-    this.omitted.set(threadId, new Set(plan.omissions.map((omission) => omission.key)));
+    this.omitted.set(threadId, new Map(plan.omissions.map((omission) => [omission.key, omission.superseded])));
     if (this.omitted.size > REMEMBERED_THREADS) this.omitted.delete(this.omitted.keys().next().value!);
     return plan.omissions.filter((omission) => !omission.superseded && before?.has(omission.key) !== true);
   }
@@ -503,7 +488,7 @@ export class ContextManager {
       (input.tools?.specTokens ?? 0);
     const raw = (blocks: readonly HistoryBlock[]): number => fixed + estimateMessagesTokens(historyMessages(blocks));
     const wholeTokens = raw(whole);
-    const committed = this.omitted.get(input.threadId) ?? new Set<string>();
+    const committed = this.omitted.get(input.threadId) ?? new Map<string, boolean>();
     const savedBy = (blocks: readonly HistoryBlock[]): number => Math.ceil((wholeTokens - raw(blocks)) * factor);
     // What the provider counted included what is being left out for the first time, and nothing else.
     const floorFor = (blocks: readonly HistoryBlock[]): number =>
@@ -861,25 +846,17 @@ export class ContextManager {
     const output = Math.min(MAX_SUMMARY_OUTPUT_TOKENS, Math.floor(window / 4));
     const room = Math.max(256, window - output - safetyMargin(window) - estimateTokens(SUMMARIZER_INSTRUCTIONS));
     const previousCap = Math.floor(room * 0.4 * CHUNK_CHARS_PER_TOKEN);
-    const chunkChars = Math.floor(room * 0.6 * CHUNK_CHARS_PER_TOKEN);
-
-    const chunks: string[] = [];
-    let chunk = '';
-    for (const message of historyMessages(old)) {
-      const line = transcriptLines(message);
-      for (let start = 0; start < line.length; start += chunkChars) {
-        const piece = line.slice(start, start + chunkChars);
-        if (chunk.length + piece.length > chunkChars) {
-          chunks.push(chunk);
-          chunk = '';
-        }
-        chunk += piece;
-      }
-    }
-    chunks.push(chunk);
-
+    const messages = historyMessages(old);
+    // Dense text (code, CJK) holds fewer characters per token: the chunk shrinks with it.
+    const length = messages.reduce((total, message) => total + JSON.stringify(message.parts).length, 0);
+    const tokens = estimateMessagesTokens(messages);
+    const charsPerToken = Math.min(CHUNK_CHARS_PER_TOKEN, tokens === 0 ? CHUNK_CHARS_PER_TOKEN : length / tokens);
+    const chunks = summaryChunks(messages, {
+      chunkChars: Math.floor(room * 0.6 * charsPerToken),
+      maxChunks: SUMMARY_CHUNKS,
+    });
     let summary = previous;
-    for (const transcript of chunks.filter((text) => text !== '')) {
+    for (const transcript of chunks) {
       const earlier =
         summary === null ? '' : `Previous summary:\n${renderSummary(summary).slice(0, previousCap)}\n\n`;
       const request = `${earlier}Conversation to summarize:\n${transcript}`;
@@ -918,7 +895,9 @@ export class ContextManager {
       const next = parseSummary(reply);
       summary = summary === null ? next : mergeSummaries(summary, next);
     }
-    return summary!;
+    // What the calls named is known exactly: it does not depend on the model repeating it.
+    const files = [...new Set([...summary!.files, ...filesTouched(messages)])].slice(-MAX_SUMMARY_FILES);
+    return { ...summary!, files };
   }
 
   /** One request to the summarizer: what it said and why it stopped, null if it never said. */

@@ -480,3 +480,10 @@ Consecuencias: un pedido único muy largo ya no se recorta: se resume, con el co
 ### ADR-078 — Perfil propio para ejecuciones de desarrollo (V2.5, DEV-01)
 
 **Decisión.** Solo la aplicación empaquetada usa `%APPDATA%\Chris Agent Studio`. Toda ejecución sin empaquetar (`pnpm dev`, `preview`, E2E) usa `%APPDATA%\Chris Agent Studio Dev`, salvo que reciba otra ruta absoluta con `--user-data-dir` o `CAS_PROFILE_DIR`; una ruta dentro del perfil instalado se descarta. Base de datos, secretos (la clave DPAPI vive en el `Local State` del perfil), cachés, registros y puntos de control cuelgan de `userData`, así que quedan separados sin copiar nada. La interfaz marca la ejecución con «Desarrollo» (`app.info.development`).
+
+### ADR-079 — Retención y resumen por contenido (V2.5: A-01, A-02, A-03, A-06)
+
+- Un resultado solo está **sustituido** si herramienta, argumentos, contenido y procedencia (carpetas y grupo) coinciden con uno posterior. Una lectura tras un cambio del archivo es información distinta y sigue la regla ordinaria.
+- El ahorro de una omisión se estima sobre el contenido real y el tamaño se vuelve a medir al alcanzar el objetivo.
+- El aviso ya enviado conserva su modalidad; solo deja de remitir a una copia posterior si esa copia ya no está en la solicitud.
+- El resumidor recibe los resultados completos mientras caben en seis solicitudes; si no, los largos conservan principio (60 %) y final y declaran cuántos caracteres faltan (mínimo 4000). El tamaño de cada solicitud se ajusta a la densidad de tokens del contenido. Los archivos nombrados por las llamadas se añaden al resumen de forma determinista.
