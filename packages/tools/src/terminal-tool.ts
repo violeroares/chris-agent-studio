@@ -105,7 +105,7 @@ export function createTerminalTool(options: TerminalToolOptions): ToolDefinition
     name: 'terminal.run',
     version: '1.0.0',
     description:
-      'Run one command (PowerShell by default) in a granted folder and return its exit code and output. The command runs with the full permissions of the user account and can touch any file or the network: the user approves each command. Non-interactive; output is limited.',
+      'For reading, searching, listing or editing files prefer the fs__ tools. Run one command (PowerShell by default) in a granted folder and return its exit code and output. The command runs with the full permissions of the user account and can touch any file or the network: the user approves each command. Non-interactive; output is limited.',
     group: 'terminal',
     inputSchema: schema,
     effects: ['exec', 'write_fs', 'network'],

@@ -509,3 +509,9 @@ Consecuencias: un pedido único muy largo ya no se recorta: se resume, con el co
 **Ampliar** (subir de modo, permitir, retirar una restricción) requiere diálogo nativo en `main`; restringir no. Se descartó un modal propio para esto: un renderer comprometido podría confirmarlo por el usuario.
 
 **Sin cambios, pendiente de decisión de Chris:** ADR-055 sigue vigente (un comando que escribe no admite regla reutilizable). Reutilizar aprobaciones de `pnpm test` o similares debilitaría esa garantía; hoy la vía es el modo `full`.
+
+### ADR-083 — Herramientas nativas antes que la terminal (V2.5: AG-01) y aprobaciones (UX-03, UX-05)
+
+El preámbulo de herramientas y la descripción de `terminal.run` piden usar `fs.*` para leer, buscar, listar y editar, y reservar la terminal para lo demás. Es una instrucción al modelo, no un bloqueo: los comandos legítimos siguen disponibles.
+
+UX-03: la confirmación de escritura sigue siendo el diálogo nativo de `main`; un modal propio pasaría la decisión a un renderer que no es frontera de confianza. UX-05: las reglas reutilizables siguen siendo exactas (una vez, conversación, siempre por proyecto, denegar); las familias de comandos y los comandos que escriben quedan pendientes de decisión (ADR-082).

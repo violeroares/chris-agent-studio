@@ -223,7 +223,7 @@ export class ToolHost {
     }
     return {
       specs,
-      preamble: buildToolsPreamble(scope.folders),
+      preamble: buildToolsPreamble(scope.folders, scope.policy),
       specTokens: Math.ceil(JSON.stringify(specs).length / 4),
     };
   }
