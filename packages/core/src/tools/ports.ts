@@ -14,6 +14,7 @@ import type {
   ToolErrorCode,
   TrustLevel,
   AgentToolPolicy,
+  PermissionLayers,
 } from '@cas/protocol';
 import type { PriorOperation } from './repeat-guard';
 
@@ -139,6 +140,8 @@ export interface ToolScope {
   readonly agentId: string | null;
   readonly folders: readonly GrantedFolder[];
   readonly policy: AgentToolPolicy;
+  /** The user's permission settings for this project and agent. */
+  readonly permissions?: PermissionLayers;
 }
 
 export interface ToolScopePort {

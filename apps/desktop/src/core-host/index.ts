@@ -16,9 +16,8 @@ import {
 } from '../shared/ports';
 import { createSecretChannel } from './secrets';
 import { createFolderPicker, type FolderPicker } from './folders';
-import { createWriteAccessConfirmer } from './write-confirm';
+import { createConfirmers } from './write-confirm';
 import { dirname, join } from 'node:path';
-import type { WriteAccessConfirmer } from './tools-service';
 import {
   createCoreHostServices,
   forwardBusEvents,
@@ -122,7 +121,7 @@ async function initialize(
   bridge: ChildPort,
   secretsPort: ChildPort,
   pickFolder: FolderPicker,
-  confirmWriteAccess: WriteAccessConfirmer,
+  confirmers: ReturnType<typeof createConfirmers>,
 ): Promise<void> {
   driver = await createSqlDriver({ path: dbPath, backend: resolveBackend() });
   const migration = await migrateWithBackup(driver, dbPath);
@@ -138,7 +137,8 @@ async function initialize(
       checkpointsDir: join(dirname(dbPath), 'checkpoints'),
       // The app's own data (database, secrets, snapshots) is never reachable by tools.
       protectedRoots: [dirname(dbPath)],
-      confirmWriteAccess,
+      confirmWriteAccess: confirmers.writeAccess,
+      confirmPermissions: confirmers.permissions,
     },
     appName: APP_NAME,
     development: process.env['CAS_DEVELOPMENT'] === '1',
@@ -165,7 +165,7 @@ function start(): void {
     return;
   }
   const pickFolder = createFolderPicker(parentPort);
-  const confirmWriteAccess = createWriteAccessConfirmer(parentPort);
+  const confirmers = createConfirmers(parentPort);
   parentPort.on('message', async (event) => {
     const data = event.data as CoreHostControlMessage | null | undefined;
     if (data === null || typeof data !== 'object') {
@@ -197,7 +197,7 @@ function start(): void {
       bridgePort = port;
       bridgePort.start();
       try {
-        await initialize(data.dbPath, port, secretsPort, pickFolder, confirmWriteAccess);
+        await initialize(data.dbPath, port, secretsPort, pickFolder, confirmers);
       } catch (error) {
         // Only the app's own fixed texts are logged; a driver error may quote file content.
         const backup = error instanceof Error && error.message.startsWith('database backup failed');

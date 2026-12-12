@@ -11,6 +11,7 @@ export * from './memory';
 export * from './project-docs';
 export * from './context';
 export * from './run-steps';
+export * from './permissions';
 export * from './tools';
 export * from './transcript';
 export * from './tool-definition';

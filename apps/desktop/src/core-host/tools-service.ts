@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { rm } from 'node:fs/promises';
-import { ToolHost, type CheckpointPort, type ToolScope, type ToolScopePort, type LoggerPort, type ClockPort, type StudioEventBus } from '@cas/core';
+import { ToolHost, effectivePermissions, wideningChanges, type CheckpointPort, type ToolScope, type ToolScopePort, type LoggerPort, type ClockPort, type StudioEventBus } from '@cas/core';
 import {
   APPROVALS_DECIDE_METHOD,
   APPROVALS_LIST_METHOD,
@@ -11,7 +11,12 @@ import {
   DomainError,
   JOURNAL_LIST_METHOD,
   JOURNAL_RESOLVE_METHOD,
+  PERMISSIONS_GET_SETTINGS_METHOD,
   PERMISSIONS_LIST_METHOD,
+  PERMISSIONS_SET_SETTINGS_METHOD,
+  permissionsGetSettingsParamsSchema,
+  permissionsSetSettingsParamsSchema,
+  type PermissionScope,
   PERMISSIONS_REVOKE_METHOD,
   PROJECTS_SET_FOLDER_ACCESS_METHOD,
   TOOLS_LIST_METHOD,
@@ -41,6 +46,7 @@ import {
   CheckpointRepository,
   JournalRepository,
   PermissionRuleRepository,
+  PermissionSettingsRepository,
   ProjectRepository,
   ThreadRepository,
   ToolCallRepository,
@@ -57,6 +63,13 @@ export const CHECKPOINT_RETENTION = 50;
 /** Native confirmation (main) before a folder gets write access: the renderer cannot raise it alone. */
 export type WriteAccessConfirmer = (info: { readonly projectName: string; readonly folderPath: string }) => Promise<boolean>;
 
+/** Native confirmation before a change that widens what agents may do (UX-06). */
+export type PermissionConfirmer = (info: {
+  readonly scope: PermissionScope;
+  readonly name: string;
+  readonly changes: readonly string[];
+}) => Promise<boolean>;
+
 export interface ToolsServiceOptions {
   readonly driver: SqlDriver;
   readonly bus: StudioEventBus;
@@ -67,6 +80,7 @@ export interface ToolsServiceOptions {
   /** Locations of the app itself that tools can never reach. */
   readonly protectedRoots: readonly string[];
   readonly confirmWriteAccess?: WriteAccessConfirmer;
+  readonly confirmPermissions?: PermissionConfirmer;
   readonly toolSupport: (modelRef: ModelRef) => Promise<ToolCallingSupport>;
 }
 
@@ -81,6 +95,12 @@ export function createToolsService(options: ToolsServiceOptions) {
   const approvals = new ApprovalRepository(driver);
   const journal = new JournalRepository(driver);
   const ruleRepo = new PermissionRuleRepository(driver);
+  const settings = new PermissionSettingsRepository(driver);
+  const layersFor = (projectId: string | null, agentId: string | null) => ({
+    global: settings.get('global'),
+    project: projectId === null ? {} : settings.get('project', projectId),
+    agent: agentId === null ? {} : settings.get('agent', agentId),
+  });
   const checkpointRepo = new CheckpointRepository(driver);
   const snapshots = new CheckpointService(options.checkpointsDir);
   const supervisor = new ProcessSupervisor();
@@ -96,6 +116,7 @@ export function createToolsService(options: ToolsServiceOptions) {
         agentId: agent?.id ?? null,
         folders: (project?.folders ?? []).map<GrantedFolder>((folder) => ({ id: folder.id, path: folder.path, access: folder.access })),
         policy: agent?.toolPolicy ?? DEFAULT_AGENT_TOOL_POLICY,
+        permissions: layersFor(project?.id ?? null, agent?.id ?? null),
       };
     },
   };
@@ -267,6 +288,39 @@ export function createToolsService(options: ToolsServiceOptions) {
           throw new DomainError('VALIDATION', 'rule not found');
         }
         return { ok: true };
+      },
+      [PERMISSIONS_GET_SETTINGS_METHOD]: (params) => {
+        const input = permissionsGetSettingsParamsSchema.parse(params ?? {});
+        const layers = layersFor(input.projectId ?? null, input.agentId ?? null);
+        return { ...layers, effective: effectivePermissions(layers) };
+      },
+      [PERMISSIONS_SET_SETTINGS_METHOD]: async (params) => {
+        const input = permissionsSetSettingsParamsSchema.parse(params ?? {});
+        if ((input.scope === 'global') !== (input.targetId === undefined)) {
+          throw new DomainError('VALIDATION', 'global settings have no target; project and agent settings need one');
+        }
+        const target =
+          input.scope === 'global' ? { name: '' } : input.scope === 'project' ? projects.get(input.targetId!) : agents.get(input.targetId!);
+        if (target === null) {
+          throw new DomainError('VALIDATION', `${input.scope} not found`);
+        }
+        const targetId = input.targetId ?? '';
+        const before = settings.get(input.scope, targetId);
+        const changes = wideningChanges(before, input.layer);
+        if (changes.length > 0) {
+          const confirmed =
+            options.confirmPermissions !== undefined &&
+            (await options.confirmPermissions({ scope: input.scope, name: target.name, changes }));
+          if (!confirmed) {
+            throw new DomainError('PERMISSION_DENIED', 'the change of permissions was not confirmed', { retryable: false });
+          }
+          // Compared again: what the user confirmed was a change from `before`.
+          if (JSON.stringify(settings.get(input.scope, targetId)) !== JSON.stringify(before)) {
+            throw new DomainError('VALIDATION', 'the permissions changed while the change waited; nothing was saved');
+          }
+        }
+        settings.set(input.scope, targetId, input.layer);
+        return { layer: input.layer };
       },
       [JOURNAL_LIST_METHOD]: (params) => {
         const input = journalListParamsSchema.parse(params ?? {});

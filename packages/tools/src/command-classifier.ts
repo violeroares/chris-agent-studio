@@ -51,3 +51,18 @@ const DESTRUCTIVE =
 export function looksDestructive(command: string): boolean {
   return DESTRUCTIVE.test(command);
 }
+
+/** Anything that leaves the working folder: absolute and UNC paths, drives, `..`, the home folder. */
+const REACHES_OUTSIDE = /(^|[\s=:])([\\/]|~|[a-z]:)|\.\./i;
+/** Names of files whose content must not be read without the user being asked. */
+const SENSITIVE_NAME = /\.env\b|\.pem\b|\.pfx\b|\.key\b|id_rsa|id_ed25519|credential|secret|\.npmrc|\.netrc/i;
+
+/**
+ * A read-only command that provably stays in its working folder. Only such a command may run on a
+ * permission mode, without the user seeing it: `type C:\secrets.txt` writes nothing and still must ask.
+ */
+export function isConfinedCommand(command: string): boolean {
+  if (!isReadOnlyCommand(command)) return false;
+  const args = command.trim().split(/\s+/).slice(1).join(' ');
+  return !REACHES_OUTSIDE.test(args) && !SENSITIVE_NAME.test(args);
+}

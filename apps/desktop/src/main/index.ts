@@ -22,6 +22,7 @@ import {
   CORE_HOST_CONFIRM_WRITE_TYPE,
   CORE_HOST_FOLDER_PICKED_TYPE,
   CORE_HOST_WRITE_CONFIRMED_TYPE,
+  CORE_HOST_CONFIRM_PERMISSIONS_TYPE,
   CORE_HOST_PICK_FOLDER_TYPE,
   CORE_HOST_NAME,
   CORE_HOST_PING_TYPE,
@@ -31,6 +32,7 @@ import {
   WINDOW_SET_CHROME_CHANNEL,
   WINDOW_SET_ZOOM_CHANNEL,
 } from '../shared/ports';
+import { PERMISSION_CONFIRM_TEXT, permissionConfirmDetail } from './permission-confirm';
 import { CSP_DEV, CSP_PROD, mimeForPath, resolveRendererAsset } from './security';
 import { APP_HOST, APP_SCHEME, DEV_ORIGIN_PREFIXES, validateIpcSender } from './ipc-auth';
 import { CHROME_OVERLAY_HEIGHT, resolveChrome, type ThemePreference } from './chrome';
@@ -304,6 +306,30 @@ const WRITE_CONFIRM_TEXT = {
   },
 } as const;
 
+/** Native confirmation (UX-06): the user, not the renderer, decides to widen what agents may do. */
+async function confirmPermissions(scope: string, name: string, changes: readonly string[]): Promise<boolean> {
+  if (mainWindow === null || mainWindow.isDestroyed() || changes.length === 0) {
+    return false;
+  }
+  const text = app.getLocale().toLowerCase().startsWith('es') ? PERMISSION_CONFIRM_TEXT.es : PERMISSION_CONFIRM_TEXT.en;
+  try {
+    const result = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: text.title,
+      message: text.message,
+      detail: permissionConfirmDetail(text, scope, name, changes),
+      buttons: [text.cancel, text.allow],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    return result.response === 1;
+  } catch {
+    console.error('[main] permission confirmation dialog failed');
+    return false;
+  }
+}
+
 /** Native confirmation (R3): the user, not the renderer, decides to raise a folder to write access. */
 async function confirmWriteAccess(projectName: string, folderPath: string): Promise<boolean> {
   if (mainWindow === null || mainWindow.isDestroyed()) {
@@ -348,6 +374,20 @@ function startCoreHost(): void {
       const projectName = typeof data.projectName === 'string' ? data.projectName.slice(0, 200) : '';
       const folderPath = typeof data.folderPath === 'string' ? data.folderPath.slice(0, 1_000) : '';
       void confirmWriteAccess(projectName, folderPath).then((confirmed) => {
+        if (coreHost === (forked as unknown as UtilityChild)) {
+          coreHost.postMessage({ type: CORE_HOST_WRITE_CONFIRMED_TYPE, id: confirmId, confirmed });
+        }
+      });
+      return;
+    }
+    const permission = message as { scope?: unknown; name?: unknown; changes?: unknown } | null;
+    if (data?.type === CORE_HOST_CONFIRM_PERMISSIONS_TYPE && typeof data.id === 'number') {
+      const confirmId = data.id;
+      const changes = Array.isArray(permission?.changes)
+        ? permission.changes.filter((change): change is string => typeof change === 'string').slice(0, 10)
+        : [];
+      const name = typeof permission?.name === 'string' ? permission.name.slice(0, 200) : '';
+      void confirmPermissions(String(permission?.scope), name, changes).then((confirmed) => {
         if (coreHost === (forked as unknown as UtilityChild)) {
           coreHost.postMessage({ type: CORE_HOST_WRITE_CONFIRMED_TYPE, id: confirmId, confirmed });
         }

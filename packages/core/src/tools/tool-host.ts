@@ -130,7 +130,7 @@ type StablePrepare =
 /** Everything in a scope that can make an operation lawful or not; compared, never trusted stale. */
 function scopeFingerprint(scope: ToolScope): string {
   const folders = [...scope.folders].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return JSON.stringify([scope.projectId, scope.agentId, scope.policy, folders]);
+  return JSON.stringify([scope.projectId, scope.agentId, scope.policy, folders, scope.permissions ?? null]);
 }
 
 interface Waiter {
@@ -439,6 +439,8 @@ export class ToolHost {
       classification: prepared.classification,
       folders: scope.folders,
       rules: this.rules.lookupFor(params.threadId, scope.projectId),
+      group: tool.group,
+      ...(scope.permissions === undefined ? {} : { layers: scope.permissions }),
     });
     if (decision.kind === 'deny') {
       return finish('denied', decision.code, `Denied: ${decision.reason}.`, true, { view: prepared.view });
@@ -595,6 +597,8 @@ export class ToolHost {
       classification: prepared.classification,
       folders: current.folders,
       rules: this.rules.lookupFor(params.threadId, current.projectId),
+      group: tool.group,
+      ...(current.permissions === undefined ? {} : { layers: current.permissions }),
     });
     if (check.kind === 'deny') {
       spend();

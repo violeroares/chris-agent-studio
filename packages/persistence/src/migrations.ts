@@ -437,4 +437,15 @@ ALTER TABLE memories ADD COLUMN access_json TEXT NULL;`,
 );
 CREATE INDEX idx_summarizer_usage_thread ON summarizer_usage (thread_id);`,
   },
+  {
+    // UX-04/UX-06: permission mode and matrix per level. Additive; without rows everything asks, as before.
+    id: '0017_permission_settings',
+    sql: `CREATE TABLE permission_settings (
+  scope TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  layer_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (scope, target_id)
+);`,
+  },
 ];

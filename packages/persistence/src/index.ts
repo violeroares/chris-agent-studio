@@ -18,4 +18,5 @@ export * from './memory-repository';
 export * from './project-doc-repository';
 export * from './compaction-repository';export * from './tool-repositories';
 export * from './migration-backup';
+export * from './permission-settings-repository';
 export * from './transcript-repository';

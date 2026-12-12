@@ -6,7 +6,7 @@ import {
   type ToolDefinition,
   type ToolOutput,
 } from '@cas/protocol';
-import { isReadOnlyCommand, looksDestructive } from './command-classifier';
+import { isConfinedCommand, isReadOnlyCommand, looksDestructive } from './command-classifier';
 import { PathGuard, type ResolvedPath } from './path-guard';
 import type { ProcessSupervisor } from './process-supervisor';
 import { clip } from './util';
@@ -156,6 +156,7 @@ export function createTerminalTool(options: TerminalToolOptions): ToolDefinition
               : { kind: 'command', folder: cwd.root, command: args.command, cwd: cwd.absolute, shell, timeoutSeconds },
           checkpoint: readOnly ? { mode: 'none' } : { mode: 'folder' },
           dataLeavesDevice: false,
+          confined: isConfinedCommand(args.command),
         },
         handle: { shell, command: args.command, cwd, timeoutSeconds },
       };

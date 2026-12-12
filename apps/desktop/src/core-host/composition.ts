@@ -72,7 +72,7 @@ import {
 } from '@cas/persistence';
 import type { SecretChannel } from '../shared/secrets';
 import { createProviderRegistry, toolCallingSupport, type ProviderFactory } from './provider-registry';
-import { createToolsService, type WriteAccessConfirmer } from './tools-service';
+import { createToolsService, type PermissionConfirmer, type WriteAccessConfirmer } from './tools-service';
 import { createSecretResolver } from './secrets';
 import type { FolderPicker } from './folders';
 import { createWorkspace } from './workspace-handlers';
@@ -155,6 +155,7 @@ export interface CoreHostServicesOptions {
     readonly protectedRoots: readonly string[];
     /** Native confirmation in main before a folder is raised to write access. */
     readonly confirmWriteAccess?: WriteAccessConfirmer;
+    readonly confirmPermissions?: PermissionConfirmer;
   };
 }
 
@@ -228,6 +229,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
           checkpointsDir: options.tools.checkpointsDir,
           protectedRoots: options.tools.protectedRoots,
           ...(options.tools.confirmWriteAccess !== undefined ? { confirmWriteAccess: options.tools.confirmWriteAccess } : {}),
+          ...(options.tools.confirmPermissions !== undefined ? { confirmPermissions: options.tools.confirmPermissions } : {}),
           ...(options.logger !== undefined ? { logger: options.logger } : {}),
           ...(options.clock !== undefined ? { clock: options.clock } : {}),
           toolSupport: async (modelRef) => {

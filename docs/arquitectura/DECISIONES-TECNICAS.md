@@ -495,3 +495,17 @@ Consecuencias: un pedido único muy largo ya no se recorta: se resume, con el co
 ### ADR-081 — Plan visible igual al efectivo y umbral único (V2.5: A-05, B-07)
 
 `context.get` aplica `floorInputTokens` y `trimmedTokensBefore` de la ejecución viva cuando coinciden conversación, proveedor y modelo; solo lee. Así la fila «ajuste por conteo del proveedor» aparece cuando corresponde. El DTO publica `compactionThresholdTokens` (la misma función que decide compactar, reserva ya descontada) y `safetyMarginTokens`; la interfaz no recalcula el umbral. Tras terminar o pausar la ejecución no hay mínimo: la cifra vuelve a ser la estimación calibrada.
+
+### ADR-082 — Modos y matriz de permisos (V2.5: UX-04, UX-06)
+
+**Modos:** `ask` (Preguntar siempre, por defecto: igual que antes), `develop` (lecturas, ediciones en carpetas con escritura y comandos de solo lectura confinados, sin preguntar) y `full` (además, cualquier comando no destructivo). **Matriz:** `read`, `write`, `command_read`, `command`, con `allow`/`ask`/`deny` o heredado, en tres niveles (global, proyecto, agente; tabla `permission_settings`, migración 0017).
+
+**Precedencia:** una denegación de cualquier nivel gana. Si no, lo más estricto entre proyecto y agente; si no, el valor global; si no, el del modo. El modo es el del proyecto o el global, y un agente solo puede volverlo más estricto. Todo lo decide `PolicyEngine`; la configuración forma parte de la huella de alcance, así que un cambio durante una operación la revalida.
+
+**No se puede saltar en ningún modo:** carpetas no concedidas o de solo lectura, archivos sensibles (siempre preguntan), comandos destructivos (detección heurística), repetir una operación ya hecha o incierta.
+
+**Confinamiento:** un comando de solo lectura solo se autoaprueba (fuera de `full`) si no usa rutas absolutas, unidades, `..`, `~` ni nombres sensibles. Residual: un enlace o *junction* dentro de la carpeta puede apuntar fuera. Los comandos N2 usan los permisos de Windows del usuario; la carpeta no es un sandbox.
+
+**Ampliar** (subir de modo, permitir, retirar una restricción) requiere diálogo nativo en `main`; restringir no. Se descartó un modal propio para esto: un renderer comprometido podría confirmarlo por el usuario.
+
+**Sin cambios, pendiente de decisión de Chris:** ADR-055 sigue vigente (un comando que escribe no admite regla reutilizable). Reutilizar aprobaciones de `pnpm test` o similares debilitaría esa garantía; hoy la vía es el modo `full`.

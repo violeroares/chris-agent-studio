@@ -16,3 +16,4 @@ export * from './tools/result-framing';
 export * from './tools/tool-host';
 export * from './runtime/loop-guard';
 export * from './tools/repeat-guard';
+export * from './policy/permissions';

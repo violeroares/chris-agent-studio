@@ -1,3 +1,9 @@
+import {
+  PERMISSIONS_GET_SETTINGS_METHOD,
+  PERMISSIONS_SET_SETTINGS_METHOD,
+  permissionsGetSettingsParamsSchema,
+  permissionsSetSettingsParamsSchema,
+} from './permissions';
 import { z } from 'zod';
 import { domainErrorDtoSchema } from './domain-errors';
 import { CAS_ERROR_CODES } from './errors';
@@ -418,6 +424,8 @@ export const METHOD_PARAMS_SCHEMAS = {
   [APPROVALS_DECIDE_METHOD]: approvalsDecideParamsSchema,
   [PERMISSIONS_LIST_METHOD]: permissionsListParamsSchema,
   [PERMISSIONS_REVOKE_METHOD]: permissionsRevokeParamsSchema,
+  [PERMISSIONS_GET_SETTINGS_METHOD]: permissionsGetSettingsParamsSchema,
+  [PERMISSIONS_SET_SETTINGS_METHOD]: permissionsSetSettingsParamsSchema,
   [JOURNAL_LIST_METHOD]: journalListParamsSchema,
   [JOURNAL_RESOLVE_METHOD]: journalResolveParamsSchema,
   [CHECKPOINTS_LIST_METHOD]: checkpointsListParamsSchema,
