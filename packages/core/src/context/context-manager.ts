@@ -24,7 +24,7 @@ import {
 } from '../ports';
 import {
   compactionInputThreshold,
-  COMPACTION_THRESHOLD_RATIO,
+  clampThresholdPercent,
   DEFAULT_OUTPUT_RESERVATION,
   exceedsCompactionThreshold,
   HEURISTIC_INFLATION,
@@ -145,6 +145,8 @@ export interface ContextManagerOptions {
   readonly operations?: ((threadId: string) => readonly OperationRecord[]) | undefined;
   /** The scope a thread is in right now; content from another one is not sent. */
   readonly scope?: ((threadId: string) => TranscriptScope) | undefined;
+  /** The threshold the user chose, read on every plan; undefined = the policy value. */
+  readonly thresholdPercent?: (() => number | undefined) | undefined;
 }
 
 const NO_SCOPE: TranscriptScope = { projectId: null, agentId: null, folderIds: [], toolGroups: [] };
@@ -375,6 +377,7 @@ export class ContextManager {
    */
   private readonly entries = new Map<string, Map<string, RunTranscript['entries']>>();
   private readonly scope: (threadId: string) => TranscriptScope;
+  private readonly thresholdPercent: () => number;
   private readonly running = new Map<string, Promise<unknown>>();
   /** Results left out of the last request sent, per conversation. */
   private readonly omitted = new Map<string, ReadonlyMap<string, boolean>>();
@@ -390,6 +393,7 @@ export class ContextManager {
     this.transcripts = options.transcripts;
     this.operations = options.operations ?? (() => []);
     this.scope = options.scope ?? (() => NO_SCOPE);
+    this.thresholdPercent = () => clampThresholdPercent(options.thresholdPercent?.());
   }
 
   /** Forgets what was read of a conversation, once nothing is running in it. */
@@ -505,7 +509,7 @@ export class ContextManager {
       blocks: whole,
       protectedFrom: requests.at(-2) ?? requests.at(-1) ?? 0,
       committed,
-      budget: window === null ? null : retentionBudget(window, userLimit ?? DEFAULT_OUTPUT_RESERVATION),
+      budget: window === null ? null : retentionBudget(window, userLimit ?? DEFAULT_OUTPUT_RESERVATION, this.thresholdPercent()),
       measure,
       factor,
       lastResort: input.lastResort === true || !summarizable,
@@ -535,6 +539,7 @@ export class ContextManager {
         inputTokens,
         reservation: wanted ?? DEFAULT_OUTPUT_RESERVATION,
         contextWindow: window,
+        percent: this.thresholdPercent(),
       });
 
     // The breakdown, each row its own figure scaled by the factor the total
@@ -611,11 +616,11 @@ export class ContextManager {
         sections,
         compactionId: compaction?.id ?? null,
         needsCompaction,
-        compactionThresholdPercent: window === null ? null : Math.round(COMPACTION_THRESHOLD_RATIO * 100),
+        compactionThresholdPercent: window === null ? null : this.thresholdPercent(),
         compactionThresholdTokens:
           window === null
             ? null
-            : Math.max(0, Math.floor(compactionInputThreshold(window, wanted ?? DEFAULT_OUTPUT_RESERVATION))),
+            : Math.max(0, Math.floor(compactionInputThreshold(window, wanted ?? DEFAULT_OUTPUT_RESERVATION, this.thresholdPercent()))),
         safetyMarginTokens: window === null ? null : safetyMargin(window),
         lastCompactionAt: compaction?.createdAt ?? null,
         excluded,

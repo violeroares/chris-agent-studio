@@ -199,6 +199,8 @@ export const settingsKeySchema = z.enum([
   'selectedModel',
   // R2: user-wide instructions sent with every conversation.
   'globalInstructions',
+  // V2.5 (UX-16): share of the window at which compaction starts; only lower than the policy.
+  'compactionThreshold',
 ]);
 export type SettingsKey = z.infer<typeof settingsKeySchema>;
 
@@ -261,6 +263,7 @@ export const settingsValueSchemas = {
   sidebarCollapsed: sidebarCollapsedSchema,
   selectedModel: modelRefSchema,
   globalInstructions: instructionsSchema,
+  compactionThreshold: z.union([z.literal(50), z.literal(60), z.literal(70), z.literal(80)]),
 } as const;
 
 export const settingsValueSchema = z.union([
@@ -279,6 +282,7 @@ export const settingsValueSchema = z.union([
   settingsValueSchemas.sidebarCollapsed,
   settingsValueSchemas.selectedModel,
   settingsValueSchemas.globalInstructions,
+  settingsValueSchemas.compactionThreshold,
 ]);
 export type SettingsValue = z.infer<typeof settingsValueSchema>;
 

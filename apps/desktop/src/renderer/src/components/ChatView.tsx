@@ -49,7 +49,8 @@ import { timeline } from './tools/timeline';
 import { runStatusLine } from '../run-activity';
 import { RunStatus } from './RunStatus';
 import { ConversationTools, type ConversationToolsProps } from './WorkspaceControls';
-import { AssignmentPills, ContextRing } from './workspace/composer';
+import { AssignmentPills } from './workspace/composer';
+import { ContextPopover } from './workspace/context-popover';
 import { ModePill } from './permissions/ModePill';
 import { useAgents, useContextPlan, useContextRefresh, useProjects } from './workspace/data';
 import { Icon } from './icons';
@@ -1568,7 +1569,7 @@ export function ChatView({
               </button>
             </div>
           )}
-          <div className="cmp" data-testid="chat-composer">
+          <div className={messageList.length > 0 || stream !== null ? 'cmp compact' : 'cmp'} data-testid="chat-composer">
             <label className="sr" htmlFor="cmp-input">
               {t('message')}
             </label>
@@ -1630,7 +1631,15 @@ export function ChatView({
                   <Icon name="bulb" size="sm" /><span>{t('projectedReasoning')}</span>
                 </button>
               )}
-              {contextData !== undefined && <ContextRing plan={contextData.plan} />}
+              {contextData !== undefined && (
+                <ContextPopover
+                  plan={contextData.plan}
+                  usage={contextData.usage}
+                  compactionCount={contextData.compactionCount}
+                  modelLabel={pillLabel}
+                  onOpenPanel={toolActions?.onOpenPanel === undefined ? undefined : () => toolActions.onOpenPanel?.('ctx')}
+                />
+              )}
               {compacting && (
                 <span className="cmp-phase muted" role="status" data-testid="chat-compacting">
                   {t('r2_compacting')}

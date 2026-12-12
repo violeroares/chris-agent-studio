@@ -1511,7 +1511,8 @@ details.disclosure > summary::-webkit-details-marker {
   background: color-mix(in srgb, var(--acc) 55%, var(--info));
 }
 .budget-key.k5 {
-  background: var(--ok);
+  /* Reserved room is not used room: a lighter shade than the conversation. */
+  background: color-mix(in srgb, var(--acc) 35%, transparent);
 }
 .budget-key.k6 {
   background: var(--ink3);
@@ -2043,4 +2044,111 @@ button.art-it:disabled {
   .li:focus-within > .ib {
     opacity: 1;
   }
+}
+
+/* V2.5 (UX-15): tall when the conversation is new, compact once it has started; it still grows. */
+.cmp:not(.compact) .cmp-input {
+  min-height: 88px;
+}
+.cmp.compact .cmp-input {
+  min-height: 40px;
+  padding-top: 12px;
+}
+.cmp.compact .cmp-bar {
+  padding: 2px 8px 6px;
+}
+
+/* V2.5 (UX-16): the ring opens its own figures. */
+.ctx-pop-root {
+  position: relative;
+  display: inline-flex;
+}
+.ctx-ring-btn {
+  border-radius: 50%;
+  display: inline-flex;
+}
+.ctx-pop {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  right: 0;
+  width: 300px;
+  z-index: 40;
+  background: var(--raise);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow);
+  padding: 12px 14px;
+  font-size: 13px;
+  text-align: left;
+}
+.ctx-pop dl {
+  margin: 8px 0;
+  display: grid;
+  gap: 3px;
+}
+.ctx-pop dl div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ctx-pop dt {
+  color: var(--ink2);
+}
+.ctx-pop dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* V2.5 (UX-24..30): the context panel is one surface with moderate titles and compact rows. */
+.viewer[data-testid='context-structure'] h2.sec {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 18px 0 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line2);
+}
+.viewer[data-testid='context-structure'] > .ctx-sec:first-child h2.sec {
+  border-top: 0;
+  padding-top: 0;
+  margin-top: 0;
+}
+.ctx-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+  font-size: 13px;
+}
+.ctx-line .ic {
+  color: var(--ink2);
+}
+.ctx-line .grow,
+.ctx-path {
+  flex: 1;
+  min-width: 0;
+}
+.ctx-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.ctx-rows,
+.ctx-usage {
+  font-variant-numeric: tabular-nums;
+}
+.ctx-rows .budget-key {
+  border-radius: 2px;
+}
+
+.perm-targets {
+  gap: var(--s6);
+  margin-bottom: var(--s3);
+}
+.perm-targets label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
 }

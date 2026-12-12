@@ -519,3 +519,11 @@ UX-03: la confirmación de escritura sigue siendo el diálogo nativo de `main`; 
 ### ADR-084 — Actividad de herramientas en orden y razonamiento plegado (V2.5: UX-10, UX-11, UX-13, UX-14)
 
 Cada llamada guarda `textOffset`: la longitud de la respuesta cuando el modelo la pidió (migración 0018, aditiva). La interfaz parte la respuesta en esos puntos y agrupa las llamadas consecutivas; las conversaciones anteriores, sin posición, muestran un único grupo al principio. El grupo es una línea que resume lo que de verdad se ejecutó, está plegado salvo que haya una aprobación pendiente, respeta lo que el usuario abrió y tiene altura máxima. No se muestran «+N −N»: no hay un dato fiable de líneas añadidas y quitadas. El razonamiento está plegado también mientras llega; no se cambia lo que se guarda ni lo que se envía al proveedor.
+
+## ADR-085 — Umbral de compactación elegible, solo hacia abajo
+
+**Contexto.** UX-16/UX-27 piden elegir cuándo compactar. El umbral vigente (80 % de la ventana, descontada la reserva de salida) es el que garantiza que la solicitud siga cabiendo.
+
+**Decisión.** Ajuste `compactionThreshold` (50, 60, 70 u 80 %), global para la aplicación y guardado en `settings`. El motor lo recorta a `[50, 80]` y lo aplica en el mismo cálculo para compactar y para omitir resultados antiguos; la reserva y los márgenes no cambian. Sin valor elegido rige el 80 %. El renderer no recalcula: muestra los campos del plan.
+
+**Consecuencias.** No se puede subir por encima de la política. No es por conversación ni por modelo; si hace falta, el ajuste puede pasar a esos ámbitos sin migración de datos.

@@ -243,6 +243,10 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
   const runtime = new ConversationRuntime({
     compactions: workspace.compactions,
     contextSources: workspace.contextSources,
+    thresholdPercent: () => {
+      const value = settingsRepo.get('compactionThreshold');
+      return typeof value === 'number' ? value : undefined;
+    },
     ...(toolsService !== null ? { tools: toolsService.host } : {}),
     ...(options.cancelGraceMs === undefined ? {} : { cancelGraceMs: options.cancelGraceMs }),
     ...(options.maxTranscriptChars === undefined ? {} : { maxTranscriptChars: options.maxTranscriptChars }),

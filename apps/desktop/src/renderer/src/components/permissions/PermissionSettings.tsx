@@ -78,7 +78,7 @@ export function PermissionSettings({
   return (
     <section data-testid="permission-settings">
       <p className="muted">{t('perm_intro')}</p>
-      <div className="row">
+      <div className="row perm-targets">
         <label>
           <span className="muted">{t('wsProject')}</span>
           <select className="sel" data-testid="perm-project-select" value={projectId ?? ''} onChange={(event) => setProjectId(event.target.value || null)}>

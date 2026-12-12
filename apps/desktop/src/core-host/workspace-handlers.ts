@@ -296,6 +296,7 @@ export function createWorkspace(driver: SqlDriver) {
         return {
           plan: await deps.runtime.getContextPlan(input.threadId, input.modelRef),
           usage: threadUsage(runs.listByThread(input.threadId), compactions.usageByThread(input.threadId)),
+          compactionCount: compactions.list(input.threadId).length,
         };
       },
       [CONTEXT_COMPACT_METHOD]: async (params) => {

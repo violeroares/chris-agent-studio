@@ -87,6 +87,8 @@ export interface ConversationRuntimeOptions {
   readonly compactions?: CompactionStorePort;
   /** Instructions and memory that shape each thread's context. */
   readonly contextSources?: ContextSourcePort;
+  /** The compaction threshold the user chose, if any. */
+  readonly thresholdPercent?: () => number | undefined;
   /** Tool execution (R3); without it no tools are ever offered to a model. */
   readonly tools?: ToolHost;
   /** Where run transcripts live; in memory when the host does not persist them. */
@@ -230,6 +232,7 @@ export class ConversationRuntime {
       messages: options.messages,
       compactions: options.compactions,
       sources: options.contextSources,
+      thresholdPercent: options.thresholdPercent,
       bus: options.bus,
       logger: this.logger,
       transcripts: this.transcripts,

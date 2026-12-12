@@ -105,7 +105,12 @@ export const threadUsageSchema = z.object({
 });
 export type ThreadUsageDTO = z.infer<typeof threadUsageSchema>;
 
-export const contextGetResultSchema = z.object({ plan: contextPlanDtoSchema, usage: threadUsageSchema });
+export const contextGetResultSchema = z.object({
+  plan: contextPlanDtoSchema,
+  usage: threadUsageSchema,
+  /** How many times this conversation has been compacted. */
+  compactionCount: z.number().int().nonnegative().optional(),
+});
 /** null = there was nothing old enough to compact. */
 export const contextCompactResultSchema = z.object({ compaction: compactionDtoSchema.nullable() });
 export const compactionsListResultSchema = z.object({ compactions: z.array(compactionDtoSchema) });

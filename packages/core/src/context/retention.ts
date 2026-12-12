@@ -8,7 +8,7 @@
  * summary can be made. What was left out stays out, so the start of the history does not change
  * from one inference to the next.
  */
-import { COMPACTION_THRESHOLD_RATIO } from './budget';
+import { compactionInputThreshold } from './budget';
 import type { HistoryBlock, ReducibleResult } from './history';
 import { estimateTokens } from './tokens';
 
@@ -19,8 +19,6 @@ const BATCH_MAX_SHARE = 0.25;
 /** Newest results of the current work that stay even where nothing can be summarized. */
 const PROTECTED_RECENT_TOKENS = 40_000;
 const PROTECTED_RECENT_SHARE = 0.25;
-/** Share of the window an output reservation counts for, as in the compaction threshold. */
-const MAX_RESERVED_SHARE = 0.25;
 
 export interface RetentionBudget {
   /** Input tokens above which something has to give way. */
@@ -30,9 +28,8 @@ export interface RetentionBudget {
   readonly protectedRecent: number;
 }
 
-export function retentionBudget(contextWindow: number, reservation: number): RetentionBudget {
-  const reserved = Math.min(reservation, contextWindow * MAX_RESERVED_SHARE);
-  const threshold = Math.max(0, Math.floor(contextWindow * COMPACTION_THRESHOLD_RATIO - reserved));
+export function retentionBudget(contextWindow: number, reservation: number, percent?: number): RetentionBudget {
+  const threshold = Math.max(0, Math.floor(compactionInputThreshold(contextWindow, reservation, percent)));
   const batch = Math.min(
     Math.floor(threshold * BATCH_MAX_SHARE),
     Math.max(BATCH_MIN_TOKENS, Math.floor(threshold * BATCH_RATIO)),
