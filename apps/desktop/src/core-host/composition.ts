@@ -22,6 +22,10 @@ import {
   RUN_DISCARD_METHOD,
   RUN_RESUME_METHOD,
   RUNS_LIST_METHOD,
+  THREADS_FORK_METHOD,
+  THREADS_ORGANIZE_METHOD,
+  threadsForkParamsSchema,
+  threadsOrganizeParamsSchema,
   SETTINGS_GET_METHOD,
   SETTINGS_SET_METHOD,
   THREADS_CREATE_METHOD,
@@ -298,6 +302,14 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
       protocol: ENVELOPE_VERSION,
       ...(options.development === true ? { development: true as const } : {}),
     }),
+    [THREADS_ORGANIZE_METHOD]: (params) => {
+      const input = threadsOrganizeParamsSchema.parse(params ?? {});
+      return { thread: runtime.organizeThread(input.threadId, input) };
+    },
+    [THREADS_FORK_METHOD]: (params) => {
+      const input = threadsForkParamsSchema.parse(params ?? {});
+      return { thread: runtime.forkThread(input.threadId, input) };
+    },
     [SETTINGS_GET_METHOD]: (params) => {
       const parsed = settingsGetParamsSchema.parse(params ?? {});
       return { key: parsed.key, value: settingsRepo.get(parsed.key) };
@@ -315,6 +327,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
       workspace.requireAgent(parsed.agentId);
       const agentId = parsed.agentId ?? project?.defaultAgentId ?? undefined;
       const thread = runtime.createThread({
+        ...(parsed.autoTitle === undefined ? {} : { autoTitle: parsed.autoTitle }),
         ...(project !== null ? { projectId: project.id } : {}),
         ...(agentId !== undefined ? { agentId } : {}),
         ...(parsed.title !== undefined ? { title: parsed.title } : {}),

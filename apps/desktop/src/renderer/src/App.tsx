@@ -21,6 +21,8 @@ import {
   THREADS_CREATE_METHOD,
   threadsAssignResultSchema,
   THREADS_DELETE_METHOD,
+  THREADS_FORK_METHOD,
+  THREADS_ORGANIZE_METHOD,
   JOURNAL_LIST_METHOD,
   journalListResultSchema,
   THREADS_LIST_METHOD,
@@ -54,6 +56,7 @@ import { ConnectionError } from './components/ConnectionError';
 import { ConversationDialog } from './components/ConversationDialog';
 import { ContextPanel } from './components/ContextPanel';
 import type { DetailKind } from './components/projected/ui';
+import type { ThreadAction } from './components/ConversationList';
 import { ProjectedPage } from './components/ProjectedPage';
 import type { ToolsClient } from './components/tools/data';
 import { SearchModal, type SearchPhase } from './components/SearchModal';
@@ -617,6 +620,7 @@ export function App() {
     let { thread } = threadsCreateResultSchema.parse(
       await client.request(THREADS_CREATE_METHOD, {
         title: i18n.t('newChat'),
+        autoTitle: true,
         mode,
         ...(projectId !== null ? { projectId } : {}),
         ...(agentId ? { agentId } : {}),
@@ -884,6 +888,60 @@ export function App() {
       setUncertainCount({ threadId: '', count: 0 });
     };
   }, [activeThread, client, conversationDialog]);
+
+  const [forkDraft, setForkDraft] = useState<{ threadId: string; text: string } | null>(null);
+
+  /** UX: the actions of a conversation, from its row in the sidebar. */
+  const runThreadAction = useCallback(
+    (thread: ThreadSummary, action: ThreadAction): void => {
+      if (client === null) return;
+      if (action.kind === 'rename' || action.kind === 'delete') {
+        // The dialogs act on the open conversation; deleting keeps its own confirmation.
+        openThread(thread.id);
+        setConversationDialog(action.kind);
+        return;
+      }
+      const flag = action.kind === 'move' ? {} : action.kind === 'pin' ? { pinned: action.value } : { archived: action.value };
+      const request =
+        action.kind === 'move'
+          ? client.request(THREADS_ASSIGN_METHOD, { threadId: thread.id, projectId: action.projectId })
+          : client.request(THREADS_ORGANIZE_METHOD, {
+              threadId: thread.id,
+              ...flag,
+            });
+      void request.then(
+        () => {
+          setActionError(null);
+          void refreshThreads();
+        },
+        (cause: unknown) => setActionError(cause instanceof Error ? cause.message : String(cause)),
+      );
+    },
+    [client, openThread, refreshThreads],
+  );
+
+  /** A new conversation from a message; the one it came from stays as it is. */
+  const forkConversation = useCallback(
+    (messageId: string, include: boolean, text: string): void => {
+      if (client === null || activeThread === null) return;
+      void (async () => {
+        const { thread } = threadsCreateResultSchema.parse(
+          await client.request(THREADS_FORK_METHOD, {
+            threadId: activeThread.id,
+            messageId,
+            include,
+            title: i18n.t('conv_forkTitle', { title: activeThread.title }).slice(0, 200),
+          }),
+        );
+        await refreshThreads();
+        advanceDraft();
+        setForkDraft({ threadId: thread.id, text });
+        setActiveThreadId(thread.id);
+        setNavHistory((current) => pushHistory(current, { route: 'inicio', threadId: thread.id }));
+      })().catch((cause: unknown) => setActionError(cause instanceof Error ? cause.message : String(cause)));
+    },
+    [activeThread, advanceDraft, client, refreshThreads],
+  );
 
   const sidebarState = resolveSidebarState(narrow, overlayOpen, sidebarCollapsed);
 
@@ -1519,6 +1577,8 @@ export function App() {
           onOpenSearch={openSearchModal}
           pendingApprovals={pendingApprovals}
           awaitingThreadIds={awaitingThreadIds}
+          client={client}
+          onThreadAction={runThreadAction}
         />
         <div
           className={`rz rz-v${resizing ? ' drag' : ''}`}
@@ -1584,6 +1644,8 @@ export function App() {
                     onCreateThread={createThread}
                     settingsOpen={settingsOpen}
                     chatWidth={appearance.chatWidth}
+                    initialDraft={forkDraft !== null && forkDraft.threadId === activeThread?.id ? forkDraft.text : ''}
+                    onFork={forkConversation}
                     modelRef={modelRef}
                     onModelRefChange={changeModelRef}
                     getLiveRun={getLiveRun}

@@ -44,6 +44,7 @@ import type { ToolHost } from '../tools/tool-host';
 
 import { PERSISTENCE_ERROR_REASON } from '../persistence-failure';
 import { LoopGuard } from './loop-guard';
+import { deriveTitle } from './thread-title';
 import { contextInput, RunEngine, type ActiveRunRecord, type RetryOptions } from './run-engine';
 import { publicRunError, stopReasonFor } from './run-errors';
 
@@ -322,10 +323,12 @@ export class ConversationRuntime {
       readonly mode?: ThreadMode;
       readonly projectId?: string;
       readonly agentId?: string;
+      readonly autoTitle?: boolean;
     } = {},
   ): ThreadSummary {
     const thread = this.threads.create({
       title: params.title ?? DEFAULT_THREAD_TITLE,
+      ...((params.autoTitle ?? params.title === undefined) ? { autoTitle: true } : {}),
       ...(params.mode !== undefined ? { mode: params.mode } : {}),
       ...(params.projectId !== undefined ? { projectId: params.projectId } : {}),
       ...(params.agentId !== undefined ? { agentId: params.agentId } : {}),
@@ -349,6 +352,18 @@ export class ConversationRuntime {
   renameThread(threadId: string, title: string): ThreadSummary {
     const thread = this.threads.rename(threadId, title);
     this.emitThreadUpdated(threadId, 'renamed', thread.title);
+    return thread;
+  }
+
+  organizeThread(threadId: string, input: { readonly pinned?: boolean | undefined; readonly archived?: boolean | undefined }): ThreadSummary {
+    const thread = this.threads.organize(threadId, input);
+    this.emitThreadUpdated(threadId, 'assigned', thread.title);
+    return thread;
+  }
+
+  forkThread(threadId: string, input: { readonly messageId: string; readonly include: boolean; readonly title: string }): ThreadSummary {
+    const thread = this.threads.fork(threadId, input);
+    this.emitThreadUpdated(thread.id, 'created', thread.title, thread.lastMessageAt);
     return thread;
   }
 
@@ -475,7 +490,11 @@ export class ConversationRuntime {
       });
       this.runs.markStreaming(run.id, startedAt);
       this.threads.touch(params.threadId, startedAt);
-      return { userMessage, run, title: threadStill.title };
+      // Writing to an archived conversation brings it back to the list.
+      if (threadStill.archived === true) this.threads.organize(params.threadId, { archived: false });
+      const derived = this.threads.awaitsTitle(params.threadId) ? deriveTitle(params.text) : null;
+      const title = derived === null ? threadStill.title : this.threads.rename(params.threadId, derived).title;
+      return { userMessage, run, title };
     });
     const record: ActiveRunRecord = {
       runId: persisted.run.id,

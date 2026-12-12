@@ -4,6 +4,8 @@ import type { ThreadSummary } from '@cas/protocol';
 import { NAV_MAIN, NAV_MORE, type Mode, type Route } from '../routes';
 import type { SettingsCategoryId } from '../settingsCategories';
 import type { SidebarState } from '../sidebarState';
+import { ConversationList, type ThreadAction } from './ConversationList';
+import type { WorkspaceClient } from './workspace/data';
 import { Icon } from './icons';
 import { Menu, type MenuEntry } from './Menu';
 import { ModeSelector } from './ModeSelector';
@@ -37,6 +39,8 @@ interface SidebarProps {
   readonly pendingApprovals?: number;
   /** Threads blocked on a permission request (R3). */
   readonly awaitingThreadIds?: ReadonlySet<string>;
+  readonly client?: WorkspaceClient | null;
+  readonly onThreadAction?: (thread: ThreadSummary, action: ThreadAction) => void;
 }
 
 /**
@@ -69,6 +73,8 @@ export function Sidebar({
   onOpenSearch,
   pendingApprovals = 0,
   awaitingThreadIds,
+  client = null,
+  onThreadAction,
 }: SidebarProps) {
   const { t } = useTranslation();
   const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
@@ -259,43 +265,15 @@ export function Sidebar({
           </button>
         )}
       </div>
-      <div className="sb-scroll" aria-label={t('conversations')}>
-        <div className="sb-sec">{t('conversations')}</div>
-        {threads !== null && threads.length === 0 && (
-          <p className="sb-empty muted">{t('noConversations')}</p>
-        )}
-        {(threads ?? []).map((thread) => (
-          <button
-            key={thread.id}
-            type="button"
-            className={`cv-item${thread.id === activeThreadId ? ' act' : ''}`}
-            data-testid={`thread-${thread.id}`}
-            aria-current={thread.id === activeThreadId ? 'true' : undefined}
-            title={thread.title}
-            onClick={() => onOpenThread(thread.id)}
-          >
-            <span className="cv-title">{thread.title}</span>
-            {awaitingThreadIds?.has(thread.id) === true && (
-              <span
-                className="dot warn"
-                role="status"
-                aria-label={t('r3_awaitingApproval')}
-                title={t('r3_awaitingApproval')}
-                data-testid={`thread-awaiting-${thread.id}`}
-              />
-            )}
-            {liveThreadIds.has(thread.id) && awaitingThreadIds?.has(thread.id) !== true && (
-              <span
-                className="dot run"
-                role="status"
-                aria-label={t('generatingAria')}
-                title={t('generatingLabel')}
-                data-testid={`thread-generating-${thread.id}`}
-              />
-            )}
-          </button>
-        ))}
-      </div>
+      <ConversationList
+        client={client}
+        threads={threads}
+        activeThreadId={activeThreadId}
+        liveThreadIds={liveThreadIds}
+        awaitingThreadIds={awaitingThreadIds}
+        onOpenThread={onOpenThread}
+        onThreadAction={onThreadAction}
+      />
       <div className="me">
         <button
           type="button"

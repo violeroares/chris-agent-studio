@@ -235,8 +235,9 @@ export class TranscriptRepository {
     const rows = this.driver.all<{ id: string; access_json: string | null; project: string | null; clean: number }>(
       `SELECT r.id, r.access_json, COALESCE(r.project_id, t.project_id) AS project,
          ${cleanEvidenceSql('r.thread_id', 'COALESCE(r.ended_at, r.started_at)')} AS clean
-       FROM runs r JOIN threads t ON t.id = r.thread_id WHERE r.thread_id = ?`,
-      [threadId],
+       FROM runs r JOIN threads t ON t.id = r.thread_id
+       WHERE r.thread_id = ? OR r.id IN (SELECT run_id FROM messages WHERE thread_id = ? AND run_id IS NOT NULL)`,
+      [threadId, threadId],
     );
     return new Map(
       rows.map((row) => {

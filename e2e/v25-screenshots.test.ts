@@ -174,6 +174,9 @@ test('V2.5 screens in both themes', async () => {
       await shot('6-permisos');
       await page.getByTestId('nav-projects').click();
       await shot('7-proyectos');
+      await page.getByTestId(`thread-menu-${thread.id}`).click();
+      await shot('8-menu-conversacion');
+      await page.keyboard.press('Escape');
     }
   } finally {
     await app.close();

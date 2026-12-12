@@ -453,4 +453,11 @@ CREATE INDEX idx_summarizer_usage_thread ON summarizer_usage (thread_id);`,
     id: '0018_r3_tool_call_position',
     sql: `ALTER TABLE tool_calls ADD COLUMN text_offset INTEGER NULL;`,
   },
+  {
+    // V2.5 E8: pinned and archived conversations, and whether the title is still nobody's choice. Additive.
+    id: '0019_thread_organization',
+    sql: `ALTER TABLE threads ADD COLUMN pinned_at INTEGER NULL;
+ALTER TABLE threads ADD COLUMN archived_at INTEGER NULL;
+ALTER TABLE threads ADD COLUMN auto_title INTEGER NOT NULL DEFAULT 0;`,
+  },
 ];

@@ -47,6 +47,8 @@ import {
   threadsRenameParamsSchema,
   threadsSearchParamsSchema,
   threadsAssignParamsSchema,
+  threadsForkParamsSchema,
+  threadsOrganizeParamsSchema,
   threadSummarySchema,
 } from './threads';
 import { healthResultSchema } from './models';
@@ -154,6 +156,8 @@ export const PROJECTS_PICK_FOLDER_METHOD = 'projects.pickFolder';
 export const PROJECTS_ADD_FOLDER_METHOD = 'projects.addFolder';
 export const PROJECTS_REMOVE_FOLDER_METHOD = 'projects.removeFolder';
 export const THREADS_ASSIGN_METHOD = 'threads.assign';
+export const THREADS_ORGANIZE_METHOD = 'threads.organize';
+export const THREADS_FORK_METHOD = 'threads.fork';
 export const MEMORY_LIST_METHOD = 'memory.list';
 export const MEMORY_CREATE_METHOD = 'memory.create';
 export const MEMORY_UPDATE_METHOD = 'memory.update';
@@ -371,6 +375,8 @@ export {
   threadsRenameParamsSchema,
   threadsSearchParamsSchema,
   threadsAssignParamsSchema,
+  threadsForkParamsSchema,
+  threadsOrganizeParamsSchema,
 };
 
 export const METHOD_PARAMS_SCHEMAS = {
@@ -383,6 +389,8 @@ export const METHOD_PARAMS_SCHEMAS = {
   [THREADS_GET_METHOD]: threadsGetParamsSchema,
   [THREADS_RENAME_METHOD]: threadsRenameParamsSchema,
   [THREADS_DELETE_METHOD]: threadsDeleteParamsSchema,
+  [THREADS_ORGANIZE_METHOD]: threadsOrganizeParamsSchema,
+  [THREADS_FORK_METHOD]: threadsForkParamsSchema,
   [MESSAGES_LIST_METHOD]: messagesListParamsSchema,
   [CHAT_SEND_METHOD]: chatSendParamsSchema,
   [RUN_CANCEL_METHOD]: runCancelParamsSchema,

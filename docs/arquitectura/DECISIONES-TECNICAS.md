@@ -527,3 +527,11 @@ Cada llamada guarda `textOffset`: la longitud de la respuesta cuando el modelo l
 **Decisión.** Ajuste `compactionThreshold` (50, 60, 70 u 80 %), global para la aplicación y guardado en `settings`. El motor lo recorta a `[50, 80]` y lo aplica en el mismo cálculo para compactar y para omitir resultados antiguos; la reserva y los márgenes no cambian. Sin valor elegido rige el 80 %. El renderer no recalcula: muestra los campos del plan.
 
 **Consecuencias.** No se puede subir por encima de la política. No es por conversación ni por modelo; si hace falta, el ajuste puede pasar a esos ámbitos sin migración de datos.
+
+## ADR-086 — Títulos locales, organización y bifurcación de conversaciones
+
+**Contexto.** UX-12 pide titular tras el primer intercambio; con proveedores locales en serie una inferencia extra retrasa la tarea activa, y pedirla a otro proveedor enviaría texto sin autorización. Editar o reintentar un mensaje no puede reescribir lo ya hecho.
+
+**Decisión.** (1) El título se deriva localmente del primer mensaje (`deriveTitle`), solo mientras la conversación conserve el título de relleno (`threads.auto_title`); renombrar lo apaga. (2) Fijar y archivar son columnas aditivas (migración 0019); escribir en una conversación archivada la devuelve a la lista. (3) «Editar» y «Bifurcar» crean una conversación nueva en el mismo proyecto y agente con los mensajes hasta ese punto; cada respuesta conserva su `run_id`, y `answerAccess` aplica el acceso de ese run, así que una carpeta revocada sigue excluyendo su contenido. No se copian entradas de herramientas ni se repite ninguna operación.
+
+**Consecuencias.** Los títulos son literales, no resúmenes. La bifurcación muestra solo texto, sin las tarjetas de herramientas del original. Un título generado por modelo y las secciones personalizadas quedan para más adelante, con consentimiento explícito para el primero.

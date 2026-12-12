@@ -56,6 +56,7 @@ export interface UnitOfWorkPort {
 }
 
 export interface ThreadCreatePortInput {
+  readonly autoTitle?: boolean;
   readonly title: string;
   readonly mode?: ThreadMode;
   readonly projectId?: string | null;
@@ -79,6 +80,9 @@ export interface ThreadStorePort {
   rename(threadId: string, title: string): ThreadSummary;
   delete(threadId: string): void;
   touch(threadId: string, at?: number): void;
+  awaitsTitle(threadId: string): boolean;
+  organize(threadId: string, input: { readonly pinned?: boolean | undefined; readonly archived?: boolean | undefined }): ThreadSummary;
+  fork(threadId: string, input: { readonly messageId: string; readonly include: boolean; readonly title: string }): ThreadSummary;
 }
 
 export interface MessageAppendPortInput {

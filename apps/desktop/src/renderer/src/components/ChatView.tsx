@@ -100,6 +100,9 @@ interface ChatViewProps {
   readonly chatWidth: ChatWidth;
   readonly modelRef: ModelRef | null;
   readonly onModelRefChange: (ref: ModelRef) => void;
+  /** Text to start the composer with: the message being rewritten in a fork. */
+  readonly initialDraft?: string | undefined;
+  readonly onFork?: ((messageId: string, include: boolean, text: string) => void) | undefined;
   /**
    * Live-run cache lookup (R1-UX1-D9): when a run is still streaming on this
    * thread, ChatView adopts its identity, partial text and stop control on
@@ -303,6 +306,35 @@ function TimelineBody({ text, calls }: { readonly text: string; readonly calls: 
  * count, or an estimate marked with `≈`. Only the output count exists in
  * `MessageDTO`; tok/s and duration are omitted (no data in the contract).
  */
+/** When a message was written: the time, and the whole date on hover. */
+function SentAt({ at }: { at: string }) {
+  const { i18n } = useTranslation();
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return null;
+  return (
+    <time className="meta" dateTime={at} title={new Intl.DateTimeFormat(i18n.language, { dateStyle: 'full', timeStyle: 'short' }).format(date)}>
+      {new Intl.DateTimeFormat(i18n.language, { timeStyle: 'short' }).format(date)}
+    </time>
+  );
+}
+
+/** A long message of the person starts folded. */
+function UserText({ text }: { text: string }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const long = text.length > 700 || text.split('\n').length > 10;
+  return (
+    <div className="bubble">
+      <div className={long && !open ? 'bubble-clamp' : undefined}>{text}</div>
+      {long && (
+        <button type="button" className="bubble-more" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+          {t(open ? 'conv_showLess' : 'conv_showMore')}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function MessageMetrics({
   id,
   tokenCount,
@@ -340,6 +372,8 @@ export function ChatView({
   chatWidth,
   modelRef,
   onModelRefChange,
+  initialDraft = '',
+  onFork,
   getLiveRun,
   onOpenSettings,
   interactive,
@@ -366,7 +400,7 @@ export function ChatView({
   const [reasoningNow, setReasoningNow] = useState(false);
   // Moves only when a wait the provider asked for ends, so that continuing is offered then.
   const [now, setNow] = useState(() => Date.now());
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(initialDraft);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   // Interrupted runs of this thread (recovery after a crash, R1 block 6 /
   // H03): null while the initial discovery is in flight.
@@ -1254,7 +1288,7 @@ export function ChatView({
             {messageList.map((message, index) =>
               message.role === 'user' ? (
                 <article key={message.id} className="msg msg-user" data-testid={`msg-${message.id}`}>
-                  <div className="bubble">{message.text}</div>
+                  <UserText text={message.text} />
                   {cancellations
                     .filter((entry) => entry.triggerMessageId === message.id)
                     .map((entry) => (
@@ -1280,9 +1314,19 @@ export function ChatView({
                     >
                       <Icon name={copiedId === message.id ? 'check' : 'copy'} />
                     </button>
-                    <button type="button" className="ib sm" disabled title={t('projectedEditMessage')} aria-label={t('projectedEditMessage')}>
+                    {/* Editing starts a new conversation from here: nothing sent or done is rewritten. */}
+                    <button
+                      type="button"
+                      className="ib"
+                      data-testid={`edit-${message.id}`}
+                      disabled={onFork === undefined || streaming}
+                      title={t('conv_editInFork')}
+                      aria-label={t('conv_editInFork')}
+                      onClick={() => onFork?.(message.id, false, message.text)}
+                    >
                       <Icon name="edit" />
                     </button>
+                    <SentAt at={message.createdAt} />
                   </div>
                 </article>
               ) : (
@@ -1340,6 +1384,19 @@ export function ChatView({
                           <Icon name="refresh" />
                         </button>
                       )}
+                      {onFork !== undefined && (
+                        <button
+                          type="button"
+                          className="ib"
+                          data-testid={`fork-${message.id}`}
+                          aria-label={t('conv_fork')}
+                          title={t('conv_fork')}
+                          onClick={() => onFork(message.id, true, '')}
+                        >
+                          <Icon name="branch" />
+                        </button>
+                      )}
+                      <SentAt at={message.createdAt} />
                       {metaFor(message.modelRef) !== undefined && (
                         <span className="meta">{metaFor(message.modelRef)}</span>
                       )}
