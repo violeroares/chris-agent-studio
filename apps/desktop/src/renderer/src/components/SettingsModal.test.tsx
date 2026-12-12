@@ -81,7 +81,7 @@ describe('SettingsModal', () => {
     expect(screen.getByTestId('set-cat-providers').textContent).toBe('Proveedores y modelos');
     const select = screen.getByTestId('settings-category-select') as HTMLSelectElement;
     expect(select.value).toBe('appearance');
-    expect(select.options).toHaveLength(16);
+    expect(select.options).toHaveLength(17);
   });
 
   it('renders individual projected categories in wide and narrow navigation', () => {

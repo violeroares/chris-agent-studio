@@ -34,6 +34,7 @@ export function Home({
   children,
   onSuggest,
   repository,
+  greetingName = null,
 }: {
   mode: Mode;
   noUsableModels?: boolean;
@@ -42,13 +43,18 @@ export function Home({
   onSuggest?: (message: string) => void;
   /** What Code shows about the repository; without it, that there is none. */
   repository?: ReactNode;
+  /** null greets without a name. */
+  greetingName?: string | null;
 }) {
   const { t } = useTranslation();
   const hour = new Date().getHours();
   return (
     <div className="home" data-testid="home">
       <Logo className="logo-big" />
-      <h1>{t(greetingKey(hour))}, Chris</h1>
+      <h1>
+        {t(greetingKey(hour))}
+        {greetingName === null ? '' : `, ${greetingName}`}
+      </h1>
       <p className="sub">{t(SUB_KEY[mode])}</p>
       {noUsableModels && onOpenProviders !== undefined && (
         <div className="row home-row" data-testid="home-no-models">

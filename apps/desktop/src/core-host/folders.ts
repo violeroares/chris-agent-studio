@@ -6,7 +6,7 @@ import { CORE_HOST_PICK_FOLDER_TYPE, CORE_HOST_FOLDER_PICKED_TYPE } from '../sha
 /** Opens the native folder dialog; resolves null when the user cancels. */
 export type FolderPicker = () => Promise<string | null>;
 
-interface ControlPort {
+export interface ControlPort {
   on(event: 'message', listener: (event: { data: unknown }) => void): void;
   postMessage(message: unknown): void;
 }

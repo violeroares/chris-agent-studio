@@ -22,6 +22,11 @@ import {
   threadsAssignResultSchema,
   THREADS_DELETE_METHOD,
   THREADS_FORK_METHOD,
+  PROFILE_GET_METHOD,
+  profileResultSchema,
+  displayName,
+  EMPTY_PROFILE,
+  type ProfileResult,
   THREADS_ORGANIZE_METHOD,
   JOURNAL_LIST_METHOD,
   journalListResultSchema,
@@ -889,6 +894,19 @@ export function App() {
     };
   }, [activeThread, client, conversationDialog]);
 
+  const [profile, setProfile] = useState<ProfileResult>({ profile: EMPTY_PROFILE, avatar: null });
+  useEffect(() => {
+    if (client === null) return;
+    // Without it the interface simply shows no name.
+    void client.request(PROFILE_GET_METHOD, {}).then(
+      (result) => {
+        const parsed = profileResultSchema.safeParse(result);
+        if (parsed.success) setProfile(parsed.data);
+      },
+      () => undefined,
+    );
+  }, [client]);
+
   const [forkDraft, setForkDraft] = useState<{ threadId: string; text: string } | null>(null);
 
   /** UX: the actions of a conversation, from its row in the sidebar. */
@@ -1578,6 +1596,7 @@ export function App() {
           pendingApprovals={pendingApprovals}
           awaitingThreadIds={awaitingThreadIds}
           client={client}
+          profile={profile}
           onThreadAction={runThreadAction}
         />
         <div
@@ -1646,6 +1665,7 @@ export function App() {
                     chatWidth={appearance.chatWidth}
                     initialDraft={forkDraft !== null && forkDraft.threadId === activeThread?.id ? forkDraft.text : ''}
                     onFork={forkConversation}
+                    greetingName={profile.profile.greeting ? displayName(profile.profile) : null}
                     modelRef={modelRef}
                     onModelRefChange={changeModelRef}
                     getLiveRun={getLiveRun}
@@ -1741,6 +1761,8 @@ export function App() {
         )}
         {settingsOpen && (
           <SettingsModal
+            profile={profile}
+            onProfileChange={setProfile}
             themePreference={themePref}
             onThemeChange={changeTheme}
             appearance={appearance}

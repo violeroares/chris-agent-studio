@@ -26,6 +26,7 @@ import {
   THREADS_ORGANIZE_METHOD,
   threadsForkParamsSchema,
   threadsOrganizeParamsSchema,
+  userProfileSchema,
   SETTINGS_GET_METHOD,
   SETTINGS_SET_METHOD,
   THREADS_CREATE_METHOD,
@@ -77,6 +78,7 @@ import {
 import type { SecretChannel } from '../shared/secrets';
 import { createProviderRegistry, toolCallingSupport, type ProviderFactory } from './provider-registry';
 import { createGitHandlers } from './git-handlers';
+import { createProfileHandlers, type AvatarPicker } from './profile';
 import { createToolsService, type PermissionConfirmer, type WriteAccessConfirmer } from './tools-service';
 import { createSecretResolver } from './secrets';
 import type { FolderPicker } from './folders';
@@ -151,6 +153,8 @@ export interface CoreHostServicesOptions {
   readonly providerFactory?: ProviderFactory;
   /** Native folder dialog (main). Without it no folder can be granted. */
   readonly pickFolder?: FolderPicker;
+  /** Where the avatar lives and how it is chosen; without it the profile has no picture. */
+  readonly profile?: { readonly dir: string; readonly pickAvatar: AvatarPicker };
   /**
    * R3 tools. Without it no tool is ever offered to a model (tests that do not
    * need them, and builds where the app data directory is unknown).
@@ -563,6 +567,15 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     pickFolder: options.pickFolder ?? (async () => null),
   });
   Object.assign(handlers, git.handlers);
+  Object.assign(
+    handlers,
+    createProfileHandlers({
+      dir: options.profile?.dir ?? '',
+      read: () => settingsRepo.get('userProfile'),
+      write: (value) => settingsRepo.set('userProfile', userProfileSchema.parse(value)),
+      pickAvatar: options.profile?.pickAvatar ?? (async () => null),
+    }),
+  );
 
   return {
     bus,

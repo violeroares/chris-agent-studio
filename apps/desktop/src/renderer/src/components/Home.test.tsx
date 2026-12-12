@@ -33,22 +33,22 @@ describe('Home', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 0, 5, 8, 30));
     renderHome('chat');
-    expect(document.querySelector('h1')?.textContent).toBe('Buenos días, Chris');
+    expect(document.querySelector('h1')?.textContent).toBe('Buenos días');
 
     cleanup();
     vi.setSystemTime(new Date(2026, 0, 5, 15, 0));
     renderHome('chat');
-    expect(document.querySelector('h1')?.textContent).toBe('Buenas tardes, Chris');
+    expect(document.querySelector('h1')?.textContent).toBe('Buenas tardes');
 
     cleanup();
     vi.setSystemTime(new Date(2026, 0, 5, 22, 0));
     renderHome('chat');
-    expect(document.querySelector('h1')?.textContent).toBe('Buenas noches, Chris');
+    expect(document.querySelector('h1')?.textContent).toBe('Buenas noches');
 
     cleanup();
     vi.setSystemTime(new Date(2026, 0, 5, 3, 0));
     renderHome('chat');
-    expect(document.querySelector('h1')?.textContent).toBe('Buenas noches, Chris');
+    expect(document.querySelector('h1')?.textContent).toBe('Buenas noches');
   });
 
   it('shows the subtitle of the active mode and the tagline', () => {

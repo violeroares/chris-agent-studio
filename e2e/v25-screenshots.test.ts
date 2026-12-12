@@ -156,6 +156,26 @@ test('V2.5 screens in both themes', async () => {
         await page.screenshot({ path: join(OUT, `${theme}-${name}.png`), animations: 'disabled' });
       };
       await shot('1-inicio');
+      if (theme === 'light') {
+        // Profile end to end: names through the form, picture through the (answered) native dialog.
+        const picture = join(root, 'avatar.png');
+        await page.screenshot({ path: picture, clip: { x: 0, y: 0, width: 200, height: 160 } });
+        await app.evaluate(({ dialog }, file) => {
+          dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
+        }, picture);
+        await page.keyboard.press('Control+,');
+        await page.getByTestId('set-cat-profile').click();
+        await page.getByTestId('profile-fullName').fill('Persona de Prueba');
+        await page.getByTestId('profile-preferredName').fill('Alex');
+        await page.getByTestId('profile-save').click();
+        await page.getByRole('button', { name: /Elegir imagen/ }).click();
+        await expect(page.locator('.profile-form img.av')).toBeVisible();
+        await shot('10-perfil');
+        await page.getByTestId('settings-close').click();
+        await expect(page.locator('h1')).toContainText('Alex');
+        await expect(page.getByTestId('profile-btn')).toContainText('Alex');
+        await shot('11-inicio-con-perfil');
+      }
       await page.getByTestId(`thread-${thread.id}`).click();
       if (theme === 'light') {
         await page.getByTestId('cmp-model').click();

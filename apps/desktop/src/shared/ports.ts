@@ -91,3 +91,7 @@ export type CoreHostControlMessage =
   | CoreHostPongData
   | CoreHostFolderPickedData
   | CoreHostWriteConfirmedData;
+
+/** Avatar picker (V2.5 E10): main opens the dialog and answers with a small PNG, never a path. */
+export const CORE_HOST_PICK_AVATAR_TYPE = 'pick-avatar';
+export const CORE_HOST_AVATAR_PICKED_TYPE = 'avatar-picked';

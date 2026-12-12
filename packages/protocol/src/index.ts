@@ -8,6 +8,7 @@ export * from './runs';
 export * from './agents';
 export * from './projects';
 export * from './git';
+export * from './profile';
 export * from './memory';
 export * from './project-docs';
 export * from './context';

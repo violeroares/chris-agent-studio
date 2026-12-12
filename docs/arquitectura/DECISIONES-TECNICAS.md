@@ -543,3 +543,11 @@ Cada llamada guarda `textOffset`: la longitud de la respuesta cuando el modelo l
 **Decisión.** `GitService` (`@cas/tools`) ejecuta `git` por ruta absoluta (nunca buscado en la carpeta), bajo `ProcessSupervisor`, sin hooks, sin `fsmonitor` ni diffs externos. El renderer nombra proyecto y carpeta, no rutas. Cambiar de rama o crear worktrees exige acceso de escritura, que no haya nada ejecutándose en el proyecto y una acción explícita; nunca se usa `--force`. El destino de un worktree se elige en el diálogo del sistema.
 
 **Consecuencias.** Sin commit, stage, push ni descarte desde la interfaz. Los filtros `clean`/`smudge` que un repositorio tenga configurados siguen pudiendo ejecutarse al calcular estado o cambiar de rama (riesgo residual). El worktree creado no se añade solo al proyecto ni es un aislamiento de seguridad.
+
+## ADR-088 — Perfil local y avatar
+
+**Contexto.** E10: nombre, nombre preferido, avatar opcional y saludo, sin exponer rutas al renderer ni meter el perfil en el contexto del modelo.
+
+**Decisión.** Contratos `profile.*`; los nombres se guardan en `settings` (`userProfile`). El avatar se elige en un diálogo nativo abierto por `main`, que comprueba tamaño del archivo (≤ 10 MB), firma PNG/JPEG y dimensiones leídas de la cabecera antes de decodificar, recorta al centro y reduce a 256 px; el Core Host guarda solo esa miniatura en `profile/avatar.png` junto a la base, con escritura atómica. El renderer la recibe como data URL. Sin nombre, la interfaz es neutra.
+
+**Consecuencias.** Las instalaciones existentes dejan de saludar como «Chris» hasta que se configure el nombre. No hay WebP (el decodificador de Electron no lo admite) ni onboarding. El perfil no se envía a ningún modelo.

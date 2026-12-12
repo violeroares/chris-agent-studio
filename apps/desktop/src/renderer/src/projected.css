@@ -2281,3 +2281,25 @@ button.li-row > .grow {
   margin-left: 12px;
   margin-right: 12px;
 }
+
+/* V2.5 (E10): profile. */
+img.av {
+  object-fit: cover;
+}
+.av.large {
+  width: 64px;
+  height: 64px;
+  font-size: 24px;
+}
+.profile-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 420px;
+}
+.profile-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}

@@ -2,6 +2,7 @@ import type { IconName } from './components/icons';
 
 export const SETTINGS_CATEGORIES = [
   { id: 'appearance', labelKey: 'appearance', icon: 'sliders', group: 'available' },
+  { id: 'profile', labelKey: 'profile_title', icon: 'agents', group: 'available' },
   { id: 'providers', labelKey: 'providersAndModels', icon: 'cloud', group: 'available' },
   { id: 'lang', labelKey: 'setLanguage', icon: 'lang', group: 'available' },
   { id: 'keys', labelKey: 'setShortcuts', icon: 'keyboard', group: 'available' },

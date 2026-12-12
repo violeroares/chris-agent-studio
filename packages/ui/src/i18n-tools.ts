@@ -1,6 +1,14 @@
 /** Texts of tools, permissions and approvals (R3). */
 
 export const TOOLS_ES = {
+  profile_title: 'Perfil',
+  profile_fullName: 'Nombre completo',
+  profile_preferredName: 'Cómo quieres que te llame',
+  profile_greeting: 'Saludarme por mi nombre en el inicio',
+  profile_note: 'Se guarda en este equipo y solo se muestra en la aplicación: no se envía a ningún modelo.',
+  profile_choosePicture: 'Elegir imagen…',
+  profile_removePicture: 'Quitar imagen',
+  profile_saved: 'Guardado.',
   git_noProject: 'Esta conversación no pertenece a un proyecto.',
   git_none: 'Las carpetas de este proyecto no están en un repositorio Git.',
   git_repository: 'Repositorio',
@@ -304,6 +312,14 @@ export const TOOLS_ES = {
 } as const;
 
 export const TOOLS_EN = {
+  profile_title: 'Profile',
+  profile_fullName: 'Full name',
+  profile_preferredName: 'What should I call you',
+  profile_greeting: 'Greet me by name on the home screen',
+  profile_note: 'Stored on this computer and only shown in the app: it is not sent to any model.',
+  profile_choosePicture: 'Choose picture…',
+  profile_removePicture: 'Remove picture',
+  profile_saved: 'Saved.',
   git_noProject: 'This conversation does not belong to a project.',
   git_none: 'The folders of this project are not in a Git repository.',
   git_repository: 'Repository',

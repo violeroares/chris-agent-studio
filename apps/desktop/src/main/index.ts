@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   app,
@@ -11,7 +11,9 @@ import {
   safeStorage,
   session,
   utilityProcess,
+  nativeImage,
 } from 'electron';
+import { acceptable, AVATAR_MAX_BYTES, AVATAR_SIZE } from './avatar';
 import { bridgeAttemptSchema, settingsValueSchemas } from '@cas/protocol';
 import {
   BRIDGE_ATTACH_CHANNEL,
@@ -24,6 +26,8 @@ import {
   CORE_HOST_WRITE_CONFIRMED_TYPE,
   CORE_HOST_CONFIRM_PERMISSIONS_TYPE,
   CORE_HOST_PICK_FOLDER_TYPE,
+  CORE_HOST_PICK_AVATAR_TYPE,
+  CORE_HOST_AVATAR_PICKED_TYPE,
   CORE_HOST_NAME,
   CORE_HOST_PING_TYPE,
   CORE_HOST_PONG_TYPE,
@@ -287,6 +291,44 @@ async function pickFolder(): Promise<string | null> {
   }
 }
 
+/** false = the file chosen is not a picture that can be used. */
+async function pickAvatar(): Promise<string | null | false> {
+  if (mainWindow === null || mainWindow.isDestroyed()) {
+    return null;
+  }
+  try {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      properties: ['openFile'],
+      filters: [{ name: 'PNG, JPEG', extensions: ['png', 'jpg', 'jpeg'] }],
+    });
+    const path = result.canceled ? undefined : result.filePaths[0];
+    if (path === undefined) {
+      return null;
+    }
+    if (statSync(path).size > AVATAR_MAX_BYTES) {
+      return false;
+    }
+    const bytes = readFileSync(path);
+    if (!acceptable(bytes)) {
+      return false;
+    }
+    const image = nativeImage.createFromBuffer(bytes);
+    if (image.isEmpty()) {
+      return false;
+    }
+    const { width, height } = image.getSize();
+    const side = Math.min(width, height);
+    return image
+      .crop({ x: Math.floor((width - side) / 2), y: Math.floor((height - side) / 2), width: side, height: side })
+      .resize({ width: AVATAR_SIZE, height: AVATAR_SIZE, quality: 'best' })
+      .toPNG()
+      .toString('base64');
+  } catch {
+    console.error('[main] avatar could not be read');
+    return false;
+  }
+}
+
 const WRITE_CONFIRM_TEXT = {
   es: {
     title: 'Permitir escritura',
@@ -390,6 +432,20 @@ function startCoreHost(): void {
       void confirmPermissions(String(permission?.scope), name, changes).then((confirmed) => {
         if (coreHost === (forked as unknown as UtilityChild)) {
           coreHost.postMessage({ type: CORE_HOST_WRITE_CONFIRMED_TYPE, id: confirmId, confirmed });
+        }
+      });
+      return;
+    }
+    if (data?.type === CORE_HOST_PICK_AVATAR_TYPE && typeof data.id === 'number') {
+      const avatarId = data.id;
+      void pickAvatar().then((picture) => {
+        if (coreHost === (forked as unknown as UtilityChild)) {
+          coreHost.postMessage({
+            type: CORE_HOST_AVATAR_PICKED_TYPE,
+            id: avatarId,
+            base64: typeof picture === 'string' ? picture : null,
+            invalid: picture === false,
+          });
         }
       });
       return;

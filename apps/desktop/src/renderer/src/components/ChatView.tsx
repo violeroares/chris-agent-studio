@@ -103,6 +103,7 @@ interface ChatViewProps {
   readonly onModelRefChange: (ref: ModelRef) => void;
   /** Text to start the composer with: the message being rewritten in a fork. */
   readonly initialDraft?: string | undefined;
+  readonly greetingName?: string | null;
   readonly onFork?: ((messageId: string, include: boolean, text: string) => void) | undefined;
   /**
    * Live-run cache lookup (R1-UX1-D9): when a run is still streaming on this
@@ -374,6 +375,7 @@ export function ChatView({
   modelRef,
   onModelRefChange,
   initialDraft = '',
+  greetingName = null,
   onFork,
   getLiveRun,
   onOpenSettings,
@@ -1755,6 +1757,7 @@ export function ChatView({
   return draftView ? (
     <Home mode={draftMode} noUsableModels={modelsLoaded && flatModels.length === 0}
       onOpenProviders={() => onOpenSettings('providers')}
+      greetingName={greetingName}
       repository={<RepositoryPills client={client} projectId={draftAssignment?.projectId ?? null} />}
       onSuggest={(message) => { setDraft(message); textareaRef.current?.focus(); }}>
       {conversation}

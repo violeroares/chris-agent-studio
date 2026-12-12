@@ -16,6 +16,7 @@ import {
 } from '../shared/ports';
 import { createSecretChannel } from './secrets';
 import { createFolderPicker, type FolderPicker } from './folders';
+import { createAvatarPicker, type AvatarPicker } from './profile';
 import { createConfirmers } from './write-confirm';
 import { dirname, join } from 'node:path';
 import {
@@ -122,6 +123,7 @@ async function initialize(
   secretsPort: ChildPort,
   pickFolder: FolderPicker,
   confirmers: ReturnType<typeof createConfirmers>,
+  pickAvatar: AvatarPicker,
 ): Promise<void> {
   driver = await createSqlDriver({ path: dbPath, backend: resolveBackend() });
   const migration = await migrateWithBackup(driver, dbPath);
@@ -133,6 +135,7 @@ async function initialize(
     driver,
     secretChannel,
     pickFolder,
+    profile: { dir: join(dirname(dbPath), 'profile'), pickAvatar },
     tools: {
       checkpointsDir: join(dirname(dbPath), 'checkpoints'),
       // The app's own data (database, secrets, snapshots) is never reachable by tools.
@@ -165,6 +168,7 @@ function start(): void {
     return;
   }
   const pickFolder = createFolderPicker(parentPort);
+  const pickAvatar = createAvatarPicker(parentPort);
   const confirmers = createConfirmers(parentPort);
   parentPort.on('message', async (event) => {
     const data = event.data as CoreHostControlMessage | null | undefined;
@@ -197,7 +201,7 @@ function start(): void {
       bridgePort = port;
       bridgePort.start();
       try {
-        await initialize(data.dbPath, port, secretsPort, pickFolder, confirmers);
+        await initialize(data.dbPath, port, secretsPort, pickFolder, confirmers, pickAvatar);
       } catch (error) {
         // Only the app's own fixed texts are logged; a driver error may quote file content.
         const backup = error instanceof Error && error.message.startsWith('database backup failed');

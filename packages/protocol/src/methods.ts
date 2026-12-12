@@ -53,6 +53,15 @@ import {
 } from './threads';
 import { healthResultSchema } from './models';
 import {
+  PROFILE_GET_METHOD,
+  PROFILE_PICK_AVATAR_METHOD,
+  PROFILE_REMOVE_AVATAR_METHOD,
+  PROFILE_SET_METHOD,
+  profileGetParamsSchema,
+  profileSetParamsSchema,
+  userProfileSchema,
+} from './profile';
+import {
   GIT_DIFF_METHOD,
   GIT_STATUS_METHOD,
   GIT_SWITCH_METHOD,
@@ -213,6 +222,8 @@ export const settingsKeySchema = z.enum([
   'selectedModel',
   // R2: user-wide instructions sent with every conversation.
   'globalInstructions',
+  // V2.5 (E10): who the person is; written through profile.set.
+  'userProfile',
   // V2.5 (UX-16): share of the window at which compaction starts; only lower than the policy.
   'compactionThreshold',
 ]);
@@ -278,6 +289,7 @@ export const settingsValueSchemas = {
   selectedModel: modelRefSchema,
   globalInstructions: instructionsSchema,
   compactionThreshold: z.union([z.literal(50), z.literal(60), z.literal(70), z.literal(80)]),
+  userProfile: userProfileSchema,
 } as const;
 
 export const settingsValueSchema = z.union([
@@ -297,6 +309,7 @@ export const settingsValueSchema = z.union([
   settingsValueSchemas.selectedModel,
   settingsValueSchemas.globalInstructions,
   settingsValueSchemas.compactionThreshold,
+  settingsValueSchemas.userProfile,
 ]);
 export type SettingsValue = z.infer<typeof settingsValueSchema>;
 
@@ -390,6 +403,10 @@ export {
 };
 
 export const METHOD_PARAMS_SCHEMAS = {
+  [PROFILE_GET_METHOD]: profileGetParamsSchema,
+  [PROFILE_SET_METHOD]: profileSetParamsSchema,
+  [PROFILE_PICK_AVATAR_METHOD]: profileGetParamsSchema,
+  [PROFILE_REMOVE_AVATAR_METHOD]: profileGetParamsSchema,
   [GIT_STATUS_METHOD]: gitStatusParamsSchema,
   [GIT_DIFF_METHOD]: gitDiffParamsSchema,
   [GIT_SWITCH_METHOD]: gitSwitchParamsSchema,
