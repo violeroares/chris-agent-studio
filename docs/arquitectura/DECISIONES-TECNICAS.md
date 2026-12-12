@@ -487,3 +487,7 @@ Consecuencias: un pedido único muy largo ya no se recorta: se resume, con el co
 - El ahorro de una omisión se estima sobre el contenido real y el tamaño se vuelve a medir al alcanzar el objetivo.
 - El aviso ya enviado conserva su modalidad; solo deja de remitir a una copia posterior si esa copia ya no está en la solicitud.
 - El resumidor recibe los resultados completos mientras caben en seis solicitudes; si no, los largos conservan principio (60 %) y final y declaran cuántos caracteres faltan (mínimo 4000). El tamaño de cada solicitud se ajusta a la densidad de tokens del contenido. Los archivos nombrados por las llamadas se añaden al resumen de forma determinista.
+
+### ADR-080 — Consumo parcial y consumo del resumidor (V2.5: A-04)
+
+`threadUsage` distingue `exact` (estimado o no) de `complete` (si falta alguna cifra). Cada solicitud al resumidor, termine o no en un resumen, se registra en `summarizer_usage` (migración `0016`, aditiva). La interfaz marca un total incompleto con «≥» y una nota. **Límite:** los resúmenes anteriores a esta versión no quedaron registrados y no se cuentan.

@@ -297,6 +297,11 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
       {outcome !== null && failure === null && <p className="note" role="status">{outcome}</p>}
       <h2 className="sec">{t('r2_cumulative')}</h2>
       <p className="ctx-meta">{t('r2_cumulativeNote')}</p>
+      {usage !== undefined && !usage.complete && (
+        <p className="ctx-meta" role="note" data-testid="context-usage-partial">
+          {t('r2_usagePartial')}
+        </p>
+      )}
       <div className="ctx-usage" data-testid="context-usage">
         {(
           [
@@ -311,9 +316,10 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
           <div className="kv" key={key}>
             <span className="k">{t(key)}</span>
             {value === null || value === undefined ? (
-              NA
+              usage?.complete === false ? t('r2_notReported') : NA
             ) : (
               <span>
+                {usage?.complete === false ? '≥ ' : ''}
                 {usage?.exact === false ? '≈ ' : ''}
                 <Tokens value={value} estimated={usage?.exact === false} />
               </span>

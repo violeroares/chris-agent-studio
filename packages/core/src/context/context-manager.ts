@@ -20,6 +20,7 @@ import {
   type ContextSources,
   type LoggerPort,
   type MessageStorePort,
+  type SummaryUsage,
 } from '../ports';
 import {
   COMPACTION_THRESHOLD_RATIO,
@@ -909,6 +910,7 @@ export class ContextManager {
   ): Promise<{ reply: string; ended: string | null }> {
     let reply = '';
     let ended: string | null = null;
+    let usage: SummaryUsage = { inputTokens: null, outputTokens: null, exact: false };
     input.onInference?.();
     try {
       for await (const event of input.model.provider.stream(
@@ -921,6 +923,8 @@ export class ContextManager {
       )) {
         if (event.type === 'text_delta') {
           reply += event.text;
+        } else if (event.type === 'usage') {
+          usage = { inputTokens: event.inputTokens, outputTokens: event.outputTokens, exact: event.exact };
         } else if (event.type === 'stop') {
           ended = event.reason;
           if (ended === 'content_filter' || ended === 'other') break;
@@ -928,6 +932,13 @@ export class ContextManager {
       }
     } catch (error) {
       throw transportFailure(error);
+    } finally {
+      // Spent whether or not it ends in a summary.
+      try {
+        this.compactions?.recordUsage?.(input.threadId, usage);
+      } catch {
+        this.logger.log('warn', 'summarizer usage could not be stored', { threadId: input.threadId });
+      }
     }
     if (input.signal.aborted) {
       throw cancelled();

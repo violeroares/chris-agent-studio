@@ -20,12 +20,43 @@ describe('cumulative usage of a conversation', () => {
       inputTokens: 500,
       outputTokens: 50,
       exact: true,
+      complete: true,
     });
   });
 
   it('keeps unknown apart from zero', () => {
-    expect(threadUsage([run('completed', null)])).toEqual({ runs: 0, inputTokens: null, outputTokens: null, exact: true });
-    expect(threadUsage([run('cancelled', usage(0, 0))])).toEqual({ runs: 1, inputTokens: 0, outputTokens: 0, exact: true });
+    expect(threadUsage([])).toEqual({ runs: 0, inputTokens: null, outputTokens: null, exact: true, complete: true });
+    // Nothing reported by a run that ended: not zero, and the total falls short.
+    expect(threadUsage([run('completed', null)])).toEqual({ runs: 0, inputTokens: null, outputTokens: null, exact: true, complete: false });
+    expect(threadUsage([run('cancelled', usage(0, 0))])).toEqual({ runs: 1, inputTokens: 0, outputTokens: 0, exact: true, complete: true });
+    // A run still going has not had its chance to report yet.
+    expect(threadUsage([run('streaming', null)]).complete).toBe(true);
+  });
+
+  it('says when the sums fall short, apart from whether they are exact', () => {
+    const short = threadUsage([run('completed', usage(100, 10, { complete: false }))]);
+    expect(short).toMatchObject({ exact: true, complete: false });
+    expect(threadUsage([run('completed', usage(100, null))]).complete).toBe(false);
+    expect(threadUsage([run('completed', usage(null, 10, { exact: false, estimatedInputTokens: 90 }))])).toMatchObject({
+      inputTokens: 90,
+      exact: false,
+      complete: true,
+    });
+  });
+
+  it('adds what the summarizer spent, and says when one of its requests reported nothing', () => {
+    const runs = [run('completed', usage(100, 10))];
+    expect(threadUsage(runs, [{ inputTokens: 40, outputTokens: 4, exact: true }])).toEqual({
+      runs: 1,
+      inputTokens: 140,
+      outputTokens: 14,
+      exact: true,
+      complete: true,
+    });
+    expect(threadUsage(runs, [{ inputTokens: null, outputTokens: null, exact: false }])).toMatchObject({
+      inputTokens: 100,
+      complete: false,
+    });
   });
 
   it('marks a total with a part missing or estimated as not exact', () => {

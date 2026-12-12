@@ -425,4 +425,16 @@ ALTER TABLE compactions ADD COLUMN scope_json TEXT NULL;`,
     sql: `ALTER TABLE runs ADD COLUMN access_json TEXT NULL;
 ALTER TABLE memories ADD COLUMN access_json TEXT NULL;`,
   },
+  {
+    // A-04: what each request to the summarizer spent. Additive; summaries made before are not counted.
+    id: '0016_summarizer_usage',
+    sql: `CREATE TABLE summarizer_usage (
+  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  input_tokens INTEGER NULL,
+  output_tokens INTEGER NULL,
+  exact INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX idx_summarizer_usage_thread ON summarizer_usage (thread_id);`,
+  },
 ];

@@ -96,6 +96,8 @@ export const threadUsageSchema = z.object({
   inputTokens: z.number().int().nonnegative().nullable(),
   outputTokens: z.number().int().nonnegative().nullable(),
   exact: z.boolean(),
+  /** False when some inference reported nothing, so the sums fall short of what was spent. */
+  complete: z.boolean(),
 });
 export type ThreadUsageDTO = z.infer<typeof threadUsageSchema>;
 

@@ -92,7 +92,7 @@ const plan = {
   lastCompactionAt: null,
   excluded: { access: false, unknown: false },
 };
-const usage = { runs: 2, inputTokens: 123_456, outputTokens: 7_890, exact: true };
+const usage = { runs: 2, inputTokens: 123_456, outputTokens: 7_890, exact: true, complete: true };
 const compaction = {
   id: id('cmp'),
   threadId: thread.id,
@@ -511,7 +511,7 @@ describe('context panel', () => {
     await waitFor(() => expect(screen.getByText('123,5 K').getAttribute('title')).toBe('123.456 tokens (estimado)'));
     expect(screen.getByTestId('context-usage').textContent).toMatch(/≈ 131,3 K/);
     cleanup();
-    panel(fakeClient({ 'context.get': { plan, usage: { runs: 0, inputTokens: null, outputTokens: null, exact: true } } }));
+    panel(fakeClient({ 'context.get': { plan, usage: { runs: 0, inputTokens: null, outputTokens: null, exact: true, complete: true } } }));
     await screen.findByTestId('context-budget');
     expect(screen.queryByText('123,5 K')).toBeNull();
   });

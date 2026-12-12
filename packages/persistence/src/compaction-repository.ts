@@ -89,6 +89,25 @@ export class CompactionRepository {
     return row === undefined ? null : toDto(row);
   }
 
+  recordUsage(
+    threadId: string,
+    usage: { readonly inputTokens: number | null; readonly outputTokens: number | null; readonly exact: boolean },
+  ): void {
+    this.driver.run(
+      'INSERT INTO summarizer_usage (thread_id, input_tokens, output_tokens, exact, created_at) VALUES (?, ?, ?, ?, ?)',
+      [threadId, usage.inputTokens, usage.outputTokens, usage.exact ? 1 : 0, Date.now()],
+    );
+  }
+
+  usageByThread(threadId: string): { inputTokens: number | null; outputTokens: number | null; exact: boolean }[] {
+    return this.driver
+      .all<{ input_tokens: number | null; output_tokens: number | null; exact: number }>(
+        'SELECT input_tokens, output_tokens, exact FROM summarizer_usage WHERE thread_id = ?',
+        [threadId],
+      )
+      .map((row) => ({ inputTokens: row.input_tokens, outputTokens: row.output_tokens, exact: row.exact === 1 }));
+  }
+
   /** Oldest first. */
   list(threadId: string): CompactionDTO[] {
     return this.driver

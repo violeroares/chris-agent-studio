@@ -58,6 +58,7 @@ import {
   ThreadRepository,
   type SqlDriver,
 } from '@cas/persistence';
+import type { SummaryUsage } from '@cas/core';
 import type { RequestHandler } from './composition';
 import { inspectFolder, PickedFolders, type FolderPicker } from './folders';
 
@@ -72,20 +73,40 @@ const MEMORY_CONTENT_LENGTH = 4_000;
  * Adds up what every run spent, however it ended. A run keeps one running total across retries and
  * resumptions, so nothing is counted twice. Estimates and gaps are flagged, never mixed in silently.
  */
-export function threadUsage(runs: readonly RunDTO[]): ThreadUsageDTO {
-  const usage: ThreadUsageDTO = { runs: 0, inputTokens: null, outputTokens: null, exact: true };
+export function threadUsage(runs: readonly RunDTO[], summaries: readonly SummaryUsage[] = []): ThreadUsageDTO {
+  const usage: ThreadUsageDTO = { runs: 0, inputTokens: null, outputTokens: null, exact: true, complete: true };
+  const add = (input: number | null, output: number | null): void => {
+    if (input !== null) usage.inputTokens = (usage.inputTokens ?? 0) + input;
+    if (output !== null) usage.outputTokens = (usage.outputTokens ?? 0) + output;
+    // A figure nobody reported leaves the sum short, which is not the same as estimated.
+    if (input === null || output === null) usage.complete = false;
+  };
   for (const run of runs) {
     const reported = run.usage;
-    if (reported === null) continue;
+    if (reported === null) {
+      if (!ACTIVE_STATUSES.has(run.status)) usage.complete = false;
+      continue;
+    }
     const input = reported.inputTokens ?? reported.estimatedInputTokens;
-    if (input === null && reported.outputTokens === null) continue;
+    if (reported.complete === false) usage.complete = false;
+    if (input === null && reported.outputTokens === null) {
+      usage.complete = false;
+      continue;
+    }
     usage.runs += 1;
-    if (input !== null) usage.inputTokens = (usage.inputTokens ?? 0) + input;
-    if (reported.outputTokens !== null) usage.outputTokens = (usage.outputTokens ?? 0) + reported.outputTokens;
+    add(input, reported.outputTokens);
     if (!reported.exact || reported.inputTokens === null || reported.outputTokens === null) usage.exact = false;
+  }
+  // What compactions spent is part of what the conversation cost.
+  for (const summary of summaries) {
+    add(summary.inputTokens, summary.outputTokens);
+    if (!summary.exact && summary.inputTokens !== null) usage.exact = false;
   }
   return usage;
 }
+
+/** A run that has not ended has not had its chance to report. */
+const ACTIVE_STATUSES: ReadonlySet<string> = new Set(['queued', 'preparing', 'streaming', 'awaiting_approval', 'executing_tool']);
 
 export function createWorkspace(driver: SqlDriver) {
   const runs = new RunRepository(driver);
@@ -274,7 +295,7 @@ export function createWorkspace(driver: SqlDriver) {
         const input = contextGetParamsSchema.parse(params ?? {});
         return {
           plan: await deps.runtime.getContextPlan(input.threadId, input.modelRef),
-          usage: threadUsage(runs.listByThread(input.threadId)),
+          usage: threadUsage(runs.listByThread(input.threadId), compactions.usageByThread(input.threadId)),
         };
       },
       [CONTEXT_COMPACT_METHOD]: async (params) => {

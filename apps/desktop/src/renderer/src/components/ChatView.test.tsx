@@ -162,7 +162,7 @@ function fakeClient(options: FakeClientOptions = {}): FakeClient {
         case 'projects.list':
           return { projects: options.projects ?? [] };
         case 'context.get':
-          return { plan: options.plan, usage: { runs: 0, inputTokens: null, outputTokens: null, exact: true } };
+          return { plan: options.plan, usage: { runs: 0, inputTokens: null, outputTokens: null, exact: true, complete: true } };
         case 'threads.assign':
           return { thread };
         default:

@@ -94,7 +94,7 @@ describe.each(['better-sqlite3', 'node-sqlite'] as const)('migrateWithBackup (%s
     const before = snapshot(driver, columns);
     try {
       const result = await migrateWithBackup(driver, path, backend);
-      expect(result.applied).toEqual(['0013_r3_1_run_continuity', '0014_r3_1_call_access', '0015_r3_1_provenance']);
+      expect(result.applied).toEqual(['0013_r3_1_run_continuity', '0014_r3_1_call_access', '0015_r3_1_provenance', '0016_summarizer_usage']);
       expect(result.backupPath).toBe(`${path}.pre-0013`);
       expect(snapshot(driver, columns)).toEqual(before);
     } finally {
@@ -116,7 +116,7 @@ describe.each(['better-sqlite3', 'node-sqlite'] as const)('migrateWithBackup (%s
     const before = snapshot(driver, columns);
     try {
       const result = await migrateWithBackup(driver, path, backend);
-      expect(result).toEqual({ applied: ['0014_r3_1_call_access', '0015_r3_1_provenance'], backupPath: `${path}.pre-0014` });
+      expect(result).toEqual({ applied: ['0014_r3_1_call_access', '0015_r3_1_provenance', '0016_summarizer_usage'], backupPath: `${path}.pre-0014` });
       expect(snapshot(driver, columns)).toEqual(before);
     } finally {
       driver.close();

@@ -303,10 +303,13 @@ describe('usage of a conversation', () => {
         'context.get',
         { threadId: ctx.thread.id, modelRef: ctx.modelRef },
       )).usage;
-    expect(await read()).toEqual({ runs: 0, inputTokens: null, outputTokens: null, exact: true });
+    expect(await read()).toEqual({ runs: 0, inputTokens: null, outputTokens: null, exact: true, complete: true });
     await ctx.send('uno');
     await ctx.send('dos');
-    expect(await read()).toEqual({ runs: 2, inputTokens: 200, outputTokens: 14, exact: true });
+    expect(await read()).toEqual({ runs: 2, inputTokens: 200, outputTokens: 14, exact: true, complete: true });
+    // The summarizer's own request is spent too, whether or not its summary replaces anything.
+    await ctx.app.call('context.compact', { threadId: ctx.thread.id, modelRef: ctx.modelRef });
+    expect(await read()).toEqual({ runs: 2, inputTokens: 300, outputTokens: 21, exact: true, complete: true });
   });
 });
 

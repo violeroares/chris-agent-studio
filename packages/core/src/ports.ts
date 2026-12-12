@@ -162,6 +162,15 @@ export interface CompactionStorePort {
   latest(threadId: string): CompactionDTO | null;
   /** Persists a compaction, superseding the previous one. */
   create(input: CompactionCreatePortInput): CompactionDTO;
+  /** What one request to the summarizer spent, whether or not a summary came of it. */
+  recordUsage?(threadId: string, usage: SummaryUsage): void;
+}
+
+/** null = the provider did not report it. */
+export interface SummaryUsage {
+  readonly inputTokens: number | null;
+  readonly outputTokens: number | null;
+  readonly exact: boolean;
 }
 
 /** Everything outside the history that shapes the context of a thread. */
