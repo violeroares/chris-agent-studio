@@ -4,6 +4,7 @@ import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { i18n, initI18n } from '@cas/ui';
 import { ContextBody } from './WorkspacePanels';
+import { formatTokens } from './workspace/budget';
 import { AgentsPage } from './projected/AgentsPage';
 import { MemoryPage } from './projected/MemoryPage';
 import { ProjectsPage } from './projected/ProjectsPage';
@@ -80,6 +81,7 @@ const plan = {
   reservedOutputTokens: 8_000,
   availableInputTokens: 89_000,
   estimateKind: 'heuristic' as const,
+  calibratedTokens: 20_000,
   sections: [
     { kind: 'instructions' as const, tokens: 500 },
     { kind: 'history' as const, tokens: 19_500 },
@@ -539,7 +541,9 @@ describe('context panel', () => {
     });
 
     it('lists categories with tokens and share, the reserve apart from the context in use, and the free space', async () => {
-      panel(fakeClient({ 'context.get': { plan: detailed, usage } }));
+      // A DTO from before the calibrated field: the whole gap keeps the
+      // internal-format label it always had.
+      panel(fakeClient({ 'context.get': { plan: { ...detailed, calibratedTokens: undefined }, usage } }));
       const table = await rows();
       const row = (name: string) => within(table.getByText(name).closest('tr') as HTMLElement);
       expect(row('Instrucciones').getByText('500')).toBeTruthy();
@@ -564,6 +568,41 @@ describe('context panel', () => {
       expect(table.queryByText('Formato interno')).toBeNull();
       expect(table.queryByText('Memoria')).toBeNull();
       expect(table.getByText('Espacio libre')).toBeTruthy();
+    });
+
+    it('draws the rows the calibrated field allows, keeping S ≤ C ≤ T', async () => {
+      // The states the core can produce (S the sections, C the calibrated
+      // estimate, T the total); the sections always sum to 20,000 here.
+      // `undefined` is a DTO from before the field, 0 a real figure.
+      const scenarios: { plan: Record<string, unknown>; rows: Record<string, number> }[] = [
+        // Nothing between the figures: no correction row at all.
+        { plan: { estimatedInputTokens: 20_000, calibratedTokens: 20_000 }, rows: {} },
+        // The estimate above the sections (framing and rounding): one row.
+        { plan: { estimatedInputTokens: 20_040, calibratedTokens: 20_040 }, rows: { 'Ajuste de estimación': 40 } },
+        // The counted floor above the estimate: both gaps, as separate rows.
+        { plan: { estimatedInputTokens: 21_040, calibratedTokens: 20_040 }, rows: { 'Ajuste de estimación': 40, 'Ajuste por conteo del proveedor': 1_000 } },
+        { plan: { estimatedInputTokens: 21_040, calibratedTokens: 20_000 }, rows: { 'Ajuste por conteo del proveedor': 1_040 } },
+        // Only the counted correction, S = C.
+        { plan: { estimatedInputTokens: 20_040, calibratedTokens: 20_000 }, rows: { 'Ajuste por conteo del proveedor': 40 } },
+      ];
+      for (const scenario of scenarios) {
+        panel(fakeClient({ 'context.get': { plan: { ...detailed, ...scenario.plan }, usage } }));
+        const table = await rows();
+        for (const [label, tokens] of Object.entries(scenario.rows)) {
+          const cell = within(table.getByText(label).closest('tr') as HTMLElement).getByText(formatTokens(tokens, 'es'));
+          // Always estimated, whatever the label: never a provider measurement.
+          expect(cell.getAttribute('title')).toBe(`${tokens.toLocaleString('es')} tokens (estimado)`);
+        }
+        if (Object.keys(scenario.rows).length === 0) expect(table.queryByText(/Ajuste/)).toBeNull();
+        cleanup();
+      }
+      // A DTO from before the calibrated field: the whole gap keeps the
+      // internal-format label it always had.
+      panel(fakeClient({ 'context.get': { plan: { ...detailed, calibratedTokens: undefined, estimatedInputTokens: 20_040 }, usage } }));
+      const before = await rows();
+      const formatRow = within(before.getByText('Formato interno').closest('tr') as HTMLElement);
+      expect(formatRow.getByText(formatTokens(40, 'es')).getAttribute('title')).toBe('40 tokens (estimado)');
+      expect(before.queryByText(/Ajuste/)).toBeNull();
     });
 
     it('shows the automatic threshold in force and how recent the compaction and the figures are', async () => {

@@ -15,6 +15,7 @@ import {
 } from '@cas/protocol';
 import { FakeProvider } from '@cas/testing';
 import { createCoreHostServices, type CoreHostServices } from './composition';
+import { budgetRows } from '../renderer/src/components/workspace/budget-rows';
 
 const cleanups: Array<() => void> = [];
 
@@ -251,6 +252,18 @@ describe('core host: context of a real send', () => {
 
     const { plan } = await call<{ plan: ContextPlanDTO }>('context.get', { threadId: thread.id, modelRef });
     expect(plan.sections.map((s) => s.kind)).toEqual(['instructions', 'memory', 'history']);
+    // The rows the panel draws from that same DTO add up to its total.
+    const used = budgetRows(plan).filter((row) => row.id !== 'reserve' && row.id !== 'free');
+    expect(used.reduce((total, row) => total + row.tokens, 0)).toBe(plan.estimatedInputTokens);
+    expect(used.every((row) => row.tokens >= 0)).toBe(true);
+    // This request has no counted floor, so the only gap is the estimate's own.
+    expect(used.map((row) => row.id)).toEqual(['instructions', 'memory', 'history', 'correction']);
+    // A real DTO from the core honours 0 ≤ S ≤ C ≤ T, so the panel never draws
+    // a breakdown that exceeds the total.
+    const sum = plan.sections.reduce((total, section) => total + section.tokens, 0);
+    expect(sum).toBeGreaterThanOrEqual(0);
+    expect(plan.calibratedTokens ?? 0).toBeGreaterThanOrEqual(sum);
+    expect(plan.calibratedTokens ?? 0).toBeLessThanOrEqual(plan.estimatedInputTokens);
     expect(await call('compactions.list', { threadId: thread.id })).toEqual({ compactions: [] });
   });
 

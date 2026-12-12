@@ -52,6 +52,16 @@ export const contextPlanDtoSchema = z.object({
   reservedOutputTokens: z.number().int().positive().nullable(),
   availableInputTokens: z.number().int().nonnegative().nullable(),
   estimateKind: z.enum(['exact', 'heuristic']),
+  /**
+   * The global estimate with the calibrated factor, before the provider's
+   * counted floor is applied: `C` in the invariant `0 ≤ S ≤ C ≤ T`, where `S`
+   * is what the sections sum to and `T` is `estimatedInputTokens`. The gaps
+   * `C − S` (framing, rounding, calibration) and `T − C` (what the provider
+   * counted beyond the estimate) are shown as separate estimated rows.
+   * Absent in a DTO produced before this field; a present 0 is a real figure
+   * (an empty request). Never a measurement of the provider.
+   */
+  calibratedTokens: z.number().int().nonnegative().optional(),
   sections: z.array(
     z.object({ kind: z.enum(CONTEXT_SECTION_KINDS), tokens: z.number().int().nonnegative() }),
   ),

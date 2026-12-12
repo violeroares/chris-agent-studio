@@ -112,6 +112,24 @@ describe('R2 contracts: context', () => {
     ).toBe(true);
   });
 
+  it('tells a plan from before the calibrated field apart from a real zero', () => {
+    const base = {
+      contextWindow: 8_192,
+      estimatedInputTokens: 10,
+      reservedOutputTokens: null,
+      availableInputTokens: null,
+      estimateKind: 'heuristic' as const,
+      sections: [],
+      compactionId: null,
+      needsCompaction: false,
+    };
+    // Absent: the figure stays undefined, the panel falls back to its old row.
+    expect(contextPlanDtoSchema.parse(base).calibratedTokens).toBeUndefined();
+    // A present 0 is a real figure (an empty request), never defaulted.
+    expect(contextPlanDtoSchema.parse({ ...base, calibratedTokens: 0 }).calibratedTokens).toBe(0);
+    expect(contextPlanDtoSchema.safeParse({ ...base, calibratedTokens: -1 }).success).toBe(false);
+  });
+
   it('declares the compaction events', () => {
     expect(
       eventPayloadSchemas['compaction.created'].safeParse({

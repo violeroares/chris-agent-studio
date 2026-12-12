@@ -179,6 +179,21 @@ function inflate(tokens: number): number {
   return Math.ceil(tokens * HEURISTIC_INFLATION);
 }
 
+/**
+ * Trims the rows of the breakdown so they never add up to more than `limit`,
+ * largest first and never below zero. Mutates and returns the given rows.
+ */
+export function fitSections<T extends { tokens: number }>(sections: T[], limit: number): T[] {
+  let excess = sections.reduce((total, section) => total + section.tokens, 0) - limit;
+  for (const section of [...sections].sort((a, b) => b.tokens - a.tokens)) {
+    if (excess <= 0) break;
+    const given = Math.min(section.tokens, excess);
+    section.tokens -= given;
+    excess -= given;
+  }
+  return sections;
+}
+
 function words(text: string): Set<string> {
   return new Set(
     text
@@ -535,6 +550,12 @@ export class ContextManager {
         contextWindow: window,
       });
 
+    // The breakdown, each row its own figure scaled by the factor the total
+    // already carries (`inflate` of the calibrated remainder of the heuristic
+    // inflation). 0 ≤ S ≤ C ≤ T holds by construction, C being
+    // `ceil(raw × factor)`, the global estimate before the counted floor.
+    // The rows can overshoot C (per-row rounding, or tool turns flattened into
+    // text), so `fitSections` gives the excess back.
     const sections: ContextPlanDTO['sections'] = (
       [
         ['instructions', estimateTokens(instructions)],
@@ -545,7 +566,9 @@ export class ContextManager {
       ] as const
     )
       .filter(([, tokens]) => tokens > 0)
-      .map(([kind, tokens]) => ({ kind, tokens: inflate(tokens) }));
+      .map(([kind, tokens]) => ({ kind, tokens: inflate(tokens * (factor / HEURISTIC_INFLATION)) }));
+    const calibratedInputTokens = Math.ceil(rawInputTokens * factor);
+    fitSections(sections, calibratedInputTokens);
     // Everything restricted the request holds: what is answered from it depends on all of it.
     const named = factsText === '' ? [] : [factsAccess(records, scope)];
     // A project's memory, written or derived, keeps what was answered with it in that project.
@@ -597,6 +620,7 @@ export class ContextManager {
         reservedOutputTokens: reservation.reservation ?? null,
         availableInputTokens: availableInput,
         estimateKind: 'heuristic',
+        calibratedTokens: calibratedInputTokens,
         sections,
         compactionId: compaction?.id ?? null,
         needsCompaction,

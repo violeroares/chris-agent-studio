@@ -1,52 +1,7 @@
 import { useTranslation } from 'react-i18next';
-import type { ContextPlanDTO, ContextSectionKind } from '@cas/protocol';
+import type { ContextPlanDTO } from '@cas/protocol';
 import { NA } from '../projected/ui';
-
-/**
- * One category of the context. New sources (tools, MCP, skills, files…) join
- * by adding an entry here and a section kind in the protocol; nothing else in
- * the card depends on the list.
- */
-const SECTIONS: Record<ContextSectionKind, { readonly label: string; readonly key: string }> = {
-  instructions: { label: 'v24_partInstructions', key: 'k0' },
-  memory: { label: 'memory', key: 'k1' },
-  summary: { label: 'r2_partSummary', key: 'k2' },
-  tools: { label: 'r3_partTools', key: 'k4' },
-  history: { label: 'v24_partConversation', key: 'k3' },
-};
-
-interface Row {
-  readonly id: string;
-  readonly label: string;
-  readonly key: string;
-  readonly tokens: number;
-  /** Heuristic figure (≈) as opposed to a configured or exact one. */
-  readonly estimated: boolean;
-}
-
-/** Rows of the breakdown, in the order they are drawn in the bar. */
-export function budgetRows(plan: ContextPlanDTO): Row[] {
-  const estimated = plan.estimateKind === 'heuristic';
-  const rows: Row[] = plan.sections.map((section) => ({
-    id: section.kind,
-    ...SECTIONS[section.kind],
-    tokens: section.tokens,
-    estimated,
-  }));
-  // The total also counts the message framing the provider adds around the text.
-  const format = plan.estimatedInputTokens - rows.reduce((sum, row) => sum + row.tokens, 0);
-  if (format > 0) {
-    rows.push({ id: 'format', label: 'r2_partFormat', key: 'k6', tokens: format, estimated });
-  }
-  if (plan.reservedOutputTokens !== null) {
-    rows.push({ id: 'reserve', label: 'v24_partResponse', key: 'k5', tokens: plan.reservedOutputTokens, estimated: false });
-  }
-  if (plan.contextWindow !== null) {
-    const free = Math.max(0, plan.contextWindow - plan.estimatedInputTokens - (plan.reservedOutputTokens ?? 0));
-    rows.push({ id: 'free', label: 'r2_partFree', key: 'free', tokens: free, estimated });
-  }
-  return rows;
-}
+import { budgetRows } from './budget-rows';
 
 /**
  * Display-only abbreviation: below 1000 the whole number, then K (one decimal)
