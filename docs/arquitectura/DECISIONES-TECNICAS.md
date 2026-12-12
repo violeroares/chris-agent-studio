@@ -281,7 +281,7 @@ Decisión: se elimina `MAX_TOOL_ROUNDS`. Queda un fusible interno de 500 inferen
 
 ### ADR-067 — Estados, motivo de parada, vigencia y errores de persistencia (R3.1)
 
-Estado: **aprobado**. Implementado en E1: estado de mensaje `incomplete`, origen del error y freno provisorio a «Reanudar». En E2: motivo de parada persistido, vigencia de la continuación (última solicitud, mismo proyecto y agente) y descarte de la pausada al enviar. En E3: límite, bucle, desborde de contexto y fallo de almacenamiento terminan en `interrupted` con motivo; los errores transitorios del proveedor siguen en `failed` hasta E5. La cancelación no libera la conversación mientras una herramienta pueda seguir produciendo efectos. Enmienda ADR-045.
+Estado: **aprobado**. Implementado en E1: estado de mensaje `incomplete`, origen del error y freno provisorio a «Reanudar». En E2: motivo de parada persistido, vigencia de la continuación (última solicitud, mismo proyecto y agente) y descarte de la pausada al enviar. En E3: límite, bucle, desborde de contexto y fallo de almacenamiento terminan en `interrupted` con motivo; los errores transitorios del proveedor terminan, desde E5, en `interrupted` tras los reintentos (ADR-069). La cancelación no libera la conversación mientras una herramienta pueda seguir produciendo efectos. Enmienda ADR-045.
 
 Decisión:
 - `interrupted` se reutiliza con un motivo obligatorio; solo se puede continuar la última ejecución sin mensajes posteriores, y un mensaje nuevo la supera. No se continúa si cambió el proyecto, el agente o el modelo.
@@ -299,9 +299,29 @@ Decisión: antes de cada inferencia se mide la entrada completa, incluida la tra
 
 ### ADR-069 — Reintentos y continuación por truncado (R3.1)
 
-Estado: **aprobado**, implementación pendiente (E5). Precisa ADR-044.
+Estado: **aprobado**; implementado en E5 y aprobado (2026-12-12). Precisa ADR-044.
 
 Decisión: hasta 3 reintentos de la inferencia actual para errores transitorios (uno para `TIMEOUT`), `Retry-After` hasta 120 s, cancelables. Las herramientas nunca se reintentan solas. Una respuesta truncada se continúa como máximo 2 veces; las llamadas de un turno truncado no se ejecutan.
+
+Reintentos (`retry-policy.ts`, puro e independiente del proveedor):
+- El intento inicial no es un reintento: una inferencia hace como máximo 4 solicitudes (1 + 3), más la que repite la compactación por desborde de E4a, que es otro mecanismo. `TIMEOUT` admite 1 reintento dentro de ese máximo.
+- Un corte de conexión mientras llega la respuesta lo entrega el transporte sin tipar (`terminated`, `ECONNRESET`…): el motor lo nombra `CONNECTIVITY`. Un fallo desconocido del adaptador no se reintenta. El fallo del resumen que recupera un desborde se reintenta igual. Cada solicitud cuenta para el fusible de 500, igual que las de compactación.
+- Se reintentan `CONNECTIVITY`, `PROVIDER_UNAVAILABLE`, `RATE_LIMITED` y `TIMEOUT` marcados como reintentables, y **además** los `INTERNAL` con estado HTTP 408, 500, 502, 503, 504 o 529: los adaptadores clasifican así cualquier estado no listado y no se modificaron.
+- Espera 2, 8 y 20 s ±25 %. Si el proveedor pide más que cero y hasta 120 s, se espera exactamente eso. Si pide más, `interrupted` / `provider_wait` con la hora. Reintentos agotados: `interrupted` / `provider_transient`, o `provider_wait` si el proveedor había pedido una espera.
+- `Retry-After` admite segundos o fecha HTTP: el transporte inyectado en la app (`retry-after-fetch.ts`, con reloj) convierte la fecha en segundos antes de que el adaptador la lea. Fecha vencida = sin espera pedida; valor inválido = ignorado.
+- «Continuar» una pausa `provider_wait` antes de esa hora se rechaza, también tras reiniciar. La pausa restringe la reanudación de **esa ejecución**; no es un bloqueo del proveedor: un mensaje nuevo inicia otra solicitud.
+- Lo que dijo el intento fallido se guarda en `run_steps` (`kind: 'error'`) **antes** de quitarlo de la respuesta; si no puede guardarse, no se reintenta (`persistence_error`). Antes de cada intento se vuelve a armar la solicitud con los permisos vigentes.
+- `run.retrying` indica a la interfaz hasta dónde retroceder el texto en vivo.
+- Un stream que termina sin evento `stop` es un fallo, no una respuesta.
+
+Continuación:
+- El máximo cuenta respuestas truncadas **seguidas**; una respuesta completa lo reinicia. «Continuar» tras `output_truncated` abre un tramo nuevo.
+- Los fragmentos solo viajan mientras se está respondiendo (o continuando) esa solicitud. Con la respuesta completa van dentro de ella; llegado otro mensaje son parcial y quedan fuera, como fija ADR-067.
+- Solo texto: se guarda como turno con la parte `truncated`. El pedido de continuar es una nota fija del host que se arma al ensamblar (sin contenido). Si el fragmento anterior no puede ir en la solicitud (permiso revocado, resumido), no se continúa: `output_truncated`.
+- Las llamadas solo se ejecutan si la respuesta terminó con `end_turn` o `tool_use`. Con `max_tokens`, `content_filter` u `other` ninguna se ejecuta (`not_executed`) y los argumentos ilegibles se guardan como `{}`. `max_tokens` y `other` cuentan como continuación; `content_filter` no se continúa: `interrupted` / `content_filtered`, con lo dicho conservado. La respuesta sin streaming de OpenAI-compatible informa su `finish_reason` igual que el stream; si no lo trae, se toma como terminada. Argumentos bien formados no prueban que la respuesta haya terminado.
+- Qué entrega cada adaptador: interrupción de transporte, stream sin terminador y `response.incomplete` llegan como error o como razón no terminada. Se toma como terminada una respuesta que informa `stop`/`tool_calls`, que cierra con `[DONE]` (compatible) o `message_stop` (Anthropic), o un cuerpo JSON completo. No se exige `finish_reason`. Límites: PV-26.
+- Un resumen solo sustituye historial si su stream termina con `end_turn`; si se corta se reintenta como cualquier inferencia, y si termina truncado o filtrado no se guarda. Cada solicitud de resumen respeta el fusible de 500.
+- La parte `final` une los fragmentos de la solicitud y el último texto; su procedencia es la de esa solicitud, que los incluye. Una respuesta vacía (solo razonamiento) repite la misma solicitud y cuenta.
 
 ### ADR-070 — Guarda de repetición de operaciones con efectos (R3.1)
 

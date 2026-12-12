@@ -24,6 +24,7 @@ export const EVENT_TOPICS = [
   'run.created',
   'run.state',
   'run.delta',
+  'run.retrying',
   'run.usage',
   'run.completed',
   'run.failed',
@@ -68,6 +69,24 @@ export const runDeltaPayloadSchema = z.object({
   text: z.string(),
 });
 export type RunDeltaPayload = z.infer<typeof runDeltaPayloadSchema>;
+
+/**
+ * A failed inference is about to be tried again. What it had streamed is dropped: the live text
+ * goes back to the offsets given here.
+ */
+export const runRetryingPayloadSchema = z.object({
+  runId: entityIdSchema,
+  threadId: entityIdSchema,
+  /** Retry number, from 1; the first attempt is not a retry. */
+  attempt: z.number().int().positive(),
+  maxRetries: z.number().int().positive(),
+  delayMs: z.number().int().nonnegative(),
+  code: z.string().max(64),
+  textOffset: z.number().int().nonnegative(),
+  reasoningOffset: z.number().int().nonnegative(),
+  at: z.string().datetime(),
+});
+export type RunRetryingPayload = z.infer<typeof runRetryingPayloadSchema>;
 
 export const runUsagePayloadSchema = z.object({
   runId: entityIdSchema,
@@ -125,6 +144,7 @@ export const eventPayloadSchemas = {
   'run.created': runCreatedPayloadSchema,
   'run.state': runStatePayloadSchema,
   'run.delta': runDeltaPayloadSchema,
+  'run.retrying': runRetryingPayloadSchema,
   'run.usage': runUsagePayloadSchema,
   'run.completed': runCompletedPayloadSchema,
   'run.failed': runFailedPayloadSchema,

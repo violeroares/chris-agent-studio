@@ -23,6 +23,10 @@ function reducedText(name: string, chars: number): string {
   return `[Result omitted by the application to save context: ${name}, ${String(chars)} characters. Call it again if you still need it.]`;
 }
 
+/** The host's request to go on with a reply that reached the output limit. It carries no content. */
+export const CONTINUE_REPLY_TEXT =
+  '[Application note: your previous reply was cut off by the output limit. Continue exactly where it stopped, without repeating what you already wrote and without any introduction.]';
+
 /** Stands where an answer is not sent: the conversation keeps its shape, the content stays on screen. */
 export const WITHHELD_ANSWER_TEXT =
   '[Application note: the answer to this request is not included: it may hold information from access that is no longer granted.]';
@@ -45,6 +49,8 @@ export interface HistoryBlock {
   readonly folderIds: readonly string[];
   readonly toolGroups: readonly string[];
   readonly projectIds?: readonly string[];
+  /** For a part of a reply that is being continued: its text, as sent. */
+  readonly fragment?: string;
   /** The same turn with old reads replaced by a line, when that saves anything. */
   readonly reduced?: ModelMessage[];
 }
@@ -200,6 +206,7 @@ export function buildHistory(input: HistoryInput): HistoryBlock[] {
     return candidate;
   };
 
+  const latest = input.messages.findLast((message) => message.role === 'user')?.id ?? input.resume?.trigger.id;
   const blocks: HistoryBlock[] = [];
   /** Turns of runs whose final answer has not appeared yet, by run. */
   const open = new Map<string, RunTranscript>();
@@ -254,7 +261,13 @@ export function buildHistory(input: HistoryInput): HistoryBlock[] {
     for (const run of byTrigger.get(trigger.id) ?? []) {
       const sameScope = run.projectId === input.scope.projectId && run.agentId === input.scope.agentId;
       const all = turnsOf(run.entries);
-      const turns = all.filter((turn) => turn.lastSeq > afterSeq);
+      // The parts of an unfinished reply are only for going on with it: once the run has answered
+      // they are in the answer, and once another request came they are partial text like any other.
+      const lastCalls = all.findLastIndex((turn) => turn.assistant.parts.some(isCall));
+      const answered =
+        finalAnswer(run) !== null && input.messages.some((message) => message.role === 'assistant' && message.runId === run.runId);
+      const dropped = answered || trigger.id !== latest;
+      const turns = all.filter((turn, index) => turn.lastSeq > afterSeq && !(dropped && index > lastCalls));
       for (const turn of turns) {
         const access = turn.assistant.parts.find(isAccess);
         // Unknown access is treated as not granted: what the model wrote may repeat anything it saw.
@@ -299,6 +312,8 @@ export function buildHistory(input: HistoryInput): HistoryBlock[] {
         if (calls.length === 0) continue;
         const messages: ModelMessage[] = [{ role: 'assistant', parts: calls }];
         if (results.length > 0) messages.push({ role: 'tool', parts: results });
+        const cut = results.length === 0 && turn.assistant.parts.some((part) => part.type === 'truncated');
+        if (cut) messages.push(textMessage('user', CONTINUE_REPLY_TEXT));
         blocks.push({
           kind: 'turn',
           messages,
@@ -309,6 +324,7 @@ export function buildHistory(input: HistoryInput): HistoryBlock[] {
           folderIds: [...folderIds],
           toolGroups: [...toolGroups],
           projectIds: turnAllowed ? (access.projectIds ?? []) : [],
+          ...(cut ? { fragment: turn.assistant.parts.map(textOf).join('') } : {}),
           ...(saved ? { reduced: [messages[0]!, { role: 'tool' as const, parts: reduced }] } : {}),
         });
       }

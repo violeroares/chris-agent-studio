@@ -44,7 +44,7 @@ import type { OfferedTools, ToolHost } from '../tools/tool-host';
 
 import { PERSISTENCE_ERROR_REASON } from '../persistence-failure';
 import { LoopGuard } from './loop-guard';
-import { contextInput, RunEngine, type ActiveRunRecord } from './run-engine';
+import { contextInput, RunEngine, type ActiveRunRecord, type RetryOptions } from './run-engine';
 import { publicRunError, stopReasonFor } from './run-errors';
 
 /** Default thread title when the caller does not provide one (data, not UI chrome; the renderer passes localized titles). */
@@ -91,6 +91,8 @@ export interface ConversationRuntimeOptions {
   readonly transcripts?: TranscriptPort;
   /** Characters of transcript one run may keep; tests lower it. */
   readonly maxTranscriptChars?: number;
+  /** How retries wait; tests replace it. */
+  readonly retry?: RetryOptions;
 }
 
 export { INFERENCE_FUSE, MAX_TOOL_CALLS_PER_ROUND } from './run-engine';
@@ -238,6 +240,7 @@ export class ConversationRuntime {
       clock: this.clock,
       partialFlushMs: this.partialFlushMs,
       maxTranscriptChars: options.maxTranscriptChars,
+      retry: options.retry,
     });
   }
 
@@ -488,6 +491,8 @@ export class ConversationRuntime {
       spent: 0,
       loops: new LoopGuard(),
       access: { folderIds: [], toolGroups: [] },
+      continued: [],
+      chain: [],
       trimmed: 0,
       trimmedTokens: 0,
       stored: 0,
@@ -1037,6 +1042,12 @@ export class ConversationRuntime {
       );
     }
     this.assertNoLingering(run.threadId);
+    // The card keeps offering to continue: it is refused only until the provider's wait is over.
+    if (run.stopReason === 'provider_wait' && this.clock.now() < Date.parse(run.stopDetail ?? '')) {
+      throw new DomainError('INVALID_REQUEST', `the provider asked to wait until ${run.stopDetail!}`, {
+        details: { reason: 'provider_wait' },
+      });
+    }
     const blocked = this.resumeBlock(run);
     if (blocked !== null) {
       throw new DomainError('INVALID_REQUEST', RESUME_BLOCK_MESSAGES[blocked], { details: { reason: blocked } });
@@ -1090,6 +1101,8 @@ export class ConversationRuntime {
       spent: 0,
       loops: new LoopGuard(),
       access: { folderIds: [], toolGroups: [] },
+      continued: [],
+      chain: [],
       trimmed: 0,
       trimmedTokens: 0,
       stored: 0,

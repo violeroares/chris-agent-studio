@@ -185,9 +185,17 @@ A partir de R5, la propia app puede usarse para coordinar parte del desarrollo (
 
 > **Estado R3** (2026-12-11): **completada y aprobada** (aceptación manual de Chris y verificación independiente de Codex sobre `0dcf21d`); integrada a `main`. Ver `docs/desarrollo/R3-PROGRESO.md` y `R3-ACEPTACION.md`.
 >
-> **Estado R3.1** (2026-12-11): diseño aprobado; E1, E2, E4a y E3 aprobadas en `feat/r3.1-agent-execution-continuity`; E4b aprobada. Pendiente, después de E4b y antes de E7: **endurecimiento del cierre y la cancelación** (fallo al guardar la intención de cancelar seguido de cierre; cierre del Core Host con operaciones o procesos hijos activos; aviso de operación activa al eliminar una conversación). No son aceptables para publicar R3.1.
+> **Estado R3.1** (2026-12-11): diseño aprobado; E1, E2, E4a y E3 aprobadas en `feat/r3.1-agent-execution-continuity`; E4b aprobada; E5 aprobada. Pendiente, después de E4b y antes de E7: **endurecimiento del cierre y la cancelación** (fallo al guardar la intención de cancelar seguido de cierre; cierre del Core Host con operaciones o procesos hijos activos; aviso de operación activa al eliminar una conversación). No son aceptables para publicar R3.1.
 >
 > **Requisito obligatorio de E6**: aviso discreto en toda conversación con información histórica excluida del contexto del modelo por falta de procedencia o por permisos revocados, sin mostrar ni resumir el contenido restringido (ADR-074).
+
+> **Requisito obligatorio de E6**: indicación visible de los reintentos y de los tiempos de espera en curso (R3.1-DISENO §7; el evento `run.retrying` ya se emite).
+
+> **Requisito obligatorio de E6**: el rechazo de «Continuar» antes de la hora de `provider_wait` se muestra traducido (sistema de i18n existente), con la fecha y hora en el formato del idioma del usuario; hoy llega en inglés y en ISO (PV-28).
+
+> **Antes del cierre integral de R3.1**: un resumen cortado por el límite de salida durante la compactación no debe dejar la ejecución irrecuperable (PV-28).
+
+> **Requisitos para E7 sobre «Continuar» tras un filtrado** (`content_filtered`): la reanudación manual no autoriza a ejecutar herramientas; una llamada no ejecutada no se reproduce automáticamente; toda nueva solicitud de herramienta pasa por permisos, aprobaciones, procedencia e idempotencia vigentes; y continuar no puede servir para eludir el filtrado del proveedor. Hoy se reenvían al modelo el texto filtrado y la llamada como no ejecutada (aceptado provisionalmente).
 >
 > **Incidencia conocida, a investigar antes del cierre de R3.1** (PV-25): caída intermitente de la suite con `0xC0000409`.
 >

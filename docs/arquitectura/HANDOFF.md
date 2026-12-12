@@ -4,7 +4,7 @@
 
 ## 0. Estado vigente (2026-12-11)
 
-R0 a R3 completadas e integradas a `main` (`addb4fd`). **R3.1 — Continuidad de ejecuciones** está en curso en `feat/r3.1-agent-execution-continuity`: diseño aprobado (`R3.1-DISENO.md`, ADR-065 a ADR-070), E1 aprobada; E1, E2, E4a y **E3 aprobadas** (2026-12-12), con commit local y sin publicar; **E4b aprobada** (2026-12-12, ADR-072 a ADR-074), con commit local y sin publicar; E5 y E6 no están autorizadas. PV-25 se investiga antes del cierre de R3.1. Antes de E7 queda la tarea de endurecimiento del cierre y la cancelación. No comenzar R4. No tocar el worktree `chris-agent-studio-dev` (`feat/user-profile`). Avance: `docs/desarrollo/R3.1-PROGRESO.md`. Las secciones siguientes describen el cierre de R0 y son históricas.
+R0 a R3 completadas e integradas a `main` (`addb4fd`). **R3.1 — Continuidad de ejecuciones** está en curso en `feat/r3.1-agent-execution-continuity`: diseño aprobado (`R3.1-DISENO.md`, ADR-065 a ADR-070), E1 aprobada; E1, E2, E4a y **E3 aprobadas** (2026-12-12), con commit local y sin publicar; **E4b aprobada** (2026-12-12, ADR-072 a ADR-074), con commit local y sin publicar; **E5 aprobada** (2026-12-12, ADR-069), con commit local y sin publicar; E6 no está autorizada. PV-25 se investiga antes del cierre de R3.1. Antes de E7 queda la tarea de endurecimiento del cierre y la cancelación. No comenzar R4. No tocar el worktree `chris-agent-studio-dev` (`feat/user-profile`). Avance: `docs/desarrollo/R3.1-PROGRESO.md`. Las secciones siguientes describen el cierre de R0 y son históricas.
 
 ## 1. Estado actual
 

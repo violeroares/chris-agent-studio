@@ -51,6 +51,22 @@ describe('applyLiveRunEvent (R1-UX1-D9)', () => {
     expect(live.get(THREAD_ID)?.reasoning).toBe('pen');
   });
 
+  it('goes back to the offsets of a retried inference', () => {
+    const live = new Map<string, LiveRunState>();
+    applyLiveRunEvent(live, 'run.created', createdPayload());
+    const delta = (text: string, offset: number) =>
+      applyLiveRunEvent(live, 'run.delta', { runId: RUN_ID, threadId: THREAD_ID, part: 'text', offset, text });
+    delta('kept ', 0);
+    delta('broken', 5);
+    applyLiveRunEvent(live, 'run.retrying', {
+      runId: RUN_ID, threadId: THREAD_ID, attempt: 1, maxRetries: 3, delayMs: 2000, code: 'CONNECTIVITY',
+      textOffset: 5, reasoningOffset: 0, at: new Date(0).toISOString(),
+    });
+    expect(live.get(THREAD_ID)?.text).toBe('kept ');
+    delta('whole', 5);
+    expect(live.get(THREAD_ID)?.text).toBe('kept whole');
+  });
+
   it('evicts on terminal events and never resurrects from late deltas', () => {
     const live = new Map<string, LiveRunState>();
     applyLiveRunEvent(live, 'run.created', createdPayload());

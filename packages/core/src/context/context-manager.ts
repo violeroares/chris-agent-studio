@@ -31,6 +31,7 @@ import {
 } from './budget';
 import { frameSummary, mergeSummaries, parseSummary, renderSummary, SUMMARIZER_INSTRUCTIONS } from './summary';
 import { estimateMessagesTokens, estimateTokens } from './tokens';
+import { transportFailure } from '../transport-failure';
 import { accessAllows, buildHistory, historyMessages, scopeAllows, type HistoryBlock } from './history';
 import type { RunTranscript, TranscriptPort } from './transcript';
 import { factsAccess, hasUnsettled, renderFacts, type OperationRecord } from './facts';
@@ -95,6 +96,8 @@ export interface ContextPlan {
   readonly dto: ContextPlanDTO;
   /** What the request holds that came from granted folders and tool groups. */
   readonly access: TranscriptAccess;
+  /** The parts of an unfinished reply that close the request, in order. */
+  readonly continued: readonly string[];
   /** Old turns sent with their reads left out, and the tokens that saved. */
   readonly trimmed: number;
   readonly trimmedTokens: number;
@@ -256,13 +259,14 @@ function withPending(blocks: readonly HistoryBlock[], pendingText: string | unde
  * Where the verbatim tail may start: at a request of the user, or between two turns of a run while
  * the last ${KEPT_TOOL_TURNS} tool turns stay whole. Never between a call and its result.
  */
-function cutCandidates(blocks: readonly HistoryBlock[]): number[] {
+export function cutCandidates(blocks: readonly HistoryBlock[]): number[] {
   let turnsAfter = 0;
   const found: number[] = [];
   for (let index = blocks.length - 1; index > 0; index -= 1) {
     const block = blocks[index]!;
     if (block.kind === 'turn') {
-      turnsAfter += 1;
+      // Parts of a reply are not tool rounds.
+      if (block.fragment === undefined) turnsAfter += 1;
       const previous = blocks[index - 1]!;
       if (turnsAfter >= KEPT_TOOL_TURNS && previous.kind === 'turn' && previous.runId === block.runId) {
         found.push(index);
@@ -377,7 +381,8 @@ export class ContextManager {
    */
   private trim(blocks: readonly HistoryBlock[], over: boolean): { blocks: readonly HistoryBlock[]; trimmed: number } {
     if (!over) return { blocks, trimmed: 0 };
-    const turns = blocks.flatMap((block, index) => (block.kind === 'turn' ? [index] : []));
+    // Parts of a reply are not tool rounds.
+    const turns = blocks.flatMap((block, index) => (block.kind === 'turn' && block.fragment === undefined ? [index] : []));
     const old = new Set(turns.slice(0, -KEPT_TOOL_TURNS));
     let trimmed = 0;
     const next = blocks.map((block, index) => {
@@ -499,8 +504,13 @@ export class ContextManager {
       compaction !== null && compaction.scope == null && scope.projectId !== null ? [scope.projectId] : [];
     const used = [...blocks, ...named, ...remembered];
     const projectIds = [...new Set([...(compaction?.scope?.projectIds ?? []), ...unrecorded, ...used.flatMap((item) => ('projectIds' in item ? (item.projectIds ?? []) : []))])];
+    const continued: string[] = [];
+    for (let index = blocks.length - 1; index >= 0 && blocks[index]!.fragment !== undefined; index -= 1) {
+      continued.unshift(blocks[index]!.fragment!);
+    }
     return {
       messages,
+      continued,
       access: {
         folderIds: [...new Set([...(compaction?.scope?.folderIds ?? []), ...used.flatMap((item) => item.folderIds)])],
         toolGroups: [...new Set([...(compaction?.scope?.toolGroups ?? []), ...used.flatMap((item) => item.toolGroups ?? [])])],
@@ -732,24 +742,38 @@ export class ContextManager {
       const earlier =
         summary === null ? '' : `Previous summary:\n${renderSummary(summary).slice(0, previousCap)}\n\n`;
       let reply = '';
+      let ended: string | null = null;
       input.onInference?.();
-      for await (const event of input.model.provider.stream(
-        {
-          model: input.model.modelRef.modelId,
-          messages: [
-            textMessage('system', SUMMARIZER_INSTRUCTIONS),
-            textMessage('user', `${earlier}Conversation to summarize:\n${transcript}`),
-          ],
-          maxOutputTokens: output,
-        },
-        input.signal,
-      )) {
-        if (event.type === 'text_delta') {
-          reply += event.text;
+      try {
+        for await (const event of input.model.provider.stream(
+          {
+            model: input.model.modelRef.modelId,
+            messages: [
+              textMessage('system', SUMMARIZER_INSTRUCTIONS),
+              textMessage('user', `${earlier}Conversation to summarize:\n${transcript}`),
+            ],
+            maxOutputTokens: output,
+          },
+          input.signal,
+        )) {
+          if (event.type === 'text_delta') {
+            reply += event.text;
+          } else if (event.type === 'stop') {
+            ended = event.reason;
+          }
         }
+      } catch (error) {
+        throw transportFailure(error);
       }
       if (input.signal.aborted) {
         throw cancelled();
+      }
+      // Only a finished summary may replace history.
+      if (ended === null) {
+        throw new DomainError('PROVIDER_UNAVAILABLE', 'the summary was cut before its end');
+      }
+      if (ended !== 'end_turn') {
+        throw new DomainError('PROVIDER_UNAVAILABLE', 'the summary was not finished', { retryable: false });
       }
       if (reply.trim() === '') {
         throw new DomainError('PROVIDER_UNAVAILABLE', 'the summarizer returned no text');

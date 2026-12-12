@@ -19,7 +19,8 @@ import {
   type ProviderModel,
 } from '@cas/protocol';
 import type { ModelRepository, ProviderRepository, ProviderSettings } from '@cas/persistence';
-import { AnthropicProvider, OpenAICompatibleProvider, OpenAIProvider } from '@cas/providers';
+import { AnthropicProvider, OpenAICompatibleProvider, OpenAIProvider, nodeFetch } from '@cas/providers';
+import { withRetryAfterSeconds } from './retry-after-fetch';
 
 /**
  * Provider registry (Core Host): resolves a ModelRef into a live
@@ -81,6 +82,7 @@ function defaultProviderFactory(options: ProviderFactoryOptions): ModelProvider 
     id: options.providerId,
     kind: options.kind,
     location: options.location,
+    fetchImpl: withRetryAfterSeconds(nodeFetch, () => Date.now()),
   };
   switch (options.kind) {
     case 'anthropic':

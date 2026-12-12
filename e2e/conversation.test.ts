@@ -133,6 +133,8 @@ interface FakeState {
   usage: { promptTokens: number; completionTokens: number } | null;
   failStatus: number | null;
   failDetail: string;
+  /** `retry-after` header of the failed response, in seconds. */
+  failRetryAfter: string | null;
   models: string[];
   requests: RecordedRequest[];
   clientAborts: number;
@@ -154,6 +156,7 @@ function startFakeOpenAI(): Promise<FakeOpenAI> {
     usage: { promptTokens: 12, completionTokens: 5 },
     failStatus: null,
     failDetail: '',
+    failRetryAfter: null,
     models: ['fake-model-a', 'fake-model-b'],
     requests: [],
     clientAborts: 0,
@@ -177,7 +180,10 @@ function startFakeOpenAI(): Promise<FakeOpenAI> {
       if (req.method === 'POST' && pathname.endsWith('/chat/completions')) {
         state.requests.push({ path: pathname, body: parseRecordedBody(raw) });
         if (state.failStatus !== null) {
-          res.writeHead(state.failStatus, { 'content-type': 'application/json' });
+          res.writeHead(state.failStatus, {
+            'content-type': 'application/json',
+            ...(state.failRetryAfter === null ? {} : { 'retry-after': state.failRetryAfter }),
+          });
           res.end(
             JSON.stringify({ error: { message: state.failDetail, type: 'api_error' } }),
           );
@@ -568,19 +574,26 @@ test.describe('R1 conversation flow (fake provider, isolated profile)', () => {
     await page.getByTestId('settings-close').click();
     await expect(page.getByTestId('settings-modal')).toHaveCount(0);
 
-    // RATE_LIMITED offers the retry action.
+    // A rate limit that asks for too long a wait pauses the run, which can be continued.
     fake.state.failStatus = 429;
     fake.state.failDetail = 'Slow down';
+    fake.state.failRetryAfter = '600';
     await newThreadViaSidebar();
     await selectFirstModel();
     await typeAndSend('Mensaje que falla con límite de tasa');
-    await expect(page.getByTestId('chat-error')).toBeVisible();
-    await expect(page.getByTestId('chat-error')).toContainText('RATE_LIMITED');
-    await expect(page.getByTestId('chat-error-retry')).toBeVisible();
+    const paused = page.getByTestId('chat-interrupted');
+    await expect(paused).toContainText('pide esperar');
+    await expect(paused).not.toContainText('Slow down');
+
+    // Continuing before that time is refused, and the pause stays.
+    await paused.locator('[data-testid^="resume-run-"]').click();
+    await expect(page.getByTestId('run-action-error')).toContainText('wait');
+    await expect(paused).toHaveCount(1);
 
     // Cleanup: the fake server answers normally again.
     fake.state.failStatus = null;
     fake.state.failDetail = '';
+    fake.state.failRetryAfter = null;
   });
 
   test('the title menu confirms deletion during a run and history cannot reopen the deleted thread', async () => {

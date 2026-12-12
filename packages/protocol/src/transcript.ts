@@ -52,7 +52,10 @@ const accessPartSchema = z.object({
  */
 const finalPartSchema = z.object({ type: z.literal('final'), text: z.string() });
 
-const KNOWN_PARTS = ['text', 'reasoning', 'tool_call', 'tool_result', 'access', 'final'];
+/** Marks a turn whose reply reached the output limit: the request after it asks to go on. */
+const truncatedPartSchema = z.object({ type: z.literal('truncated') });
+
+const KNOWN_PARTS = ['text', 'reasoning', 'tool_call', 'tool_result', 'access', 'final', 'truncated'];
 /**
  * A part this version does not know (for instance, provider protocol data added later) is kept
  * exactly as stored and never sent.
@@ -68,6 +71,7 @@ export const transcriptPartSchema = z.union([
   toolResultPartSchema,
   accessPartSchema,
   finalPartSchema,
+  truncatedPartSchema,
   unknownPartSchema,
 ]);
 export type TranscriptPart = z.infer<typeof transcriptPartSchema>;

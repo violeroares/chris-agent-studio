@@ -142,3 +142,13 @@ describe('scopeAllows', () => {
     expect(scopeAllows(built, { ...SCOPE, toolGroups: ['terminal'] })).toBe(false);
   });
 });
+
+describe('buildHistory: parts of a reply', () => {
+  const parts: TranscriptPart[] = [{ type: 'access', folderIds: [], toolGroups: [] }, { type: 'text', text: 'FIRST-PART' }, { type: 'truncated' }];
+
+  it('keeps them while the answer is not on record as a message, even with its final part saved', () => {
+    const entries = [entry(0, 'assistant', 1, parts), entry(1, 'control', 1, [{ type: 'final', text: 'FIRST-PART and the rest' }])];
+    const text = flat(historyMessages(buildHistory({ messages: [message('m1', 'user', 'go')], transcripts: [run(entries)], scope: SCOPE })));
+    expect(text).toContain('FIRST-PART');
+  });
+});

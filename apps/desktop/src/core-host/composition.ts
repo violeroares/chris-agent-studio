@@ -1,5 +1,5 @@
 import type { ClockPort, LoggerPort, UnitOfWorkPort } from '@cas/core';
-import { ConversationRuntime, StudioEventBus } from '@cas/core';
+import { ConversationRuntime, StudioEventBus, type ConversationRuntimeOptions } from '@cas/core';
 import {
   APP_INFO_METHOD,
   CHAT_SEND_METHOD,
@@ -128,6 +128,8 @@ export interface CoreHostServicesOptions {
   readonly cancelGraceMs?: number;
   /** Transcript characters one run may keep; tests lower it. */
   readonly maxTranscriptChars?: number;
+  /** How retries of failed inferences wait; tests replace it. */
+  readonly retry?: ConversationRuntimeOptions['retry'];
   /** Private main↔Core Host secret channel (R1-D7). */
   readonly secretChannel: SecretChannel;
   readonly appName?: string;
@@ -236,6 +238,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     ...(toolsService !== null ? { tools: toolsService.host } : {}),
     ...(options.cancelGraceMs === undefined ? {} : { cancelGraceMs: options.cancelGraceMs }),
     ...(options.maxTranscriptChars === undefined ? {} : { maxTranscriptChars: options.maxTranscriptChars }),
+    ...(options.retry === undefined ? {} : { retry: options.retry }),
     threads: threadsRepo,
     messages: messagesRepo,
     runs: runsRepo,

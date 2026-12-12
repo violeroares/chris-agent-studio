@@ -8,6 +8,8 @@ import type { TranscriptPort } from '../context/transcript';
 import { persisting } from '../persistence-failure';
 import type { InvokeResult, OfferedTools, ToolHost } from '../tools/tool-host';
 import type { LoopGuard } from './loop-guard';
+import { transportFailure } from '../transport-failure';
+import { decideRetry, MAX_RETRIES, type RetryCount } from './retry-policy';
 import { during, writing } from './run-errors';
 
 /**
@@ -26,6 +28,9 @@ export const INFERENCE_FUSE = 500;
  * limit the user manages; reaching it stops the run before anything else runs.
  */
 export const MAX_TRANSCRIPT_CHARS = 64 * 1024 * 1024;
+
+/** Replies in a row that may be cut off by the output limit and still be continued. */
+export const MAX_CONTINUATIONS = 2;
 
 /** Calls honored per model turn; the rest are recorded as not executed. */
 export const MAX_TOOL_CALLS_PER_ROUND = 8;
@@ -72,6 +77,10 @@ export interface ActiveRunRecord {
   readonly loops: LoopGuard;
   /** What the request being answered held from granted folders and tool groups. */
   access: TranscriptAccess;
+  /** Parts of an unfinished reply in the last request; with what follows they make the answer. */
+  continued: readonly string[];
+  /** Parts this execution has asked to be continued. */
+  chain: string[];
   /** Old turns the last request left their reads out of, and the tokens that saved. */
   trimmed: number;
   trimmedTokens: number;
@@ -149,19 +158,67 @@ export interface RunEngineOptions {
   readonly logger: LoggerPort;
   readonly clock: ClockPort;
   readonly partialFlushMs: number;
+  /** Tests replace them so that nothing really waits. */
+  readonly retry?: RetryOptions | undefined;
   /** Tests lower it; production keeps the default. */
   readonly maxTranscriptChars?: number | undefined;
+}
+
+export interface RetryOptions {
+  /** Resolves after the wait, or at once when the signal fires. */
+  readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+  readonly random?: () => number;
+}
+
+function wait(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = (): void => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once: true });
+    if (signal.aborted) done();
+  });
+}
+
+/** Stops a summary at the inference fuse. */
+class FuseReached extends Error {}
+
+/** Longest wait whose end is still given as a time. */
+const MAX_REPORTED_WAIT_MS = 365 * 24 * 60 * 60 * 1000;
+
+function validJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export type RunOutcome =
   | { readonly kind: 'completed' }
   | { readonly kind: 'cancelled' }
-  | { readonly kind: 'interrupted'; readonly reason: 'round_fuse' | 'loop_detected' | 'storage_limit'; readonly detail?: string };
+  | {
+      readonly kind: 'interrupted';
+      readonly reason: 'round_fuse' | 'loop_detected' | 'storage_limit' | 'provider_transient' | 'provider_wait' | 'output_truncated' | 'content_filtered';
+      readonly detail?: string;
+    };
 
 const FUSE: RunOutcome = { kind: 'interrupted', reason: 'round_fuse' };
+const TRUNCATED: RunOutcome = { kind: 'interrupted', reason: 'output_truncated' };
+const FILTERED: RunOutcome = { kind: 'interrupted', reason: 'content_filtered' };
 
 function loopNote(count: number): string {
   return `[Application note: you have received this same result ${String(count)} times. Do something different, or answer with what you have.]`;
+}
+
+/** Whether the parts asked to be continued close the request. */
+function continues(sent: readonly string[], chain: readonly string[]): boolean {
+  const tail = sent.slice(sent.length - chain.length);
+  return chain.length <= sent.length && chain.every((part, index) => tail[index] === part);
 }
 
 export class RunEngine {
@@ -175,6 +232,8 @@ export class RunEngine {
   private readonly clock: ClockPort;
   private readonly partialFlushMs: number;
   private readonly maxTranscriptChars: number;
+  private readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>;
+  private readonly random: () => number;
 
   constructor(options: RunEngineOptions) {
     this.context = options.context;
@@ -187,6 +246,8 @@ export class RunEngine {
     this.clock = options.clock;
     this.partialFlushMs = options.partialFlushMs;
     this.maxTranscriptChars = options.maxTranscriptChars ?? MAX_TRANSCRIPT_CHARS;
+    this.sleep = options.retry?.sleep ?? wait;
+    this.random = options.retry?.random ?? Math.random;
   }
 
   flushPartial(record: ActiveRunRecord): void {
@@ -203,35 +264,39 @@ export class RunEngine {
     record.stepId = step.id;
     record.stored = persisting(() => this.transcripts.size(record.runId));
     const stopped = (): boolean => record.cancelRequested || signal.aborted;
+    // Replies cut off one after another.
+    let cuts = 0;
     while (!stopped()) {
       if (record.spent >= INFERENCE_FUSE) return FUSE;
       if (record.stored >= this.maxTranscriptChars) return { kind: 'interrupted', reason: 'storage_limit' };
-      record.pendingCalls = [];
-      record.parts = [];
-      record.turnUsage = null;
-      const request = await during('context', () => this.prepareRequest(record));
-      // A summary made while preparing may have used up what was left.
-      if (record.spent >= INFERENCE_FUSE) return FUSE;
-      const shown = record.text.length + record.reasoning.length;
-      try {
-        await this.streamInto(record, request);
-      } catch (error) {
-        // CONTEXTO-Y-MEMORIA §6: one compaction and one retry on a real
-        // provider overflow, only while this attempt has shown nothing.
-        const retry = await during('context', () => this.recoverFromOverflow(record, error, shown));
-        if (retry === null) {
-          throw error;
-        }
-        if (record.spent >= INFERENCE_FUSE) return FUSE;
-        await this.streamInto(record, retry);
+      const ended = await this.infer(record);
+      if (ended !== null) return ended;
+      if (stopped()) break;
+      const calls = this.tools === null ? 0 : record.pendingCalls.length;
+      // Calls run only when the provider says the reply was finished: cut off, filtered or ended
+      // for a reason it does not name, they may not be what the model meant to ask.
+      const finished = record.stopReason === 'end_turn' || record.stopReason === 'tool_use';
+      // A filtered reply was not cut off: asking to go on would insist on what the provider refused.
+      const filtered = calls > 0 && record.stopReason === 'content_filter';
+      const truncated = !filtered && (record.stopReason === 'max_tokens' || (calls > 0 && !finished));
+      if (!truncated) {
+        cuts = 0;
+        if (calls === 0) break;
       }
-      this.closeInference(record);
-      if (stopped() || record.pendingCalls.length === 0 || this.tools === null) {
-        break;
+      let loop: string | null = null;
+      if (calls > 0) {
+        record.chain = [];
+        loop = await during('tool', () => this.runToolRound(record, filtered ? 'filtered' : truncated ? 'truncated' : null));
+      } else {
+        this.keepFragment(record);
       }
-      const loop = await during('tool', () => this.runToolRound(record));
       if (loop !== null && !stopped()) {
         return { kind: 'interrupted', reason: 'loop_detected', detail: loop };
+      }
+      if (filtered && !stopped()) return FILTERED;
+      if (truncated) {
+        if (cuts >= MAX_CONTINUATIONS) return TRUNCATED;
+        cuts += 1;
       }
     }
     if (stopped()) return { kind: 'cancelled' };
@@ -246,7 +311,7 @@ export class RunEngine {
   private recordFinalAnswer(record: ActiveRunRecord): void {
     persisting(() => this.transcripts.setAnswerAccess(record.runId, record.access));
     if (record.turn === 0) return;
-    const text = record.parts.map((part) => (part.type === 'text' && 'text' in part ? String(part.text) : '')).join('');
+    const text = [...record.continued, ...record.parts.map((part) => (part.type === 'text' && 'text' in part ? String(part.text) : ''))].join('');
     persisting(() =>
       this.transcripts.append({
         runId: record.runId,
@@ -258,6 +323,137 @@ export class RunEngine {
     );
   }
 
+  /**
+   * One inference, tried again while its failure is transient (ADR-069). Nothing of a failed
+   * attempt is kept as part of the reply and none of its calls runs. Null: it completed.
+   */
+  private async infer(record: ActiveRunRecord): Promise<RunOutcome | null> {
+    const signal = record.controller.signal;
+    const stopped = (): boolean => record.cancelRequested || signal.aborted;
+    let spent: RetryCount = { retries: 0, timeouts: 0 };
+    let compacted: ModelRequest | null = null;
+    let overflowed = false;
+    for (;;) {
+      const mark = { text: record.text.length, reasoning: record.reasoning.length };
+      record.pendingCalls = [];
+      record.parts = [];
+      record.turnUsage = null;
+      record.stopReason = null;
+      let requested = false;
+      try {
+        const request = compacted ?? (await during('context', () => this.prepareRequest(record)));
+        compacted = null;
+        // What is being continued has to be in front of the model, or it would start over.
+        if (!continues(record.continued, record.chain)) return TRUNCATED;
+        // A summary made while preparing may have used up what was left.
+        if (record.spent >= INFERENCE_FUSE) return FUSE;
+        requested = true;
+        await this.streamInto(record, request);
+        this.closeInference(record);
+        return null;
+      } catch (failure) {
+        if (stopped()) throw failure;
+        if (failure instanceof FuseReached) return FUSE;
+        let error = failure;
+        if (!overflowed) {
+          // CONTEXTO-Y-MEMORIA §6: one compaction and one retry on a real
+          // provider overflow, only while this attempt has shown nothing.
+          try {
+            compacted = await during('context', () => this.recoverFromOverflow(record, failure, mark.text + mark.reasoning));
+          } catch (recovery) {
+            // The summary that recovers from the overflow can fail like any inference.
+            if (stopped()) throw recovery;
+            if (recovery instanceof FuseReached) return FUSE;
+            error = recovery;
+          }
+          if (compacted !== null) {
+            overflowed = true;
+            continue;
+          }
+        }
+        const decision = decideRetry(error, spent, this.random);
+        if (decision.kind === 'permanent') throw error;
+        if (requested) this.closeInference(record);
+        if (decision.kind === 'give_up') {
+          return {
+            kind: 'interrupted',
+            reason: decision.reason,
+            ...(decision.retryAfterMs === undefined
+              ? {}
+              : { detail: new Date(this.clock.now() + Math.min(decision.retryAfterMs, MAX_REPORTED_WAIT_MS)).toISOString() }),
+          };
+        }
+        if (record.spent >= INFERENCE_FUSE) return FUSE;
+        const code = (error as DomainError).code;
+        const attempt = spent.retries + 1;
+        this.dropAttempt(record, mark, { retry: attempt, code, delayMs: decision.delayMs });
+        this.bus.emit('run.retrying', {
+          runId: record.runId,
+          threadId: record.threadId,
+          attempt,
+          maxRetries: MAX_RETRIES,
+          delayMs: decision.delayMs,
+          code,
+          textOffset: mark.text,
+          reasoningOffset: mark.reasoning,
+          at: new Date(this.clock.now()).toISOString(),
+        });
+        await this.sleep(decision.delayMs, signal);
+        if (stopped()) return { kind: 'cancelled' };
+        spent = { retries: attempt, timeouts: spent.timeouts + (code === 'TIMEOUT' ? 1 : 0) };
+      }
+    }
+  }
+
+  /**
+   * Saves what a failed attempt had said, apart from the reply, and then takes it out of it. If it
+   * cannot be saved the run stops with the text where it was: nothing is tried again.
+   */
+  private dropAttempt(
+    record: ActiveRunRecord,
+    mark: { readonly text: number; readonly reasoning: number },
+    detail: Record<string, unknown>,
+  ): void {
+    persisting(() =>
+      this.uow.transaction(() => {
+        this.runSteps.append({
+          runId: record.runId,
+          kind: 'error',
+          payload: { text: record.text.slice(mark.text), reasoning: record.reasoning.slice(mark.reasoning), detail },
+          status: 'failed',
+        });
+        if (record.usage !== null) this.transcripts.setUsage(record.runId, record.usage);
+      }),
+    );
+    record.text = record.text.slice(0, mark.text);
+    record.reasoning = record.reasoning.slice(0, mark.reasoning);
+    record.parts = [];
+    record.pendingCalls = [];
+    writing(() => this.flushPartial(record));
+  }
+
+  /** Keeps a cut off reply so that the next request can ask to go on from it. */
+  private keepFragment(record: ActiveRunRecord): void {
+    const text = record.parts.map((part) => (part.type === 'text' && 'text' in part ? String(part.text) : '')).join('');
+    // Nothing visible to go on from (a reply spent on reasoning): the same request is made again.
+    if (text === '') return;
+    record.turn += 1;
+    persisting(() =>
+      this.uow.transaction(() => {
+        record.stored += this.transcripts.append({
+          runId: record.runId,
+          threadId: record.threadId,
+          kind: 'assistant',
+          turn: record.turn,
+          parts: [{ type: 'access', ...record.access }, ...record.parts, { type: 'truncated' }],
+        });
+        if (record.usage !== null) this.transcripts.setUsage(record.runId, record.usage);
+      }),
+    );
+    record.chain.push(text);
+    record.floorInputTokens = undefined;
+  }
+
   private async streamInto(record: ActiveRunRecord, request: ModelRequest): Promise<void> {
     const signal = record.controller.signal;
     if (record.cancelRequested || signal.aborted) {
@@ -265,11 +461,19 @@ export class RunEngine {
     }
     record.spent += 1;
     await during('provider', async () => {
-      for await (const event of record.resolved.provider.stream(request, signal)) {
-        if (record.cancelRequested || signal.aborted) {
-          break;
+      try {
+        for await (const event of record.resolved.provider.stream(request, signal)) {
+          if (record.cancelRequested || signal.aborted) {
+            break;
+          }
+          this.applyEvent(record, event);
         }
-        this.applyEvent(record, event);
+      } catch (error) {
+        throw transportFailure(error);
+      }
+      // A reply that does not say why it ended may be missing its end.
+      if (record.stopReason === null && !record.cancelRequested && !signal.aborted) {
+        throw new DomainError('PROVIDER_UNAVAILABLE', 'Stream ended before completion');
       }
     });
   }
@@ -338,6 +542,7 @@ export class RunEngine {
   private adopt(record: ActiveRunRecord, plan: ContextPlan): void {
     record.estimatedInputTokens = plan.dto.estimatedInputTokens;
     record.access = plan.access;
+    record.continued = plan.continued;
     // What was just left out may be read once more without counting as going round.
     if (plan.trimmed > record.trimmed) record.loops.forget();
     record.trimmed = plan.trimmed;
@@ -345,7 +550,14 @@ export class RunEngine {
   }
 
   private compactionCall(record: ActiveRunRecord): { signal: AbortSignal; onInference: () => void } {
-    return { signal: record.controller.signal, onInference: () => void (record.spent += 1) };
+    return {
+      signal: record.controller.signal,
+      onInference: () => {
+        // A summary takes several requests: none is made past the fuse.
+        if (record.spent >= INFERENCE_FUSE) throw new FuseReached();
+        record.spent += 1;
+      },
+    };
   }
 
   private closeInference(record: ActiveRunRecord): void {
@@ -361,13 +573,22 @@ export class RunEngine {
    * Executes the calls the model asked for, in order, and appends the
    * assistant request plus the host's results to the run's exchange.
    */
-  private async runToolRound(record: ActiveRunRecord): Promise<string | null> {
+  private async runToolRound(record: ActiveRunRecord, unfinished: 'truncated' | 'filtered' | null): Promise<string | null> {
     const host = this.tools;
     if (host === null) {
       return null;
     }
     let loop: string | null = null;
-    const calls = record.pendingCalls;
+    // Arguments cut off half way are not kept: some servers reject them when sent back.
+    const calls = record.pendingCalls.map((call) =>
+      unfinished !== null && !validJson(call.arguments) ? { ...call, arguments: '{}' } : call,
+    );
+    if (unfinished !== null) {
+      let next = 0;
+      record.parts = record.parts.map((part) =>
+        part.type === 'tool_call' ? { ...part, arguments: calls[next++]!.arguments } : part,
+      );
+    }
     record.pendingCalls = [];
     record.turn += 1;
     const turn = record.turn;
@@ -437,6 +658,8 @@ export class RunEngine {
         result = host.skip(toolCallId, call.name, 'paused', onRecord);
       } else if (record.stored >= this.maxTranscriptChars) {
         result = host.skip(toolCallId, call.name, 'storage', onRecord);
+      } else if (unfinished !== null) {
+        result = host.skip(toolCallId, call.name, unfinished, onRecord);
       } else if (index >= MAX_TOOL_CALLS_PER_ROUND) {
         result = host.skip(toolCallId, call.name, 'too_many', onRecord);
       } else {

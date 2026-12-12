@@ -3,6 +3,7 @@ import {
   runCreatedPayloadSchema,
   runDeltaPayloadSchema,
   runFailedPayloadSchema,
+  runRetryingPayloadSchema,
   runStatePayloadSchema,
   type ModelRef,
 } from '@cas/protocol';
@@ -22,7 +23,7 @@ export interface LiveRunState {
   reasoning: string;
 }
 
-export type LiveRunTopic = 'run.created' | 'run.state' | 'run.delta' | 'run.completed' | 'run.failed';
+export type LiveRunTopic = 'run.created' | 'run.state' | 'run.delta' | 'run.retrying' | 'run.completed' | 'run.failed';
 
 export function applyLiveRunEvent(
   live: Map<string, LiveRunState>,
@@ -54,6 +55,19 @@ export function applyLiveRunEvent(
         live.set(threadId, { runId, threadId, ref: modelRef, text: '', reasoning: '' });
       }
     }
+    return;
+  }
+  if (topic === 'run.retrying') {
+    const parsed = runRetryingPayloadSchema.safeParse(raw);
+    if (!parsed.success) {
+      return;
+    }
+    const current = live.get(parsed.data.threadId);
+    if (current === undefined || current.runId !== parsed.data.runId) {
+      return;
+    }
+    current.text = current.text.slice(0, parsed.data.textOffset);
+    current.reasoning = current.reasoning.slice(0, parsed.data.reasoningOffset);
     return;
   }
   if (topic === 'run.delta') {

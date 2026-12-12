@@ -17,18 +17,21 @@ export function tempDir(prefix = 'cas-r3-'): string {
   return dir;
 }
 
-export type Step = (request: ModelRequest) => ModelEvent[];
+/** An `Error` among the events is thrown when the stream reaches it. */
+export type Step = (request: ModelRequest) => (ModelEvent | Error)[];
 export const say = (text: string): ModelEvent[] => [{ type: 'text_delta', text }, { type: 'stop', reason: 'end_turn' }];
 export const useTool = (id: string, name: string, args: unknown): ModelEvent[] => [
   { type: 'tool_call', id, name, arguments: JSON.stringify(args) },
   { type: 'stop', reason: 'tool_use' },
 ];
 
-export async function setup(options: { confirmWrite?: boolean; script?: Step[]; cancelGraceMs?: number; contextWindow?: number; summary?: string; maxTranscriptChars?: number } = {}) {
+export async function setup(options: { confirmWrite?: boolean; script?: Step[]; cancelGraceMs?: number; contextWindow?: number; summary?: string; maxTranscriptChars?: number; sleep?: (ms: number, signal: AbortSignal) => Promise<void> } = {}) {
   const driver: SqlDriver = await createSqlDriver({ path: ':memory:' });
   migrate(driver);
   const dataDir = tempDir('cas-r3-data-');
   const requests: ModelRequest[] = [];
+  /** Waits between retries: recorded, not spent. */
+  const waits: number[] = [];
   const script: Step[] = options.script ?? [];
   const provider = (): ModelProvider => ({
     id: 'scripted',
@@ -50,6 +53,7 @@ export async function setup(options: { confirmWrite?: boolean; script?: Step[]; 
       if (step === undefined) throw new Error('script exhausted');
       for (const event of step(request)) {
         if (signal.aborted) return;
+        if (event instanceof Error) throw event;
         yield event;
       }
     },
@@ -58,6 +62,13 @@ export async function setup(options: { confirmWrite?: boolean; script?: Step[]; 
     ...(options.cancelGraceMs === undefined ? {} : { cancelGraceMs: options.cancelGraceMs }),
     ...(options.maxTranscriptChars === undefined ? {} : { maxTranscriptChars: options.maxTranscriptChars }),
     driver,
+    retry: {
+      random: () => 0.5,
+      sleep: async (ms, signal) => {
+        waits.push(ms);
+        await options.sleep?.(ms, signal);
+      },
+    },
     secretChannel: { encrypt: async (v) => v, decrypt: async (v) => v, close: () => undefined },
     providerFactory: provider,
     pickFolder: async () => currentPick,
@@ -138,5 +149,5 @@ export async function setup(options: { confirmWrite?: boolean; script?: Step[]; 
   const toolCalls = async (threadId: string) =>
     (await call<{ toolCalls: ToolCallDTO[] }>('toolCalls.list', { threadId })).toolCalls;
 
-  return { driver, call, restart, get services() { return services; }, requests, script, modelRef, project, runUntilSettled, answerApprovals, toolCalls, dataDir };
+  return { driver, call, restart, get services() { return services; }, requests, waits, script, modelRef, project, runUntilSettled, answerApprovals, toolCalls, dataDir };
 }

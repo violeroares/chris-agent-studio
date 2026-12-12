@@ -112,7 +112,7 @@ const SBW_DEFAULT = APPEARANCE_DEFAULTS.sidebarWidth;
 // Dragging the handle left of this x collapses to the rail (prototype rule).
 const SBW_COLLAPSE_X = 140;
 // Bus topics feeding the live-run cache (R1-UX1-D9).
-const LIVE_RUN_TOPICS = ['run.created', 'run.state', 'run.delta', 'run.completed', 'run.failed'] as const;
+const LIVE_RUN_TOPICS = ['run.created', 'run.state', 'run.delta', 'run.retrying', 'run.completed', 'run.failed'] as const;
 
 /**
  * Every persisted setting loaded at boot and written on change (R0-UX.2).

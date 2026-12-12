@@ -17,6 +17,7 @@ import {
   runCancelResultSchema,
   runCreatedPayloadSchema,
   runDeltaPayloadSchema,
+  runRetryingPayloadSchema,
   runFailedPayloadSchema,
   runStatePayloadSchema,
   runsListResultSchema,
@@ -115,6 +116,10 @@ const STOP_KEYS: Readonly<Record<string, string>> = {
   round_fuse: 'stop_round_fuse',
   loop_detected: 'stop_loop_detected',
   storage_limit: 'stop_storage_limit',
+  provider_transient: 'stop_provider_transient',
+  provider_wait: 'stop_provider_wait',
+  output_truncated: 'stop_output_truncated',
+  content_filtered: 'stop_content_filtered',
   context_overflow: 'stop_context_overflow',
   persistence_error: 'stop_persistence_error',
 };
@@ -742,6 +747,18 @@ export function ChatView({
                 ...current,
                 [part]: appendLiveDelta(current[part], text, offset),
               },
+        );
+      }),
+      client.onEvent('run.retrying', (raw) => {
+        const parsed = runRetryingPayloadSchema.safeParse(raw);
+        if (!parsed.success || !matches(parsed.data.threadId) || parsed.data.runId !== runIdRef.current) {
+          return;
+        }
+        const { textOffset, reasoningOffset } = parsed.data;
+        setStream((current) =>
+          current === null
+            ? current
+            : { ...current, text: current.text.slice(0, textOffset), reasoning: current.reasoning.slice(0, reasoningOffset) },
         );
       }),
       client.onEvent('run.completed', (raw) => {
@@ -1403,7 +1420,10 @@ export function ChatView({
                   <span className="chat-interrupted-text">
                     <Icon name="alert" size="sm" />
                     <span>
-                      {t(STOP_KEYS[run.stopReason ?? ''] ?? 'stop_unknown', { tool: run.stopDetail ?? '' })}{' '}
+                      {t(STOP_KEYS[run.stopReason ?? ''] ?? 'stop_unknown', {
+                        tool: run.stopDetail ?? '',
+                        time: run.stopReason === 'provider_wait' && run.stopDetail ? new Date(run.stopDetail).toLocaleTimeString() : '',
+                      })}{' '}
                       {t(run.resumeBlocked === undefined ? 'interruptedKept' : `resumeBlocked_${run.resumeBlocked}`)}
                     </span>
                   </span>

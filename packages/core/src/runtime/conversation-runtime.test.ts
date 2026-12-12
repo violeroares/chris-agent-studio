@@ -1633,7 +1633,8 @@ describe('ConversationRuntime — terminal persistence failures (P2 audit)', () 
       throw new DomainError('INTERNAL', 'simulated failure write error');
     };
     const provider = new FakeProvider({
-      failureFor: () => new DomainError('CONNECTIVITY', 'provider down', { retryable: true }),
+      // Not retryable: a transient failure would be tried again instead of failing the run.
+      failureFor: () => new DomainError('CONNECTIVITY', 'provider down', { retryable: false }),
     });
     const context = setup({ db, provider, runs: runStore });
     const thread = context.runtime.createThread({});
@@ -1902,12 +1903,12 @@ describe('ConversationRuntime — failure origin and partial output (R3.1)', () 
   }
 
   it('attributes a provider failure to the provider without publishing its text or details', async () => {
-    const failure = new DomainError('PROVIDER_UNAVAILABLE', 'remote said SECRET', { details: { body: 'SECRET' } });
+    const failure = new DomainError('PROVIDER_UNAVAILABLE', 'remote said SECRET', { retryable: false, details: { body: 'SECRET' } });
     const { context, error } = await failOnce([], failure);
     expect(error).toEqual({
       code: 'PROVIDER_UNAVAILABLE',
       message: 'Provider operation failed',
-      retryable: true,
+      retryable: false,
       details: { source: 'provider' },
     });
     expect(JSON.stringify({ events: context.events, db: context.db.runs, logs: context.logger.entries })).not.toContain('SECRET');
@@ -1917,7 +1918,7 @@ describe('ConversationRuntime — failure origin and partial output (R3.1)', () 
   it('keeps the partial text and reasoning of a failed run and leaves it out of the next context', async () => {
     const { context, thread, requests } = await failOnce(
       [{ type: 'reasoning_delta', text: 'thinking' }, { type: 'text_delta', text: 'half an answer' }],
-      new DomainError('CONNECTIVITY', 'socket closed'),
+      new DomainError('CONNECTIVITY', 'socket closed', { retryable: false }),
     );
     const [, partial] = context.runtime.listMessages(thread.id);
     expect(partial).toMatchObject({ role: 'assistant', status: 'incomplete', text: 'half an answer', reasoning: 'thinking' });

@@ -429,7 +429,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
       throw new DomainError('PROVIDER_UNAVAILABLE', 'Invalid completion response');
     }
     const payload = parsed as {
-      choices?: readonly { message?: { content?: unknown; tool_calls?: unknown } }[];
+      choices?: readonly { message?: { content?: unknown; tool_calls?: unknown }; finish_reason?: unknown }[];
       error?: unknown;
     };
     if (payload.error !== undefined && payload.error !== null) {
@@ -459,7 +459,10 @@ export class OpenAICompatibleProvider implements ModelProvider {
     if (usageEvent !== null) {
       yield usageEvent;
     }
-    yield { type: 'stop', reason: hasCalls ? 'tool_use' : 'end_turn' };
+    // Read as in a stream. A complete body that does not give a reason is taken as finished.
+    const finish = choice?.finish_reason;
+    const assumed = hasCalls ? 'tool_use' : 'end_turn';
+    yield { type: 'stop', reason: typeof finish === 'string' && finish !== '' ? mapFinishReason(finish) : assumed };
   }
 
   async healthCheck(signal: AbortSignal): Promise<HealthResult> {
