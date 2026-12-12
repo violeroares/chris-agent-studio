@@ -6,6 +6,7 @@ import { Icon } from './icons';
 import { Illustration } from './Illustrations';
 import type { ModelRef } from '@cas/protocol';
 import { MEMORY_LIST_METHOD, contextCompactResultSchema, memoryListResultSchema } from '@cas/protocol';
+import { useToolCalls, type ToolsClient } from './tools/data';
 import { EnvironmentSection, ThresholdSelect, ToolsFold } from './workspace/context-sections';
 import { BudgetCard, formatTokens, Tokens, tokensToThreshold } from './workspace/budget';
 import { compactContext, useContextPlan, useContextRefresh, useProjects, useRemote, useThreads, type WorkspaceClient } from './workspace/data';
@@ -204,7 +205,7 @@ function Checkpoints() {
   );
 }
 
-const CODE_VIEWS: Record<RpCodeTabId, () => React.JSX.Element> = {
+const CODE_VIEWS: Record<Exclude<RpCodeTabId, 'ctx'>, () => React.JSX.Element> = {
   files: Files,
   search: Search,
   git: Git,
@@ -214,7 +215,7 @@ const CODE_VIEWS: Record<RpCodeTabId, () => React.JSX.Element> = {
   ckpt: Checkpoints,
 };
 
-export function CodePanelBody({ tab }: { tab: RpCodeTabId }) {
+export function CodePanelBody({ tab }: { tab: Exclude<RpCodeTabId, 'ctx'> }) {
   const View = CODE_VIEWS[tab];
   return (
     <div className="code-view" data-testid={`code-panel-${tab}`}>
@@ -372,13 +373,38 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
 
 const METRICS = ['wsGpu', 'wsVram', 'wsRam', 'wsThroughput', 'wsRequests', 'wsLatency'] as const;
 
-export function BottomPanelBody({ tab }: { tab: BpTabId }) {
+/**
+ * The commands the agent ran in this conversation. There is no interactive
+ * terminal: what is shown is what the tool calls recorded (UX-09).
+ */
+function AgentCommands({ client, threadId }: { client: ToolsClient | null; threadId: string | null }) {
+  const { t } = useTranslation();
+  const commands = useToolCalls(client, threadId).filter((call) => call.toolName.startsWith('terminal__') && call.view !== null);
+  if (commands.length === 0) return <div className="term">{t('wsEmptyTerminal')}</div>;
+  return (
+    <>
+      <p className="note panel-text">{t('ctxp_agentCommands')}</p>
+      <div className="term" data-testid="agent-commands">
+        {commands.map((call) => (
+          <div key={call.id} data-status={call.status}>
+            <div>
+              › {call.view?.target} <span className="faint">{t(`r3_status_${call.status}`)}</span>
+            </div>
+            {call.resultText !== null && <pre className="term-out">{call.resultText}</pre>}
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+export function BottomPanelBody({ tab, client = null, threadId = null }: { tab: BpTabId; client?: ToolsClient | null; threadId?: string | null }) {
   const { t } = useTranslation();
   return (
     <div className="bp-view" data-testid={`bottom-panel-${tab}`}>
       {tab === 'terminal' && (
         <>
-          <div className="term">{t('wsEmptyTerminal')}</div>
+          <AgentCommands client={client} threadId={threadId} />
           <div className="term-in">
             <span aria-hidden="true">›</span>
             <input aria-label={t('wsCommand')} placeholder={t('wsCommand')} disabled spellCheck={false} />

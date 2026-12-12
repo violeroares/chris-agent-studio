@@ -4,6 +4,8 @@ import { BP_TABS, type BpTabId } from '../panels';
 import { Icon } from './icons';
 import { BottomPanelBody } from './WorkspacePanels';
 
+import type { ToolsClient } from './tools/data';
+
 export interface BottomPanelProps {
   readonly open: boolean;
   readonly tab: BpTabId;
@@ -11,9 +13,11 @@ export interface BottomPanelProps {
   readonly onTabChange: (tab: BpTabId) => void;
   readonly onToggleMax: () => void;
   readonly onClose: () => void;
+  readonly client?: ToolsClient | null;
+  readonly threadId?: string | null;
 }
 
-export function BottomPanel({ open, tab, max, onTabChange, onToggleMax, onClose }: BottomPanelProps) {
+export function BottomPanel({ open, tab, max, onTabChange, onToggleMax, onClose, client = null, threadId = null }: BottomPanelProps) {
   const { t } = useTranslation();
   const tabsRef = useRef<HTMLDivElement | null>(null);
 
@@ -97,7 +101,7 @@ export function BottomPanel({ open, tab, max, onTabChange, onToggleMax, onClose 
         </button>
       </div>
       <div className="bp-body">
-        <BottomPanelBody tab={tab} />
+        <BottomPanelBody tab={tab} client={open ? client : null} threadId={threadId} />
       </div>
     </section>
   );

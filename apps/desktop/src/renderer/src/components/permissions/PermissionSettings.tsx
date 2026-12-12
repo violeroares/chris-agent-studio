@@ -22,7 +22,7 @@ export function PermissionSettings({
   client: WorkspaceClient | null;
   projects: readonly ProjectDTO[];
   agents: readonly AgentDTO[];
-  initialProjectId?: string | null;
+  initialProjectId?: string | undefined | null;
 }) {
   const { t } = useTranslation();
   const [projectId, setProjectId] = useState<string | null>(initialProjectId);

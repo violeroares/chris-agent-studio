@@ -2152,3 +2152,24 @@ button.art-it:disabled {
   align-items: center;
   gap: var(--s2);
 }
+
+/* V2.5 (UX-01): the whole project row is one control. */
+button.li-row {
+  width: 100%;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+button.li-row > .grow {
+  flex: 1;
+}
+
+.term-out {
+  margin: 2px 0 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink2);
+}

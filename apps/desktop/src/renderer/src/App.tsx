@@ -55,6 +55,7 @@ import { ConversationDialog } from './components/ConversationDialog';
 import { ContextPanel } from './components/ContextPanel';
 import type { DetailKind } from './components/projected/ui';
 import { ProjectedPage } from './components/ProjectedPage';
+import type { ToolsClient } from './components/tools/data';
 import { SearchModal, type SearchPhase } from './components/SearchModal';
 import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
@@ -958,9 +959,7 @@ export function App() {
       setRpDetail(null);
       setRpOpen(true);
       setRpExplicitCompact(!rpDockable);
-      if (target !== 'ctx') {
-        setCodeTabRequest((current) => ({ tab: target, nonce: (current?.nonce ?? 0) + 1 }));
-      }
+      setCodeTabRequest((current) => ({ tab: target, nonce: (current?.nonce ?? 0) + 1 }));
     },
     [rpDockable],
   );
@@ -997,6 +996,15 @@ export function App() {
     searchRequestSeq.current += 1;
     setAgentDraftNonce(searchRequestSeq.current);
   }, [navigate]);
+
+  /** UX-02: the permissions of one project, not the list of pending approvals. */
+  const openProjectPermissions = useCallback(
+    (projectId: string): void => {
+      navigate('approvals');
+      setProjectRequest((current) => ({ id: projectId, nonce: (current?.nonce ?? 0) + 1 }));
+    },
+    [navigate],
+  );
 
   const openProjectFromSearch = useCallback(
     (projectId: string): void => {
@@ -1606,6 +1614,7 @@ export function App() {
                     modelRef={modelRef}
                     onOpenThread={openThread}
                     onNewConversation={newProjectConversation}
+                    onOpenPermissions={openProjectPermissions}
                   />
                 )}
               </main>
@@ -1630,6 +1639,8 @@ export function App() {
                 onTabChange={setBpTab}
                 onToggleMax={toggleBpMax}
                 onClose={toggleBp}
+                client={client as ToolsClient | null}
+                threadId={activeThread?.id ?? null}
               />
             </div>
             <div

@@ -1,6 +1,7 @@
 /** Texts of tools, permissions and approvals (R3). */
 
 export const TOOLS_ES = {
+  ctxp_agentCommands: 'Comandos que ejecutó el agente en esta conversación. No es una terminal interactiva: todavía no puedes escribir en ella.',
   ctxp_title: 'Contexto',
   ctxp_model: 'Modelo',
   ctxp_used: 'En uso',
@@ -269,6 +270,7 @@ export const TOOLS_ES = {
 } as const;
 
 export const TOOLS_EN = {
+  ctxp_agentCommands: 'Commands the agent ran in this conversation. This is not an interactive terminal: you cannot type in it yet.',
   ctxp_title: 'Context',
   ctxp_model: 'Model',
   ctxp_used: 'In use',

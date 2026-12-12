@@ -230,12 +230,12 @@ function Folders({ client, projects, reload }: { client: ToolsClient | null; pro
   );
 }
 
-function Matrix({ client }: { client: ToolsClient | null }) {
+function Matrix({ client, initialProjectId }: { client: ToolsClient | null; initialProjectId?: string | undefined }) {
   const projects = useProjects(client);
   const agents = useAgents(client);
   return (
     <>
-      <PermissionSettings client={client} projects={projects.data?.projects ?? []} agents={agents.data?.agents ?? []} />
+      <PermissionSettings initialProjectId={initialProjectId} client={client} projects={projects.data?.projects ?? []} agents={agents.data?.agents ?? []} />
       <Folders client={client} projects={projects.data?.projects ?? []} reload={projects.reload} />
     </>
   );
@@ -367,7 +367,16 @@ function History({ client }: { client: ToolsClient | null }) {
   );
 }
 
-export function ApprovalsPage({ client, openSettings }: { client: ToolsClient | null; openSettings: () => void }) {
+export function ApprovalsPage({
+  client,
+  openSettings,
+  initialProjectId,
+}: {
+  client: ToolsClient | null;
+  openSettings: () => void;
+  /** Opens the permissions tab with this project selected. */
+  initialProjectId?: string | undefined;
+}) {
   const { t } = useTranslation();
   const projects = useProjects(client);
   return (
@@ -384,12 +393,15 @@ export function ApprovalsPage({ client, openSettings }: { client: ToolsClient | 
           </button>
         </div>
       </header>
-      <SectionTabs items={['projectedPending', 'projectedRules', 'v24_matrixTab', 'projectedHistory']}>
+      <SectionTabs
+        items={['projectedPending', 'projectedRules', 'v24_matrixTab', 'projectedHistory']}
+        {...(initialProjectId === undefined ? {} : { initial: 'v24_matrixTab' })}
+      >
         {(tab) =>
           tab === 'projectedRules' ? (
             <Rules client={client} projects={projects.data?.projects ?? []} />
           ) : tab === 'v24_matrixTab' ? (
-            <Matrix client={client} />
+            <Matrix client={client} initialProjectId={initialProjectId} />
           ) : tab === 'projectedHistory' ? (
             <History client={client} />
           ) : (

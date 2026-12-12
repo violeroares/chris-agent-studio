@@ -230,8 +230,17 @@ describe('agents page', () => {
 describe('projects page', () => {
   const noop = () => {};
   const page = (client: ReturnType<typeof fakeClient>, extra: Partial<Parameters<typeof ProjectsPage>[0]> = {}) =>
-    show(<ProjectsPage client={client} navigate={noop} onOpenThread={noop} onNewConversation={noop} {...extra} />);
+    show(<ProjectsPage client={client} navigate={noop} onOpenThread={noop} onNewConversation={noop} onOpenPermissions={noop} {...extra} />);
   const open = async () => fireEvent.click(await screen.findByRole('button', { name: 'Abrir Melodya' }));
+
+  it('opens the permissions of that project, not the pending approvals (UX-02)', async () => {
+    const onOpenPermissions = vi.fn();
+    page(fakeClient(), { onOpenPermissions });
+    await open();
+    fireEvent.click(screen.getByRole('tab', { name: /Detalles del proyecto/ }));
+    click('project-permissions');
+    expect(onOpenPermissions).toHaveBeenCalledWith(expect.any(String));
+  });
 
   it('creates a project and grants the folder chosen in the dialog', async () => {
     const client = fakeClient({ 'projects.list': { projects: [] } });

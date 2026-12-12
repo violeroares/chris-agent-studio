@@ -427,6 +427,7 @@ function ProjectDetails({
   client,
   project,
   navigate,
+  onOpenPermissions,
   onEdit,
   onChanged,
   onWarning,
@@ -434,6 +435,7 @@ function ProjectDetails({
   client: WorkspaceClient;
   project: ProjectDTO;
   navigate: (route: Route) => void;
+  onOpenPermissions: (projectId: string) => void;
   onEdit: () => void;
   onChanged: () => void;
   onWarning: (message: string) => void;
@@ -505,7 +507,10 @@ function ProjectDetails({
             {link('memory', 'v24_seeMemory')}
           </AsideSection>
           <AsideSection icon="shield" title="projectedPermissions">
-            {link('approvals', 'v24_projectPermissions')}
+            <button type="button" className="btn ghost sm" data-testid="project-permissions" onClick={() => onOpenPermissions(project.id)}>
+              {t('v24_projectPermissions')}
+              <Icon name="arrowR" size="xs" />
+            </button>
           </AsideSection>
           <AsideSection icon="agents" title="v24_assignedAgents" action={edit}>
             <p>{agent?.name ?? t('r2_noAgent')}</p>
@@ -521,8 +526,10 @@ export function ProjectsPage({
   navigate,
   onOpenThread,
   onNewConversation,
+  onOpenPermissions,
   initialProjectId,
 }: {
+  onOpenPermissions: (projectId: string) => void;
   initialProjectId?: string | undefined;
   client: WorkspaceClient | null;
   navigate: (route: Route) => void;
@@ -579,6 +586,7 @@ export function ProjectsPage({
                 client={client}
                 project={open}
                 navigate={navigate}
+                onOpenPermissions={onOpenPermissions}
                 onEdit={() => setDialog('edit')}
                 onChanged={() => {
                   setWarning(null);
@@ -637,7 +645,13 @@ export function ProjectsPage({
       )}
       <div className="list">
         {list?.map((project) => (
-          <div className="li clickable" key={project.id}>
+          <button
+            type="button"
+            className="li clickable li-row"
+            key={project.id}
+            aria-label={t('r2_openNamed', { name: project.name })}
+            onClick={() => setOpenId(project.id)}
+          >
             <span className="tile">
               <Icon name="projects" />
             </span>
@@ -645,11 +659,11 @@ export function ProjectsPage({
               <span className="t">{project.name}</span>
               {project.description !== '' && <span className="s">{project.description}</span>}
             </span>
-            <button type="button" className="btn ghost sm" aria-label={t('r2_openNamed', { name: project.name })} onClick={() => setOpenId(project.id)}>
+            <span className="btn ghost sm" aria-hidden="true">
               {t('r2_open')}
               <Icon name="chevR" size="xs" />
-            </button>
-          </div>
+            </span>
+          </button>
         ))}
       </div>
       {dialog === 'create' && client !== null && (
