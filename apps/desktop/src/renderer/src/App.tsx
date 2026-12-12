@@ -100,6 +100,7 @@ interface InfoState {
   name: string;
   version: string;
   protocol: number;
+  development?: true | undefined;
 }
 
 const THEME_CYCLE: readonly ThemePreference[] = ['light', 'dark', 'auto'];
@@ -1528,6 +1529,7 @@ export function App() {
         />
         <div className="win-main">
           <TopBar
+            development={info?.development === true}
             mode={mode}
             onModeChange={changeMode}
             sidebarState={sidebarState}

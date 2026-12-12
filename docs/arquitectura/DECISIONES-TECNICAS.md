@@ -476,3 +476,7 @@ Contexto: en la primera ejecución real (E10), la omisión se decidía con el ta
 Decisión: se decide con la solicitud efectiva; se omite lo mínimo, por tandas estables y con protección del pedido actual y el previo (la referencia es la poda de OpenCode 1.18.22); lo que no se puede omitir se resume; la estimación se calibra con el consumo informado. Detalle en `R3.1-DISENO.md` §6 y §8.
 
 Consecuencias: un pedido único muy largo ya no se recorta: se resume, con el costo de las solicitudes del resumidor. El razonamiento sigue sin reenviarse; se evaluará después de medir esta política. La privacidad no cambia: nunca se genera aviso para un resultado retenido, así que no revela rutas revocadas.
+
+### ADR-078 — Perfil propio para ejecuciones de desarrollo (V2.5, DEV-01)
+
+**Decisión.** Solo la aplicación empaquetada usa `%APPDATA%\Chris Agent Studio`. Toda ejecución sin empaquetar (`pnpm dev`, `preview`, E2E) usa `%APPDATA%\Chris Agent Studio Dev`, salvo que reciba otra ruta absoluta con `--user-data-dir` o `CAS_PROFILE_DIR`; una ruta dentro del perfil instalado se descarta. Base de datos, secretos (la clave DPAPI vive en el `Local State` del perfil), cachés, registros y puntos de control cuelgan de `userData`, así que quedan separados sin copiar nada. La interfaz marca la ejecución con «Desarrollo» (`app.info.development`).

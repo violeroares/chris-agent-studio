@@ -35,6 +35,7 @@ import { CSP_DEV, CSP_PROD, mimeForPath, resolveRendererAsset } from './security
 import { APP_HOST, APP_SCHEME, DEV_ORIGIN_PREFIXES, validateIpcSender } from './ipc-auth';
 import { CHROME_OVERLAY_HEIGHT, resolveChrome, type ThemePreference } from './chrome';
 import { resolveZoomFactor } from './zoom';
+import { resolveProfileDirectory } from './profile';
 import { createSecretBroker, type SecretCrypto } from './secrets';
 import {
   beginAttach,
@@ -55,13 +56,19 @@ app.setName(APP_NAME);
 // use the official app identity (HANDOFF-ICON-SYSTEM.md §8).
 app.setAppUserModelId(APP_USER_MODEL_ID);
 
-// Bare-script runs (dev/E2E via electron.exe <entry>) keep the default app
-// name "Electron" for userData regardless of setName. Pin userData to the
-// product name, except when the --user-data-dir switch overrides it (E2E
-// isolation). Packaged runs already resolve to the productName.
-if (!app.commandLine.hasSwitch('user-data-dir')) {
-  app.setPath('userData', join(app.getPath('appData'), APP_NAME));
-}
+// DEV-01: set before anything reads or writes the profile. Only the installed
+// application uses the installed profile.
+app.setPath(
+  'userData',
+  resolveProfileDirectory({
+    appData: app.getPath('appData'),
+    isPackaged: app.isPackaged,
+    switchValue: app.commandLine.hasSwitch('user-data-dir')
+      ? app.commandLine.getSwitchValue('user-data-dir')
+      : null,
+    envValue: process.env['CAS_PROFILE_DIR'],
+  }),
+);
 
 // Dev-only CDP access for automated smoke tests; never available packaged.
 const debugPort = process.env['CAS_DEBUG_PORT'];
@@ -327,6 +334,8 @@ function startCoreHost(): void {
   }
   const forked = utilityProcess.fork(coreHostEntry(), [], {
     serviceName: CORE_HOST_NAME,
+    // The interface marks a development run; the installed app never does.
+    env: { ...process.env, CAS_DEVELOPMENT: app.isPackaged ? '' : '1' },
     stdio: 'inherit',
   });
   coreHost = forked as unknown as UtilityChild;

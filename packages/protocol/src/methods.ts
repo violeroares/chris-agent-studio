@@ -168,6 +168,8 @@ export const appInfoResultSchema = z.object({
   name: z.string(),
   version: z.string(),
   protocol: z.number().int().positive(),
+  /** Present only in a development run, which keeps its own profile. */
+  development: z.literal(true).optional(),
 });
 
 export const settingsKeySchema = z.enum([

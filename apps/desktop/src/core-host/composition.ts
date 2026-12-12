@@ -135,6 +135,8 @@ export interface CoreHostServicesOptions {
   readonly secretChannel: SecretChannel;
   readonly appName?: string;
   readonly appVersion?: string;
+  /** A run outside the installed application (DEV-01). */
+  readonly development?: boolean;
   readonly logger?: LoggerPort;
   readonly clock?: ClockPort;
   /** Aborting it cancels every in-flight run (app shutdown). */
@@ -288,6 +290,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
       name: appName,
       version: appVersion,
       protocol: ENVELOPE_VERSION,
+      ...(options.development === true ? { development: true as const } : {}),
     }),
     [SETTINGS_GET_METHOD]: (params) => {
       const parsed = settingsGetParamsSchema.parse(params ?? {});

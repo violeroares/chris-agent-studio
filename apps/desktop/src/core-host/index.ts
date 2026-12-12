@@ -141,6 +141,7 @@ async function initialize(
       confirmWriteAccess,
     },
     appName: APP_NAME,
+    development: process.env['CAS_DEVELOPMENT'] === '1',
   });
   handlers = services.handlers;
   // Process-lifetime subscription: the utility process is killed by main, so

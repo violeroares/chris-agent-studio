@@ -78,3 +78,13 @@ Escenario crítico: **Basalt con Qwen4-35B-A3B + OpenCode + compilación/pruebas
 - No ejecutar Basalt ni OpenCode desde la app o los scripts.
 - Instalar dependencias solo tras aprobación explícita de Chris y en la carpeta del repo.
 - Registrar en el informe de R0: versiones, tiempos de instalación y compilación, uso de disco de `node_modules` y del build empaquetado, memoria de la app en reposo.
+
+## Perfil de datos en desarrollo
+
+`pnpm dev` no toca el perfil de la aplicación instalada (ADR-078): usa `%APPDATA%\Chris Agent Studio Dev`. Para un perfil desechable:
+
+```powershell
+$env:CAS_PROFILE_DIR = "$env:TEMP\cas-profile"; corepack pnpm dev
+```
+
+El perfil de desarrollo empieza vacío: proveedores y claves se cargan a mano y nunca se copian del perfil instalado.
