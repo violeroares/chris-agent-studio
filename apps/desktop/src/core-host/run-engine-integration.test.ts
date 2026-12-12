@@ -458,6 +458,30 @@ describe('R3.1 E3 closure: resuming after a storage failure', () => {
     return { ...made, run };
   }
 
+  it.each([
+    ['mark_done', 'marked as done'],
+    ['dismiss', 'dismissed'],
+  ] as const)('reports %s after restart without inventing a result', async (action, label) => {
+    const { ctx, thread, run, folder } = await failedSaving();
+    // The file no longer proves what the interrupted operation did.
+    writeFileSync(join(folder, 'out.txt'), 'changed');
+    ctx.driver.exec('DROP TRIGGER fail_result');
+    await ctx.restart();
+    expect((await runById(ctx, thread.id, run.id)).resumeBlocked).toBe('uncertain');
+    const { entries } = await ctx.call<{ entries: { id: string }[] }>('journal.list', {
+      threadId: thread.id,
+      uncertainOnly: true,
+    });
+    await ctx.call('journal.resolve', { entryId: entries[0]!.id, action });
+    await ctx.restart();
+    await ctx.call('run.resume', { runId: run.id });
+    expect((await settle(ctx, thread.id, run.id)).status).toBe('completed');
+    const request = lastPayload(ctx.requests.at(-1)!);
+    expect(request).toContain('outcome unknown, ' + label + ' by the user (not verified)');
+    expect(request).not.toContain('- executed: fs.write_file');
+    expect(await ctx.toolCalls(thread.id)).toHaveLength(1);
+  });
+
   it('does not continue while storage still fails, and does once it recovered and was reconciled', async () => {
     const { ctx, thread, run } = await failedSaving();
     const sent = ctx.requests.length;

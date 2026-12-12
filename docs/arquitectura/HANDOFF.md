@@ -2,9 +2,11 @@
 
 Última actualización: 2026-12-10 (cierre definitivo de R0). **Revisión 3 aprobada (cierre de la planificación inicial). Auditoría del núcleo aprobada y cerrada. R0 ejecutada, completada y aprobada definitivamente por Chris** (ver §1). Autor original: hilo "Arquitectura definitiva y planificación" (Claude); actualización del cierre: hilo de desarrollo R0.
 
-## 0. Estado vigente (2026-12-11)
+## 0. Estado vigente (2026-12-12)
 
-R0 a R3 completadas e integradas a `main` (`addb4fd`). **R3.1 — Continuidad de ejecuciones** está en curso en `feat/r3.1-agent-execution-continuity`: diseño aprobado (`R3.1-DISENO.md`, ADR-065 a ADR-070), E1 aprobada; E1, E2, E4a y **E3 aprobadas** (2026-12-12), con commit local y sin publicar; **E4b aprobada** (2026-12-12, ADR-072 a ADR-074), con commit local y sin publicar; **E5 aprobada** (2026-12-12, ADR-069), con commit local y sin publicar; E6 no está autorizada. PV-25 se investiga antes del cierre de R3.1. Antes de E7 queda la tarea de endurecimiento del cierre y la cancelación. No comenzar R4. No tocar el worktree `chris-agent-studio-dev` (`feat/user-profile`). Avance: `docs/desarrollo/R3.1-PROGRESO.md`. Las secciones siguientes describen el cierre de R0 y son históricas.
+R0 a R3 integradas en `main` (`addb4fd`). En `feat/r3.1-agent-execution-continuity`, Chris cerró la auditoría y las correcciones de R3.1. Codex auditó de forma independiente el candidato E7 e implementó E8.1. Chris aceptó la validación por regresiones, check, build y E2E, sin segunda auditoría independiente. Ver `docs/desarrollo/R3.1-PROGRESO.md`.
+
+Solo está autorizada la preparación de E9. Integración e instalación pendientes. No iniciar E10 ni R4 ni tocar `chris-agent-studio-dev`. Las secciones siguientes son históricas y describen el cierre de R0.
 
 ## 1. Estado actual
 

@@ -1,5 +1,5 @@
 import { existsSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AnthropicProvider, OpenAICompatibleProvider, OpenAIProvider, type ProviderFetch } from '@cas/providers';
 import { DomainError, type DomainErrorOptions, type DomainErrorCode, type MessageDTO, type ModelEvent, type ModelRequest, type RunDTO } from '@cas/protocol';
@@ -194,6 +194,8 @@ describe('R3.1 E5: retries', () => {
     expect((await made.send()).status).toBe('completed');
     expect(sent(made.ctx.requests[1]!)).toContain('FILE-SECRET');
     expect(sent(made.ctx.requests[2]!)).not.toContain('FILE-SECRET');
+    expect(sent(made.ctx.requests[2]!)).not.toContain(basename(made.folder));
+    expect(made.ctx.requests[2]!.tools).toBeUndefined();
   });
 
   it('does not retry when the failed attempt cannot be saved', async () => {
@@ -422,6 +424,93 @@ describe('R3.1 E5: how a reply ended and whether its calls run (PV-26)', () => {
     JSON.stringify({
       choices: [{ message: { content: '', tool_calls: [{ id: 'w', function: { name: 'fs__write_file', arguments: args } }] }, finish_reason: reason }],
     });
+  const json = 'application/json';
+  const malformed = { function: { arguments: '{}' } };
+  it.each([
+    [
+      'filtered SSE',
+      sse(
+        { choices: [{ delta: { content: 'PART', tool_calls: [malformed] } }] },
+        finish('content_filter'),
+        '[DONE]',
+      ),
+      undefined,
+      'content_filtered',
+    ],
+    [
+      'filtered JSON',
+      JSON.stringify({
+        choices: [{ message: { content: 'PART', tool_calls: [malformed] }, finish_reason: 'content_filter' }],
+      }),
+      json,
+      'content_filtered',
+    ],
+    [
+      'filtered text',
+      sse({ choices: [{ delta: { content: 'PART' } }] }, finish('content_filter'), '[DONE]'),
+      undefined,
+      'content_filtered',
+    ],
+    [
+      'unexpected text',
+      JSON.stringify({ choices: [{ message: { content: 'PART' }, finish_reason: 'unexpected' }] }),
+      json,
+      'abnormal_end',
+    ],
+    [
+      'unexpected call',
+      sse({ choices: [{ delta: { content: 'PART' } }] }, delta, finish('unexpected'), '[DONE]'),
+      undefined,
+      'abnormal_end',
+    ],
+  ] as const)(
+    'interrupts once and keeps partial text after restart: %s',
+    async (_label, body, type, stopReason) => {
+      const made = await workspace([await reply('compatible', body, type), answer('NEVER')]);
+      const run = await made.send();
+      expect(made.ctx.requests).toHaveLength(1);
+      expect(run).toMatchObject({ status: 'interrupted', stopReason });
+      expect(made.ctx.driver.all('SELECT 1 FROM operation_journal')).toEqual([]);
+      await made.ctx.restart();
+      expect(await made.runs()).toMatchObject([{ status: 'interrupted', stopReason }]);
+      expect((await made.messages()).at(-1)).toMatchObject({ status: 'incomplete', text: 'PART' });
+    },
+  );
+  it.each(['content_filter', 'other'] as const)('does not retry a broken tail after %s', async (reason) => {
+    const made = await workspace([
+      () => [{ type: 'text_delta', text: 'PART' }, { type: 'stop', reason }, failure('CONNECTIVITY')],
+      answer('NEVER'),
+    ]);
+    expect(await made.send()).toMatchObject({
+      status: 'interrupted',
+      stopReason: reason === 'other' ? 'abnormal_end' : 'content_filtered',
+    });
+    expect(made.ctx.requests).toHaveLength(1);
+  });
+  it.each([
+    [sse({ choices: [{ delta: { tool_calls: [malformed] } }] }, finish('length'), '[DONE]'), undefined],
+    [JSON.stringify({ choices: [{ message: { content: null }, finish_reason: 'length' }] }), json],
+  ] as const)('counts an incomplete length response as a cut, not a retry (%#)', async (body, type) => {
+    const step = await reply('compatible', body, type);
+    const made = await workspace([step, step, step, answer('NEVER')]);
+    expect(await made.send()).toMatchObject({ status: 'interrupted', stopReason: 'output_truncated' });
+    expect(made.ctx.requests).toHaveLength(3);
+    expect(made.ctx.waits).toHaveLength(0);
+    expect(made.ctx.driver.all('SELECT 1 FROM operation_journal')).toEqual([]);
+  });
+
+  it('honors an empty filtered body', async () => {
+    const made = await workspace([
+      await reply(
+        'compatible',
+        JSON.stringify({ choices: [{ message: { content: null }, finish_reason: 'content_filter' }] }),
+        json,
+      ),
+    ]);
+    expect(await made.send()).toMatchObject({ status: 'interrupted', stopReason: 'content_filtered' });
+    expect(made.ctx.requests).toHaveLength(1);
+  });
+
   const item = { type: 'response.output_item.done', item: { type: 'function_call', call_id: 'w', name: 'fs__write_file', arguments: args } };
   const ended = (status: string, reason?: string) => ({
     type: `response.${status}`,
@@ -434,8 +523,24 @@ describe('R3.1 E5: how a reply ended and whether its calls run (PV-26)', () => {
     { type: 'content_block_stop', index: 0 },
   ];
   const stopped = (reason: string) => [{ type: 'message_delta', delta: { stop_reason: reason } }, { type: 'message_stop' }];
-  const json = 'application/json';
 
+
+  it.each([
+    ['openai', sse({ ...item, item: { ...item.item, name: '' } }, ended('incomplete', 'content_filter'))],
+    [
+      'anthropic',
+      sse(
+        block[0],
+        { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'x' } },
+        ...stopped('refusal'),
+      ),
+    ],
+  ] as const)('gives filtering priority over a malformed %s call', async (kind, body) => {
+    const made = await workspace([await reply(kind, body), answer('NEVER')]);
+    expect(await made.send()).toMatchObject({ status: 'interrupted', stopReason: 'content_filtered' });
+    expect(made.ctx.requests).toHaveLength(1);
+    expect(made.ctx.driver.all('SELECT 1 FROM operation_journal')).toEqual([]);
+  });
   it.each([
     ['compatible: finished with tool_calls', 'compatible', sse(delta, finish('tool_calls'), '[DONE]')],
     ['compatible: finished with stop', 'compatible', sse(delta, finish('stop'), '[DONE]')],
@@ -586,4 +691,131 @@ describe('R3.1 E5: a summary that was not finished', () => {
     expect(await made.send()).toMatchObject({ status: 'interrupted', stopReason: 'round_fuse' });
     expect(made.ctx.requests).toHaveLength(500);
   }, 60_000);
+});
+
+it.each(['content_filter', 'other'] as const)('interrupts %s even without a tool offer', async (reason) => {
+  const made = await workspace([() => [{ type: 'text_delta', text: 'PART' }, { type: 'stop', reason }]]);
+  await made.revoke();
+  expect(await made.send()).toMatchObject({
+    status: 'interrupted',
+    stopReason: reason === 'other' ? 'abnormal_end' : 'content_filtered',
+  });
+  expect(made.ctx.requests).toHaveLength(1);
+  expect(made.ctx.requests[0]!.tools).toBeUndefined();
+});
+
+describe('E8.1: revoked request data', () => {
+  it.each(['openai', 'anthropic'] as const)('withholds all derived fields for %s', async (providerKind) => {
+    const made = await workspace(
+      [
+        read(1),
+        () => [
+          { type: 'text_delta', text: 'TEXT_MARK' },
+          ...useTool('ID_MARK', 'NAME_MARK', { path: 'ARG_MARK' }),
+        ],
+        answer('END_MARK'),
+        answer('next'),
+      ],
+      { providerKind },
+    );
+    await made.send();
+    expect(sent(made.ctx.requests.at(-1)!)).toContain('NAME_MARK');
+    await made.revoke();
+    await made.send('next');
+    const last = sent(made.ctx.requests.at(-1)!);
+    for (const marker of ['FILE-SECRET', 'ID_MARK', 'NAME_MARK', 'ARG_MARK', 'TEXT_MARK', 'END_MARK'])
+      expect(last).not.toContain(marker);
+  });
+  it('drops a preamble-dependent continuation after revocation', async () => {
+    const made = await workspace([cut('PATH_FRAGMENT'), answer('NEVER')]);
+    made.ctx.services.bus.on('run.delta', (event) => {
+      if (event.payload.text === 'PATH_FRAGMENT') void made.revoke();
+    });
+    expect(await made.send()).toMatchObject({ status: 'interrupted', stopReason: 'output_truncated' });
+    expect(made.ctx.requests).toHaveLength(1);
+  });
+
+  it('redacts derived metadata before summarizing', async () => {
+    const made = await workspace([
+      read(1),
+      () => useTool('ID_MARK', 'NAME_MARK', { path: 'ARG_MARK' }),
+      answer('END_MARK'),
+      answer('two'),
+      answer('{"narrative":"safe"}'),
+    ]);
+    await made.send('old '.repeat(500));
+    await made.send('second');
+    await made.revoke();
+    const before = made.ctx.requests.length;
+    await made.ctx.call('context.compact', { threadId: made.thread.id, modelRef: made.ctx.modelRef });
+    expect(made.ctx.requests.length).toBeGreaterThan(before);
+    for (const request of made.ctx.requests.slice(before))
+      expect(sent(request)).not.toMatch(/FILE-SECRET|ID_MARK|NAME_MARK|ARG_MARK|END_MARK/);
+  });
+
+  it('rejects a stale summary when a grant is lost during overflow recovery', async () => {
+    let revoke: () => Promise<unknown> = async () => undefined;
+    const made = await workspace(
+      [
+        answer('old '.repeat(500)),
+        answer('older'),
+        fail('CONTEXT_OVERFLOW'),
+        () => {
+          void revoke();
+          return say('{"narrative":"NO_LONGER_ALLOWED"}');
+        },
+        answer('NEVER'),
+      ],
+      { contextWindow: 16000 },
+    );
+    revoke = made.revoke;
+    await made.send('first');
+    await made.send('second');
+    expect(await made.send('third')).toMatchObject({ status: 'interrupted', stopReason: 'context_overflow' });
+    expect(made.ctx.requests).toHaveLength(4);
+    expect(made.ctx.requests.at(-1)!.tools).toBeUndefined();
+    expect(made.ctx.driver.all('SELECT 1 FROM compactions')).toEqual([]);
+  });
+
+  it('refreshes the remaining paths during a retry', async () => {
+    let revoke: () => Promise<unknown> = async () => undefined;
+    const made = await workspace([fail(), answer('after')], { sleep: async () => void (await revoke()) });
+    const second = tempDir();
+    await made.ctx.addFolder(made.project.id, second);
+    revoke = made.revoke;
+    await made.send();
+    const [before, after] = made.ctx.requests;
+    expect(before!.messages[0]).toMatchObject({
+      role: 'system',
+      parts: [{ text: expect.stringContaining(basename(made.folder)) }],
+    });
+    expect(after!.messages[0]).toMatchObject({
+      role: 'system',
+      parts: [{ text: expect.stringContaining(basename(second)) }],
+    });
+    expect(after!.messages[0]!.parts[0]).toMatchObject({
+      text: expect.not.stringContaining(basename(made.folder)),
+    });
+    expect(after!.tools?.length).toBeGreaterThan(0);
+  });
+  it('refreshes the Anthropic representation after a retry loses the last grant', async () => {
+    let revoke: () => Promise<unknown> = async () => undefined;
+    const made = await workspace([read(1), fail(), answer('ok')], {
+      providerKind: 'anthropic',
+      sleep: async () => void (await revoke()),
+    });
+    revoke = made.revoke;
+    await made.send();
+    const last = made.ctx.requests.at(-1)!;
+    expect(last.tools).toBeUndefined();
+    expect(last.messages.flatMap((m) => m.parts).every((part) => part.type === 'text')).toBe(true);
+    expect(sent(last)).not.toContain('fs__read_file');
+  });
+  it('tracks a reply based only on the folder preamble', async () => {
+    const made = await workspace([answer('PATH_DERIVED'), answer('next')]);
+    await made.send();
+    await made.revoke();
+    await made.send('next');
+    expect(sent(made.ctx.requests.at(-1)!)).not.toContain('PATH_DERIVED');
+  });
 });

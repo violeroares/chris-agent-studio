@@ -122,6 +122,7 @@ const STOP_KEYS: Readonly<Record<string, string>> = {
   provider_transient: 'stop_provider_transient',
   provider_wait: 'stop_provider_wait',
   output_truncated: 'stop_output_truncated',
+  abnormal_end: 'stop_abnormal_end',
   content_filtered: 'stop_content_filtered',
   context_overflow: 'stop_context_overflow',
   persistence_error: 'stop_persistence_error',

@@ -108,11 +108,15 @@ export async function setup(options: { confirmWrite?: boolean; script?: Step[]; 
   const modelRef = { providerId: prv.id, modelId: 'scripted-model' };
   if (options.contextWindow !== undefined) await call('models.refresh', { providerId: prv.id });
 
-  async function project(folder: string, access: 'read' | 'write') {
-    const { project: created } = await call<{ project: ProjectDTO }>('projects.create', { name: 'p' });
+  async function addFolder(projectId: string, folder: string): Promise<ProjectDTO> {
     currentPick = folder;
     const { path } = await call<{ path: string }>('projects.pickFolder');
-    const { project: withFolder } = await call<{ project: ProjectDTO }>('projects.addFolder', { projectId: created.id, path });
+    return (await call<{ project: ProjectDTO }>('projects.addFolder', { projectId, path })).project;
+  }
+
+  async function project(folder: string, access: 'read' | 'write') {
+    const { project: created } = await call<{ project: ProjectDTO }>('projects.create', { name: 'p' });
+    const withFolder = await addFolder(created.id, folder);
     const folderId = withFolder.folders[0]!.id;
     if (access === 'write') {
       await call('projects.setFolderAccess', { projectId: created.id, folderId, access });
@@ -150,5 +154,22 @@ export async function setup(options: { confirmWrite?: boolean; script?: Step[]; 
   const toolCalls = async (threadId: string) =>
     (await call<{ toolCalls: ToolCallDTO[] }>('toolCalls.list', { threadId })).toolCalls;
 
-  return { driver, call, restart, get services() { return services; }, requests, waits, script, modelRef, project, runUntilSettled, answerApprovals, toolCalls, dataDir };
+  return {
+    driver,
+    call,
+    restart,
+    get services() {
+      return services;
+    },
+    requests,
+    waits,
+    script,
+    modelRef,
+    addFolder,
+    project,
+    runUntilSettled,
+    answerApprovals,
+    toolCalls,
+    dataDir,
+  };
 }

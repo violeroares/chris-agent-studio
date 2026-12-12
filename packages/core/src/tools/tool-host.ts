@@ -101,7 +101,7 @@ interface Extra {
 type Finish = (status: ToolCallDTO['status'], code: ToolErrorCode | null, message: string, isError: boolean, extra?: Extra) => InvokeResult;
 
 /** Why a call recorded from a model turn was not started. */
-export type SkipReason = 'cancelled' | 'too_many' | 'paused' | 'storage' | 'truncated' | 'filtered';
+export type SkipReason = 'cancelled' | 'too_many' | 'paused' | 'storage' | 'truncated' | 'filtered' | 'abnormal';
 
 const SKIPPED: Record<SkipReason, readonly [ToolCallDTO['status'], ToolErrorCode, string]> = {
   cancelled: ['cancelled', 'CANCELLED', 'The run was cancelled.'],
@@ -109,6 +109,7 @@ const SKIPPED: Record<SkipReason, readonly [ToolCallDTO['status'], ToolErrorCode
   paused: ['not_executed', 'NOT_EXECUTED', 'The run paused; this call was not executed.'],
   storage: ['not_executed', 'NOT_EXECUTED', 'The run reached its storage limit; this call was not executed.'],
   truncated: ['not_executed', 'NOT_EXECUTED', 'The reply was not finished, so this call was not executed. Send it again, complete, if it is still needed.'],
+  abnormal: ['not_executed', 'NOT_EXECUTED', 'The reply ended abnormally. This call was not executed.'],
   filtered: ['not_executed', 'NOT_EXECUTED', 'The reply was stopped by the provider content filter, so this call was not executed.'],
 };
 

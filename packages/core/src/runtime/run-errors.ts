@@ -30,12 +30,16 @@ export async function during<T>(source: RunErrorSource, work: () => Promise<T>):
   }
 }
 
-export function writing<T>(work: () => T): T {
+export function duringSync<T>(source: RunErrorSource, work: () => T): T {
   try {
     return work();
   } catch (error) {
-    throw attribute(error, 'storage');
+    throw attribute(error, source);
   }
+}
+
+export function writing<T>(work: () => T): T {
+  return duringSync('storage',work);
 }
 
 /** The publishable form of a run failure: code and origin, never foreign text or details. */

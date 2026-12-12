@@ -10,7 +10,7 @@ import type { InvokeResult, OfferedTools, ToolHost } from '../tools/tool-host';
 import type { LoopGuard } from './loop-guard';
 import { transportFailure } from '../transport-failure';
 import { decideRetry, MAX_RETRIES, type RetryCount } from './retry-policy';
-import { during, writing } from './run-errors';
+import { during, duringSync, writing } from './run-errors';
 
 /**
  * The model ↔ tool loop of one run (R3.1-DISENO §1). It reports how the run ended; the
@@ -61,8 +61,8 @@ export interface ActiveRunRecord {
   activity?: RunActivity;
   lastFlushAt: number;
   detachShutdown: (() => void) | null;
-  /** Tools offered for this run (fixed at start), null = none. */
-  readonly offered: OfferedTools | null;
+  /** Tools offered for this inference, null = none. */
+  offered: OfferedTools | null;
   pendingCalls: PendingToolCall[];
   /** What the current inference produced, in emission order. */
   parts: TranscriptPart[];
@@ -205,7 +205,7 @@ export type RunOutcome =
   | { readonly kind: 'cancelled' }
   | {
       readonly kind: 'interrupted';
-      readonly reason: 'round_fuse' | 'loop_detected' | 'storage_limit' | 'provider_transient' | 'provider_wait' | 'output_truncated' | 'content_filtered';
+      readonly reason: 'round_fuse' | 'loop_detected' | 'storage_limit' | 'provider_transient' | 'provider_wait' | 'output_truncated' | 'content_filtered' | 'abnormal_end';
       readonly detail?: string;
     };
 
@@ -279,23 +279,24 @@ export class RunEngine {
       // for a reason it does not name, they may not be what the model meant to ask.
       const finished = record.stopReason === 'end_turn' || record.stopReason === 'tool_use';
       // A filtered reply was not cut off: asking to go on would insist on what the provider refused.
-      const filtered = calls > 0 && record.stopReason === 'content_filter';
-      const truncated = !filtered && (record.stopReason === 'max_tokens' || (calls > 0 && !finished));
-      if (!truncated) {
-        cuts = 0;
-        if (calls === 0) break;
-      }
+      const filtered = record.stopReason === 'content_filter';
+      const truncated = record.stopReason === 'max_tokens';
+      const abnormal = !finished && !filtered && !truncated;
+      if (finished && calls === 0) break;
+      if (!truncated) cuts = 0;
       let loop: string | null = null;
       if (calls > 0) {
         record.chain = [];
-        loop = await during('tool', () => this.runToolRound(record, filtered ? 'filtered' : truncated ? 'truncated' : null));
-      } else {
+        const unfinished = filtered ? 'filtered' : abnormal ? 'abnormal' : truncated ? 'truncated' : null;
+        loop = await during('tool', () => this.runToolRound(record, unfinished));
+      } else if (truncated) {
         this.keepFragment(record);
       }
       if (loop !== null && !stopped()) {
         return { kind: 'interrupted', reason: 'loop_detected', detail: loop };
       }
       if (filtered && !stopped()) return FILTERED;
+      if (abnormal && !stopped()) return { kind: 'interrupted', reason: 'abnormal_end' };
       if (truncated) {
         if (cuts >= MAX_CONTINUATIONS) return TRUNCATED;
         cuts += 1;
@@ -333,7 +334,7 @@ export class RunEngine {
     const signal = record.controller.signal;
     const stopped = (): boolean => record.cancelRequested || signal.aborted;
     let spent: RetryCount = { retries: 0, timeouts: 0 };
-    let compacted: ModelRequest | null = null;
+    let compacted = false;
     let overflowed = false;
     for (;;) {
       const mark = { text: record.text.length, reasoning: record.reasoning.length };
@@ -343,8 +344,17 @@ export class RunEngine {
       record.stopReason = null;
       let requested = false;
       try {
-        const request = compacted ?? (await during('context', () => this.prepareRequest(record)));
-        compacted = null;
+        let plan = duringSync('context', () => this.currentPlan(record));
+        if (!compacted && !plan.fixedOverflow && (plan.needsCompaction || !plan.fits)) {
+          await during('context', () => this.compactBeforeRequest(record, plan));
+          if (stopped()) return { kind: 'cancelled' };
+          // Scope may have changed while waiting. Do not reuse the preview.
+          plan = duringSync('context', () => this.currentPlan(record));
+        }
+        compacted = false;
+        if (!plan.fits) throw this.context.overflowError(plan, record.modelRef.modelId);
+        this.adopt(record, plan);
+        const request = buildRequest(record, plan);
         // What is being continued has to be in front of the model, or it would start over.
         if (!continues(record.continued, record.chain)) return TRUNCATED;
         // A summary made while preparing may have used up what was left.
@@ -370,7 +380,7 @@ export class RunEngine {
             if (recovery instanceof FuseReached) return FUSE;
             error = recovery;
           }
-          if (compacted !== null) {
+          if (compacted) {
             overflowed = true;
             continue;
           }
@@ -489,6 +499,8 @@ export class RunEngine {
           this.applyEvent(record, event);
         }
       } catch (error) {
+        // A broken stream tail cannot turn an explicit refusal into an automatic retry.
+        if (record.stopReason === 'content_filter' || record.stopReason === 'other') return;
         throw transportFailure(error);
       }
       // A reply that does not say why it ended may be missing its end.
@@ -498,44 +510,49 @@ export class RunEngine {
     });
   }
 
-  /** Builds the request, compacting first when the context asks for it. */
-  private async prepareRequest(record: ActiveRunRecord): Promise<ModelRequest> {
-    const input = contextInput(record.threadId, record.modelRef, record.resolved, record.offered);
-    const bounded = { ...input, floorInputTokens: record.floorInputTokens, trimmedTokensBefore: record.trimmedTokens };
-    let plan = this.context.plan(bounded);
-    if (plan.fixedOverflow) {
-      // Compacting the history cannot free what instructions and pinned memory take.
-      throw this.context.overflowError(plan, record.modelRef.modelId);
+  /** Tools for a thread: only for models that support them, within the project's grants. */
+  offerFor(threadId: string, resolved: ResolvedProvider): OfferedTools | null {
+    if (this.tools === null || resolved.supportsTools !== true) {
+      return null;
     }
-    if (plan.needsCompaction || !plan.fits) {
-      let compacted = false;
-      try {
-        compacted =
-          (await this.context.compact({ ...input, ...this.compactionCall(record), force: !plan.fits })) !== null;
-        if (compacted) record.loops.forget();
-      } catch (error) {
-        // A preventive compaction that fails does not block a request that fits.
-        if (record.controller.signal.aborted || !plan.fits) {
-          throw error;
-        }
-        this.logger.log('warn', 'preventive compaction failed', { runId: record.runId });
+    return this.tools.offer(this.tools.scopeFor(threadId));
+  }
+
+  private currentInput(record: ActiveRunRecord): ContextPlanInput {
+    record.offered = this.offerFor(record.threadId, record.resolved);
+    return contextInput(record.threadId, record.modelRef, record.resolved, record.offered);
+  }
+
+  private currentPlan(record: ActiveRunRecord): ContextPlan {
+    return this.context.plan({
+      ...this.currentInput(record),
+      floorInputTokens: record.floorInputTokens,
+      trimmedTokensBefore: record.trimmedTokens,
+    });
+  }
+
+  private async compactBeforeRequest(record: ActiveRunRecord, plan: ContextPlan): Promise<void> {
+    try {
+      const compacted = await this.context.compact({
+        ...this.currentInput(record),
+        ...this.compactionCall(record),
+        force: !plan.fits,
+      });
+      if (compacted !== null) {
+        record.loops.forget();
+        record.floorInputTokens = undefined;
       }
-      if (compacted) record.floorInputTokens = undefined;
-      plan = this.context.plan(compacted ? input : bounded);
+    } catch (error) {
+      if (record.controller.signal.aborted || !plan.fits) throw error;
+      this.logger.log('warn', 'preventive compaction failed', { runId: record.runId });
     }
-    // Nothing that does not fit the window is ever sent.
-    if (!plan.fits) {
-      throw this.context.overflowError(plan, record.modelRef.modelId);
-    }
-    this.adopt(record, plan);
-    return buildRequest(record, plan);
   }
 
   private async recoverFromOverflow(
     record: ActiveRunRecord,
     error: unknown,
     shownBefore: number,
-  ): Promise<ModelRequest | null> {
+  ): Promise<boolean> {
     if (
       !(error instanceof DomainError) ||
       error.code !== 'CONTEXT_OVERFLOW' ||
@@ -545,19 +562,16 @@ export class RunEngine {
       record.pendingCalls.length > 0 ||
       record.controller.signal.aborted
     ) {
-      return null;
+      return false;
     }
-    const input = contextInput(record.threadId, record.modelRef, record.resolved, record.offered);
+    const input = this.currentInput(record);
     const compaction = await this.context.compact({ ...input, ...this.compactionCall(record), force: true });
     if (compaction !== null) record.loops.forget();
     if (compaction === null) {
-      return null;
+      return false;
     }
     record.floorInputTokens = undefined;
-    const plan = this.context.plan(input);
-    if (!plan.fits) return null;
-    this.adopt(record, plan);
-    return buildRequest(record, plan);
+    return true;
   }
 
   /** What the request about to be sent holds. */
@@ -595,7 +609,7 @@ export class RunEngine {
    * Executes the calls the model asked for, in order, and appends the
    * assistant request plus the host's results to the run's exchange.
    */
-  private async runToolRound(record: ActiveRunRecord, unfinished: 'truncated' | 'filtered' | null): Promise<string | null> {
+  private async runToolRound(record: ActiveRunRecord, unfinished: 'truncated' | 'filtered' | 'abnormal' | null): Promise<string | null> {
     const host = this.tools;
     if (host === null) {
       return null;
@@ -716,7 +730,7 @@ export class RunEngine {
       counted !== null && counted.exact && counted.inputTokens !== null
         ? counted.inputTokens + Math.ceil(added * HEURISTIC_INFLATION)
         : undefined;
-    if (record.text !== '' && !record.text.endsWith('\n')) {
+    if (unfinished !== 'filtered' && unfinished !== 'abnormal' && record.text !== '' && !record.text.endsWith('\n')) {
       this.applyEvent(record, { type: 'text_delta', text: '\n\n' });
     }
     return loop;
@@ -762,7 +776,9 @@ export class RunEngine {
         break;
       }
       case 'stop':
-        record.stopReason = event.reason;
+        if (event.reason === 'content_filter' || (record.stopReason !== 'content_filter' && record.stopReason !== 'other' && record.stopReason !== 'max_tokens')) {
+          record.stopReason = event.reason;
+        }
         break;
       case 'tool_call':
         // Only collected when tools were offered; a call from a model that was

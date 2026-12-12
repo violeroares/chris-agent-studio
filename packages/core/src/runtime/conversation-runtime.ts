@@ -40,7 +40,7 @@ import type { StudioEventBus } from '../event-bus';
 import { ContextManager } from '../context/context-manager';
 import { InMemoryTranscript, type TranscriptPort, type UnansweredToolCall } from '../context/transcript';
 
-import type { OfferedTools, ToolHost } from '../tools/tool-host';
+import type { ToolHost } from '../tools/tool-host';
 
 import { PERSISTENCE_ERROR_REASON } from '../persistence-failure';
 import { LoopGuard } from './loop-guard';
@@ -418,7 +418,7 @@ export class ConversationRuntime {
       );
     }
     const resolved = await this.providers.resolve(params.modelRef);
-    const offered = this.offerFor(params.threadId, resolved);
+    const offered = this.engine.offerFor(params.threadId, resolved);
     const input = contextInput(params.threadId, params.modelRef, resolved, offered);
     const preview = this.context.plan({ ...input, pendingText: params.text });
     // Rejected before persisting only when no compaction could make room.
@@ -533,14 +533,6 @@ export class ConversationRuntime {
       runId: record.runId,
       userMessageId: persisted.userMessage.id,
     };
-  }
-
-  /** Tools for a thread: only for models that support them, within the project's grants. */
-  private offerFor(threadId: string, resolved: ResolvedProvider): OfferedTools | null {
-    if (this.tools === null || resolved.supportsTools !== true) {
-      return null;
-    }
-    return this.tools.offer(this.tools.scopeFor(threadId));
   }
 
   private assertUsable(): void {
@@ -725,7 +717,9 @@ export class ConversationRuntime {
     this.assertUsable();
     this.requireThread(threadId);
     const resolved = await this.providers.resolve(modelRef);
-    return this.context.plan(contextInput(threadId, modelRef, resolved, this.offerFor(threadId, resolved))).dto;
+    return this.context.plan(
+      contextInput(threadId, modelRef, resolved, this.engine.offerFor(threadId, resolved)),
+    ).dto;
   }
 
   /** "Compact now": summarizes older turns on user request. */
@@ -1129,7 +1123,7 @@ export class ConversationRuntime {
     this.assertStillCurrent(run, thread);
     this.completeTranscript(run.id);
     const resolved = await this.providers.resolve(run.modelRef);
-    const offered = this.offerFor(run.threadId, resolved);
+    const offered = this.engine.offerFor(run.threadId, resolved);
     const preview = this.context.plan(contextInput(run.threadId, run.modelRef, resolved, offered));
     if (!preview.fits && (preview.fixedOverflow || !this.context.canCompact(run.threadId))) {
       throw this.context.overflowError(preview, run.modelRef.modelId);

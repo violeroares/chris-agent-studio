@@ -290,7 +290,10 @@ export function buildHistory(input: HistoryInput): HistoryBlock[] {
             if (turnAllowed && said !== '') calls.push({ type: 'text', text: said });
           } else if (isCall(part)) {
             const result = turn.results.get(part.ref);
-            const from = [...(result?.folderId === undefined ? [] : [result.folderId]), ...(result?.folderIds ?? [])];
+            const from = [
+              ...(result?.folderId === undefined ? [] : [result.folderId]),
+              ...(result?.folderIds ?? []),
+            ];
             const group = result?.toolGroup;
             const needs = { folderIds: from, toolGroups: group === undefined ? [] : [group] };
             const allowed = turnAllowed && accessAllows(needs, input.scope);
@@ -299,14 +302,17 @@ export function buildHistory(input: HistoryInput): HistoryBlock[] {
               for (const folder of needs.folderIds) folderIds.add(folder);
               for (const name of needs.toolGroups) toolGroups.add(name);
             }
-            const id = wireId(part.id);
-            calls.push({ type: 'tool_call', id, name: part.name, arguments: allowed ? part.arguments : '{}' });
+            // Provider metadata may itself quote restricted content. Only transport
+            // host placeholders for withheld pairs; the persistent ref never changes.
+            const id = wireId(allowed ? part.id : 'omitted_' + String(used.size + 1));
+            const name = allowed ? part.name : 'omitted_tool';
+            calls.push({ type: 'tool_call', id, name, arguments: allowed ? part.arguments : '{}' });
             const answer = {
               type: 'tool_result' as const,
               callId: id,
-              name: part.name,
+              name,
               text: !allowed ? OMITTED_RESULT_TEXT : (result?.text ?? MISSING_RESULT_TEXT),
-              isError: result === undefined ? true : result.isError,
+              isError: !allowed || result === undefined || result.isError,
             };
             results.push(answer);
             const old = allowed && result?.replayable === true && answer.text.length > REDUCIBLE_CHARS;

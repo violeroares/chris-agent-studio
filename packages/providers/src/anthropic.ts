@@ -346,6 +346,7 @@ export class AnthropicProvider implements ModelProvider {
         sawMessageStart: false,
         sawMessageDelta: false,
         sawMessageStop: false,
+        malformedCall: false,
         toolBlocks: new Map(),
       };
       let stopReason: StopReason | null = null;
@@ -373,6 +374,10 @@ export class AnthropicProvider implements ModelProvider {
       const sawMessage = state.sawMessageStart || state.sawMessageDelta || generatedChars > 0;
       if ((!state.sawMessageStop || !sawMessage) && !isAborted(signal)) {
         throw new DomainError('PROVIDER_UNAVAILABLE', 'Stream ended before message_stop');
+      }
+      if ((state.malformedCall || state.toolBlocks.size > 0) &&
+          (stopReason === null || stopReason === 'end_turn' || stopReason === 'tool_use')) {
+        throw new DomainError('PROVIDER_UNAVAILABLE', 'Malformed tool use in the response');
       }
       // The Messages API splits usage across message_start (input) and
       // message_delta (output); publish one exact usage event at the end.
@@ -447,7 +452,7 @@ export class AnthropicProvider implements ModelProvider {
     if (message.type === 'error' || message.error != null) {
       throw mapProtocolError(undefined, message.error?.type, 'response');
     }
-    if (!Array.isArray(message.content) || typeof message.stop_reason !== 'string') {
+    if (typeof message.stop_reason !== 'string' || (!Array.isArray(message.content) && message.stop_reason !== 'refusal' && message.stop_reason !== 'max_tokens')) {
       throw new DomainError('PROVIDER_UNAVAILABLE', 'Messages response is not terminal');
     }
     const texts: string[] = [];
@@ -508,6 +513,7 @@ interface StreamState {
   sawMessageStart: boolean;
   sawMessageDelta: boolean;
   sawMessageStop: boolean;
+  malformedCall: boolean;
   /** Tool-use blocks being assembled, keyed by content block index. */
   toolBlocks: Map<number, { id: string; name: string; json: string }>;
 }
@@ -549,7 +555,8 @@ function* decodeChunk(message: SseMessage, usage: StreamUsage, state: StreamStat
     if (block !== undefined && block !== null && block.type === 'tool_use') {
       const index = typeof record['index'] === 'number' ? record['index'] : 0;
       if (typeof block.id !== 'string' || typeof block.name !== 'string' || block.id === '' || block.name === '') {
-        throw new DomainError('PROVIDER_UNAVAILABLE', 'Malformed tool use in the response');
+        state.malformedCall = true;
+        return;
       }
       state.toolBlocks.set(index, { id: block.id, name: block.name, json: '' });
     }

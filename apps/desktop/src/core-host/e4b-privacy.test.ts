@@ -67,8 +67,9 @@ describe('R3.1 E4b: a final answer keeps what it depended on', () => {
 
   it('keeps sending answers that depended on nothing', async () => {
     const made = await workspace([answer('PLAIN-ANSWER'), answer('after')]);
-    await made.ctx.runUntilSettled(made.thread.id, 'go');
+    // A granted path in the system preamble is itself a dependency.
     await made.revoke();
+    await made.ctx.runUntilSettled(made.thread.id, 'go');
     await made.ctx.runUntilSettled(made.thread.id, 'and now?');
     expect(last(made)).toContain('PLAIN-ANSWER');
   });
@@ -268,9 +269,17 @@ describe('R3.1 E4b: limits', () => {
 
 describe('R3.1 E4b: what a project memory informed stays in its project', () => {
   async function informed(extra: Parameters<typeof setup>[0] = {}, scope: 'project' | 'global' = 'project') {
-    const made = await workspace([answer(`ALFA-QUOTE ${'one '.repeat(400)}`), answer('two'), answer('after')], extra);
+    const made = await workspace(
+      [answer(`ALFA-QUOTE ${'one '.repeat(400)}`), answer('two'), answer('after')],
+      extra,
+    );
+    // Isolate memory provenance from the system preamble.
+    await made.revoke();
     await made.ctx.call('memory.create', {
-      scope, ...(scope === 'project' ? { projectId: made.project.id } : {}), title: 'm', content: 'ALFA-MEMORY',
+      scope,
+      ...(scope === 'project' ? { projectId: made.project.id } : {}),
+      title: 'm',
+      content: 'ALFA-MEMORY',
     });
     await made.ctx.runUntilSettled(made.thread.id, 'go');
     return made;

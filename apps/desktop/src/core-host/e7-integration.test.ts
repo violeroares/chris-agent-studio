@@ -166,7 +166,8 @@ describe('R3.1 E7: what the integral review found', () => {
     expect(request.tools).toBeUndefined();
     expect(parts(request).filter((type) => type !== 'text')).toEqual([]);
     expect(request.messages.every((message) => message.role !== 'tool')).toBe(true);
-    expect(sent(request)).toContain('fs__read_file');
+    expect(sent(request)).toContain('omitted_tool');
+    expect(sent(request)).not.toContain('fs__read_file');
   });
 
   it('asks for no more summary once what it was reading is revoked', async () => {

@@ -124,9 +124,11 @@ function absorbToolCallDeltas(acc: ToolCallAccumulator, deltas: unknown): void {
   }
 }
 
-function* flushToolCalls(acc: ToolCallAccumulator): Generator<ModelEvent> {
+function* flushToolCalls(acc: ToolCallAccumulator, reason?: StopReason): Generator<ModelEvent> {
   for (const [index, entry] of [...acc.entries()].sort((a, b) => a[0] - b[0])) {
     if (entry.name === '') {
+      // Do not mask an explicit terminal reason with a retryable parse failure.
+      if (reason === 'content_filter' || reason === 'max_tokens' || reason === 'other') continue;
       throw new DomainError('PROVIDER_UNAVAILABLE', 'Malformed tool call in the response');
     }
     yield {
@@ -440,7 +442,10 @@ export class OpenAICompatibleProvider implements ModelProvider {
     const content = choice?.message?.content;
     const rawCalls = choice?.message?.tool_calls;
     const hasCalls = Array.isArray(rawCalls) && rawCalls.length > 0;
-    if (typeof content !== 'string' && !hasCalls) {
+    const finish = choice?.finish_reason;
+    const assumed = hasCalls ? 'tool_use' : 'end_turn';
+    const reason = typeof finish === 'string' && finish !== '' ? mapFinishReason(finish) : assumed;
+    if (typeof content !== 'string' && !hasCalls && (reason === 'end_turn' || reason === 'tool_use')) {
       throw new DomainError('INTERNAL', 'Response without usable message content');
     }
     if (typeof content === 'string' && content !== '') {
@@ -452,7 +457,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
         acc,
         (rawCalls as unknown[]).map((call, index) => ({ index, ...(call as object) })),
       );
-      yield* flushToolCalls(acc);
+      yield* flushToolCalls(acc, reason);
     }
     const usage = (parsed as { usage?: Record<string, unknown> }).usage;
     const usageEvent = toUsageEvent(usage);
@@ -460,9 +465,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
       yield usageEvent;
     }
     // Read as in a stream. A complete body that does not give a reason is taken as finished.
-    const finish = choice?.finish_reason;
-    const assumed = hasCalls ? 'tool_use' : 'end_turn';
-    yield { type: 'stop', reason: typeof finish === 'string' && finish !== '' ? mapFinishReason(finish) : assumed };
+    yield { type: 'stop', reason };
   }
 
   async healthCheck(signal: AbortSignal): Promise<HealthResult> {
@@ -538,8 +541,9 @@ function* decodeChunk(message: SseMessage, toolCalls: ToolCallAccumulator): Gene
   }
   const finish = delta?.finish_reason;
   if (typeof finish === 'string') {
-    yield* flushToolCalls(toolCalls);
-    yield { type: 'stop', reason: mapFinishReason(finish) };
+    const reason = mapFinishReason(finish);
+    yield* flushToolCalls(toolCalls, reason);
+    yield { type: 'stop', reason };
   }
   const usageEvent = toUsageEvent((parsed as { usage?: unknown }).usage);
   if (usageEvent !== null) {

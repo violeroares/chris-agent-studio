@@ -531,8 +531,20 @@ export class ContextManager {
       messages,
       continued,
       access: {
-        folderIds: [...new Set([...(compaction?.scope?.folderIds ?? []), ...used.flatMap((item) => item.folderIds)])],
-        toolGroups: [...new Set([...(compaction?.scope?.toolGroups ?? []), ...used.flatMap((item) => item.toolGroups ?? [])])],
+        // The system preamble discloses every granted path even before any tool runs.
+        folderIds: [
+          ...new Set([
+            ...(input.tools ? scope.folderIds : []),
+            ...(compaction?.scope?.folderIds ?? []),
+            ...used.flatMap((item) => item.folderIds),
+          ]),
+        ],
+        toolGroups: [
+          ...new Set([
+            ...(compaction?.scope?.toolGroups ?? []),
+            ...used.flatMap((item) => item.toolGroups ?? []),
+          ]),
+        ],
         ...(projectIds.length === 0 ? {} : { projectIds }),
       },
       trimmed,
@@ -702,11 +714,27 @@ export class ContextManager {
       ];
       const stillAllowed = (): boolean => {
         const now = this.scope(input.threadId);
-        return read.every((item) =>
-          accessAllows({ folderIds: [...item.folderIds], toolGroups: [...(item.toolGroups ?? [])], projectIds: [...(item.projectIds ?? [])] }, now),
+        return (
+          now.projectId === scope.projectId &&
+          now.agentId === scope.agentId &&
+          read.every((item) =>
+            accessAllows(
+              {
+                folderIds: [...item.folderIds],
+                toolGroups: [...(item.toolGroups ?? [])],
+                projectIds: [...(item.projectIds ?? [])],
+              },
+              now,
+            ),
+          )
         );
       };
       const summary = await this.summarize(input, old, compaction?.summary ?? null, stillAllowed);
+      if (!stillAllowed())
+        throw new DomainError('CONTEXT_OVERFLOW', 'Summary permissions changed', {
+          retryable: false,
+          details: { cause: 'access_changed' },
+        });
       const replaced = estimateTokens(renderSummary(summary));
       const removed =
         old.reduce((total, block) => total + blockTokens(block), 0) +
@@ -853,6 +881,7 @@ export class ContextManager {
           reply += event.text;
         } else if (event.type === 'stop') {
           ended = event.reason;
+          if (ended === 'content_filter' || ended === 'other') break;
         }
       }
     } catch (error) {

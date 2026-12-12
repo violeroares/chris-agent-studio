@@ -296,6 +296,7 @@ export class OpenAIProvider implements ModelProvider {
         return;
       }
       let stopSeen = false;
+      const state = { malformedCall: false };
       for await (const message of parseSse(response.body, watchdog.signal)) {
         if (isAborted(signal)) {
           throw cancelled('Run cancelled during stream');
@@ -303,7 +304,7 @@ export class OpenAIProvider implements ModelProvider {
         if (message.data === '[DONE]') {
           break;
         }
-        for (const event of decodeChunk(message)) {
+        for (const event of decodeChunk(message, state)) {
           if (event.type === 'stop') {
             stopSeen = true;
           }
@@ -431,7 +432,7 @@ export class OpenAIProvider implements ModelProvider {
   }
 }
 
-function* decodeChunk(message: SseMessage): Generator<ModelEvent> {
+function* decodeChunk(message: SseMessage, state: { malformedCall: boolean }): Generator<ModelEvent> {
   let parsed: unknown;
   try {
     parsed = JSON.parse(message.data);
@@ -471,7 +472,9 @@ function* decodeChunk(message: SseMessage): Generator<ModelEvent> {
         const name = call['name'];
         const args = call['arguments'];
         if (typeof id !== 'string' || typeof name !== 'string' || typeof args !== 'string' || id === '' || name === '') {
-          throw new DomainError('PROVIDER_UNAVAILABLE', 'Malformed function call in the response');
+          // The terminal event may still report filtering or truncation.
+          state.malformedCall = true;
+          return;
         }
         yield { type: 'tool_call', id, name, arguments: args };
       }
@@ -495,6 +498,7 @@ function* decodeChunk(message: SseMessage): Generator<ModelEvent> {
       yield { type: 'stop', reason: mapIncompleteReason((response['incomplete_details'] as { reason?: unknown } | undefined)?.['reason']) };
       return;
     }
+    if (state.malformedCall) throw new DomainError('PROVIDER_UNAVAILABLE', 'Malformed function call in the response');
     yield { type: 'stop', reason: 'end_turn' };
     return;
   }

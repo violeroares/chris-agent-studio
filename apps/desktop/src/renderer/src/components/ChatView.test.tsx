@@ -1129,6 +1129,16 @@ describe('ChatView — run status and recoverable stops (R3.1 E3)', () => {
   });
 
   it.each([
+    ['abnormal_end', 'final inesperado'],
+    ['content_filtered', 'filtro de contenido'],
+  ])('explains %s after reloading', async (stopReason, text) => {
+    renderChat(fakeClient({ messages: [message()], interruptedRuns: [interruptedRun({ stopReason })] }));
+    await loadChat();
+    expect(screen.getByTestId('chat-interrupted').textContent).toContain(text);
+    expect(screen.getByTestId(`resume-run-${RUN_ID}`)).toBeTruthy();
+  });
+
+  it.each([
     ['unreconciled', 'resultado registrado'],
     ['uncertain', 'incierto'],
   ] as const)('explains why a %s run cannot continue', async (resumeBlocked, text) => {
