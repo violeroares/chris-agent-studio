@@ -11,6 +11,7 @@ import {
   CORE_HOST_PING_TYPE,
   CORE_HOST_PONG_TYPE,
   CORE_HOST_REPLAY_READY_TYPE,
+  CORE_HOST_SHUTDOWN_TYPE,
   type CoreHostControlMessage,
 } from '../shared/ports';
 import { createSecretChannel } from './secrets';
@@ -212,6 +213,12 @@ function start(): void {
       emitReady();
     } else if (data.type === CORE_HOST_REPLAY_READY_TYPE) {
       emitReady();
+    } else if (data.type === CORE_HOST_SHUTDOWN_TYPE) {
+      try {
+        await services?.shutdown(() => driver?.close());
+      } finally {
+        process.exit(0);
+      }
     } else if (data.type === CORE_HOST_PING_TYPE) {
       // H03 liveness probe: answer on the control channel (never on the
       // bridge). A blocked event loop cannot answer; main then restarts this

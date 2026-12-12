@@ -5,11 +5,13 @@ interface ConversationDialogProps {
   readonly action: 'rename' | 'delete';
   readonly title: string;
   readonly generating: boolean;
+  /** Operations of the conversation whose result is unknown and not yet reviewed. */
+  readonly uncertain?: number;
   readonly onClose: () => void;
   readonly onSubmit: (title: string) => Promise<void>;
 }
 
-export function ConversationDialog({ action, title, generating, onClose, onSubmit }: ConversationDialogProps) {
+export function ConversationDialog({ action, title, generating, uncertain = 0, onClose, onSubmit }: ConversationDialogProps) {
   const { t } = useTranslation();
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -84,6 +86,9 @@ export function ConversationDialog({ action, title, generating, onClose, onSubmi
               <input ref={input} className="txt" value={value} maxLength={200} disabled={busy}
                 data-testid="conversation-rename-input" onChange={(event) => setValue(event.currentTarget.value)} />
             </label>
+          )}
+          {destructive && uncertain > 0 && (
+            <p data-testid="conversation-delete-uncertain">{t('deleteUncertainNote', { count: uncertain })}</p>
           )}
           {failed && <p role="alert">{t(destructive ? 'conversationDeleteFailed' : 'conversationRenameFailed')}</p>}
         </div>

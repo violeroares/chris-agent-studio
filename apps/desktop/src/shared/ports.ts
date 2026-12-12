@@ -19,6 +19,8 @@ export const WINDOW_SET_ZOOM_CHANNEL = 'cas:window-set-zoom';
 
 export const CORE_HOST_NAME = 'cas-core-host';
 export const CORE_HOST_ATTACH_TYPE = 'attach';
+/** Main asks the Core Host to store what it knows, stop what it started and exit. */
+export const CORE_HOST_SHUTDOWN_TYPE = 'shutdown';
 export const CORE_HOST_REPLAY_READY_TYPE = 'replay-ready';
 /**
  * Core Host liveness probe (H03 audit): main pings a surviving child over the
@@ -75,7 +77,12 @@ export interface CoreHostPongData {
   readonly attempt: number;
 }
 
+export interface CoreHostShutdownData {
+  readonly type: typeof CORE_HOST_SHUTDOWN_TYPE;
+}
+
 export type CoreHostControlMessage =
+  | CoreHostShutdownData
   | CoreHostAttachData
   | CoreHostReplayReadyData
   | CoreHostPingData

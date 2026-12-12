@@ -27,6 +27,7 @@ import {
   CORE_HOST_PING_TYPE,
   CORE_HOST_PONG_TYPE,
   CORE_HOST_REPLAY_READY_TYPE,
+  CORE_HOST_SHUTDOWN_TYPE,
   WINDOW_SET_CHROME_CHANNEL,
   WINDOW_SET_ZOOM_CHANNEL,
 } from '../shared/ports';
@@ -103,6 +104,8 @@ interface UtilityChild {
  * (15 s) so every reconnect resolves inside the handshake.
  */
 const CORE_HOST_PROBE_TIMEOUT_MS = 5_000;
+/** How long quitting waits for the Core Host to store its work and stop what it started. */
+const CORE_HOST_SHUTDOWN_TIMEOUT_MS = 5_000;
 
 let mainWindow: BrowserWindow | null = null;
 let coreHost: UtilityChild | null = null;
@@ -115,6 +118,7 @@ let secretBrokerPort: MainPort | null = null;
 let disposeSecretBrokerFn: (() => void) | null = null;
 const transportSession = createTransportSessionState();
 let chromeThemePreference: ThemePreference = 'light';
+let quit: 'running' | 'stopping' | 'stopped' = 'running';
 
 // R1-D7 / ADR-019: the SecretBroker is the only consumer of safeStorage, and
 // only through the async API (the sync methods are deprecated, removed in
@@ -425,6 +429,24 @@ function killCoreHost(): void {
   child?.kill();
 }
 
+/**
+ * Quitting: the Core Host stores what it knows, ends the processes it started and exits. One that
+ * does not answer in time is killed, which is the same as a crash for the next start.
+ */
+async function stopCoreHost(): Promise<void> {
+  const child = coreHost;
+  if (child === null) return;
+  detachCoreHostExitListener();
+  let timer: NodeJS.Timeout | undefined;
+  await new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, CORE_HOST_SHUTDOWN_TIMEOUT_MS);
+    child.on('exit', () => resolve());
+    child.postMessage({ type: CORE_HOST_SHUTDOWN_TYPE });
+  });
+  clearTimeout(timer);
+  killCoreHost();
+}
+
 function disposeRendererPort(): void {
   if (rendererPort !== null) {
     if (rendererPortListener !== null) {
@@ -501,6 +523,10 @@ async function attachRendererPort(event: Electron.IpcMainInvokeEvent, attempt: n
   }
   if (!isCurrent()) {
     throw new Error('bridge attach superseded');
+  }
+  // Nothing is started again while the app is closing.
+  if (quit !== 'running') {
+    throw new Error('bridge attach rejected: the app is closing');
   }
   startCoreHost();
   const sessionId = beginSession(transportSession);
@@ -603,7 +629,8 @@ function createWindow(): void {
   });
   mainWindow.on('closed', () => {
     mainWindow = null;
-    killCoreHost();
+    // The Core Host stays: quitting, which follows, lets it close in order.
+    disposeRendererPort();
   });
 }
 
@@ -643,6 +670,13 @@ app.on('window-all-closed', () => {
   app.quit();
 });
 
-app.on('before-quit', () => {
-  killCoreHost();
+app.on('before-quit', (event) => {
+  if (quit === 'stopped') return;
+  event.preventDefault();
+  if (quit === 'stopping') return;
+  quit = 'stopping';
+  void stopCoreHost().finally(() => {
+    quit = 'stopped';
+    app.quit();
+  });
 });

@@ -5,8 +5,11 @@ import { i18n, initI18n } from '@cas/ui';
 import type { ModelRef, ThreadSummary } from '@cas/protocol';
 import { SearchModal, type SearchModalProps } from './SearchModal';
 
+/** One clock reading: conversations of the same age must not be ordered by when each was built. */
+const NOW = Date.now();
+
 function ago(minutes: number): string {
-  return new Date(Date.now() - minutes * 60_000).toISOString();
+  return new Date(NOW - minutes * 60_000).toISOString();
 }
 
 let counter = 0;

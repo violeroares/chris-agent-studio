@@ -539,6 +539,8 @@ export class RunEngine {
     if (
       !(error instanceof DomainError) ||
       error.code !== 'CONTEXT_OVERFLOW' ||
+      // The summary that did not fit is not recovered by asking for it again.
+      error.details?.['cause'] === 'summary_truncated' ||
       record.text.length + record.reasoning.length !== shownBefore ||
       record.pendingCalls.length > 0 ||
       record.controller.signal.aborted

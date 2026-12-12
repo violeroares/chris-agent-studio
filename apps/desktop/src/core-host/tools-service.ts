@@ -359,7 +359,11 @@ export function createToolsService(options: ToolsServiceOptions) {
     recover,
     checkpoints: checkpointRepo,
     dispose: async (): Promise<void> => {
-      host.dispose();
+      try {
+        host.dispose();
+      } catch {
+        // With the store already closed, waiting approvals are settled by the next start.
+      }
       await supervisor.dispose();
     },
     /** Test seam: remove snapshot files. */

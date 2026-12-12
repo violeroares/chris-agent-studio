@@ -81,6 +81,8 @@ export interface ConversationRuntimeOptions {
   readonly shutdownSignal?: AbortSignal;
   readonly partialFlushMs?: number;
   readonly cancelGraceMs?: number;
+  /** How often a cancellation that could not be saved is tried again. */
+  readonly cancelRetryMs?: number;
   /** Compaction persistence; without it the history is never compacted. */
   readonly compactions?: CompactionStorePort;
   /** Instructions and memory that shape each thread's context. */
@@ -201,6 +203,10 @@ export class ConversationRuntime {
   /** Conversations where a cancelled operation has not confirmed it ended, by run. */
   private readonly lingering = new Map<string, string>();
   private readonly cancelGraceMs: number;
+  private readonly cancelRetryMs: number;
+  /** Runs the user cancelled whose cancellation the store has not taken yet. */
+  private readonly unsavedCancels = new Set<string>();
+  private cancelRetryTimer: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
 
   constructor(options: ConversationRuntimeOptions) {
@@ -217,6 +223,7 @@ export class ConversationRuntime {
     this.partialFlushMs = options.partialFlushMs ?? DEFAULT_PARTIAL_FLUSH_MS;
     this.tools = options.tools ?? null;
     this.cancelGraceMs = options.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS;
+    this.cancelRetryMs = options.cancelRetryMs ?? 1_000;
     this.transcripts = options.transcripts ?? new InMemoryTranscript();
     this.context = new ContextManager({
       messages: options.messages,
@@ -928,6 +935,7 @@ export class ConversationRuntime {
       });
     } catch {
       persistenceUnconfirmed = true;
+      if (intended === 'cancelled') this.rememberCancel(record.runId);
       this.logger.log('error', 'terminal compensation failed; store left unconfirmed', {
         runId: record.runId,
       });
@@ -980,6 +988,7 @@ export class ConversationRuntime {
           this.transcripts.setStopReason(record.runId, 'cancel_requested');
         } catch {
           this.logger.log('error', 'cancellation could not be saved', { runId: record.runId });
+          this.rememberCancel(record.runId);
         }
         // The conversation stays taken while that operation can still change something.
         this.awaitTool(record);
@@ -1007,6 +1016,52 @@ export class ConversationRuntime {
       return this.runs.get(runId) ?? run;
     }
     return run;
+  }
+
+  /**
+   * Until the store takes it, a run cancelled here would come back after a restart as one to be
+   * continued. It is saved as soon as the store works again, and on closing.
+   */
+  private rememberCancel(runId: string): void {
+    this.unsavedCancels.add(runId);
+    this.cancelRetryTimer ??= setInterval(() => this.saveCancels(), this.cancelRetryMs);
+  }
+
+  private saveCancels(): void {
+    for (const runId of [...this.unsavedCancels]) {
+      try {
+        const status = this.runs.get(runId)?.status;
+        // A run that reached an end already says what happened to it.
+        if (status === 'queued' || status === 'streaming') {
+          this.transcripts.setStopReason(runId, 'cancel_requested');
+          // Nothing drives it any more, so nothing else would give it its end.
+          if (!this.disposed && !this.activeRuns.has(runId)) this.closeCancelled(runId);
+        }
+        this.unsavedCancels.delete(runId);
+      } catch {
+        this.logger.log('error', 'cancellation still could not be saved', { runId });
+      }
+    }
+    if (this.unsavedCancels.size === 0) this.stopSavingCancels();
+  }
+
+  private closeCancelled(runId: string): void {
+    const run = this.runs.get(runId);
+    if (run === null) return;
+    const endedAt = this.clock.now();
+    this.uow.transaction(() => {
+      this.runs.markCancelled(runId, endedAt);
+      this.transcripts.setStopReason(runId, this.lingering.get(run.threadId) === runId ? 'cancel_unconfirmed' : null);
+      for (const step of this.runSteps.listByRun(runId)) {
+        if (step.status === 'running') this.runSteps.close(step.id, 'failed', endedAt);
+      }
+    });
+    this.emitRunState(runId, run.threadId, 'cancelled', endedAt);
+  }
+
+  private stopSavingCancels(): void {
+    if (this.cancelRetryTimer !== null) clearInterval(this.cancelRetryTimer);
+    this.cancelRetryTimer = null;
   }
 
   private awaitTool(record: ActiveRunRecord): void {
@@ -1238,9 +1293,54 @@ export class ConversationRuntime {
     this.runs.markDiscarded(runId, this.clock.now());
   }
 
-  /** Cancels every in-flight run and refuses further use (app shutdown). */
+  /**
+   * The app is closing. What is known is stored first and the store is closed, so that nothing
+   * stopped afterwards can record a result it did not see: the next start reads it as after a
+   * crash, with what was running left uncertain.
+   */
+  shutdown(closeStorage: () => void): void {
+    this.disposed = true;
+    this.saveCancels();
+    this.stopSavingCancels();
+    const records = [...this.activeRuns.values()];
+    for (const record of records) {
+      if (!record.finalized) {
+        const endedAt = this.clock.now();
+        try {
+          this.uow.transaction(() => {
+            // A cancellation still waiting for its operation was saved as such: what it had said
+            // is kept, and recovery closes it.
+            if (record.cancelRequested) {
+              this.appendPartial(record, 'cancelled');
+              this.engine.flushPartial(record);
+              return;
+            }
+            this.appendPartial(record, 'incomplete');
+            this.runs.markInterrupted(record.runId, endedAt, 'app_restart');
+            if (record.usage !== null) this.transcripts.setUsage(record.runId, record.usage);
+            this.engine.flushPartial(record);
+            if (record.stepId !== null) this.runSteps.close(record.stepId, 'failed', endedAt);
+          });
+        } catch {
+          this.logger.log('error', 'run could not be saved on closing', { runId: record.runId });
+        }
+      }
+      record.finalized = true;
+      if (record.cancelTimer !== null) clearTimeout(record.cancelTimer);
+      record.cancelTimer = null;
+    }
+    closeStorage();
+    for (const record of records) {
+      record.cancelRequested = true;
+      record.controller.abort();
+    }
+    this.activeRuns.clear();
+  }
+
+  /** Cancels every in-flight run and refuses further use. */
   dispose(): void {
     this.disposed = true;
+    this.stopSavingCancels();
     for (const record of [...this.activeRuns.values()]) {
       if (!record.finalized) {
         record.cancelRequested = true;

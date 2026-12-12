@@ -25,7 +25,7 @@ export const useTool = (id: string, name: string, args: unknown): ModelEvent[] =
   { type: 'stop', reason: 'tool_use' },
 ];
 
-export async function setup(options: { confirmWrite?: boolean; script?: Step[]; cancelGraceMs?: number; contextWindow?: number; summary?: string; maxTranscriptChars?: number; sleep?: (ms: number, signal: AbortSignal) => Promise<void> } = {}) {
+export async function setup(options: { confirmWrite?: boolean; script?: Step[]; cancelGraceMs?: number; cancelRetryMs?: number; contextWindow?: number; summary?: string; maxTranscriptChars?: number; sleep?: (ms: number, signal: AbortSignal) => Promise<void> } = {}) {
   const driver: SqlDriver = await createSqlDriver({ path: ':memory:' });
   migrate(driver);
   const dataDir = tempDir('cas-r3-data-');
@@ -60,6 +60,7 @@ export async function setup(options: { confirmWrite?: boolean; script?: Step[]; 
   });
   const create = (): CoreHostServices => createCoreHostServices({
     ...(options.cancelGraceMs === undefined ? {} : { cancelGraceMs: options.cancelGraceMs }),
+    ...(options.cancelRetryMs === undefined ? {} : { cancelRetryMs: options.cancelRetryMs }),
     ...(options.maxTranscriptChars === undefined ? {} : { maxTranscriptChars: options.maxTranscriptChars }),
     driver,
     retry: {

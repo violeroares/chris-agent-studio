@@ -435,3 +435,18 @@ Límites de la garantía:
 - La atribución es por carpeta y grupo de herramientas, y es amplia: puede omitir respuestas que no citaban nada sensible.
 
 Consecuencias: tras actualizar, las conversaciones que usaron herramientas dejan de aportar sus respuestas anteriores al contexto, y las memorias derivadas de ellas dejan de enviarse. La interfaz no lo señala.
+
+### ADR-075 — Cierre ordenado y cancelaciones sin guardar (R3.1, endurecimiento)
+
+Contexto: el Core Host se mataba sin avisar. No terminaba los procesos que había lanzado, y una cancelación cuyo guardado fallaba podía volver tras reiniciar como ejecución reanudable.
+
+Decisión:
+- Al salir —incluido cerrar la ventana— `main` pide al Core Host que cierre (mensaje de control `shutdown`) y espera hasta 5 s antes de matarlo.
+- El cierre guarda primero lo que sabe (cancelaciones pendientes; las ejecuciones en curso como `interrupted` / `app_restart`, con su texto parcial), **cierra la base** y solo entonces aborta y termina los procesos (`taskkill /T`). Nada de lo detenido puede registrar un resultado que no vio: el siguiente arranque lo trata como tras una caída (herramientas sin resultado: reconciliadas o inciertas).
+- Una cancelación que no se pudo guardar se reintenta cada segundo y al cerrar. Mientras nada se pueda escribir, la conversación sigue ocupada.
+
+Límites:
+- Si la base no admite escrituras hasta que el proceso muere, la cancelación se pierde y la ejecución vuelve como interrumpida.
+- La compactación preventiva que falla por un resumen truncado solo se registra: mientras la petición quepa, cada turno puede volver a intentarlo (2 peticiones).
+- Si Windows apaga o mata la app, o el cierre tarda más de 5 s, es una caída.
+- N2 no cambia: `taskkill /T` no alcanza procesos desacoplados (PV-16). No hay Job Object ni N3.

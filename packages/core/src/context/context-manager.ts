@@ -45,6 +45,8 @@ const MEMORY_TOKENS_UNKNOWN_WINDOW = 2_000;
 const ASSUMED_SUMMARIZER_WINDOW = 8_192;
 /** Room for reasoning models, whose thinking counts against the output limit. */
 const MAX_SUMMARY_OUTPUT_TOKENS = 8_192;
+const SHORTER_SUMMARY =
+  'Your previous summary was cut off at the output limit. Write it again much shorter: a brief narrative and only the essential items.';
 /** Conservative characters per token used to cut the transcript in chunks. */
 const CHUNK_CHARS_PER_TOKEN = 2.2;
 const MAX_SUGGESTIONS_PER_COMPACTION = 5;
@@ -760,36 +762,23 @@ export class ContextManager {
     for (const transcript of chunks.filter((text) => text !== '')) {
       const earlier =
         summary === null ? '' : `Previous summary:\n${renderSummary(summary).slice(0, previousCap)}\n\n`;
-      let reply = '';
-      let ended: string | null = null;
-      input.onInference?.();
-      try {
-        for await (const event of input.model.provider.stream(
-          {
-            model: input.model.modelRef.modelId,
-            messages: [
-              textMessage('system', SUMMARIZER_INSTRUCTIONS),
-              textMessage('user', `${earlier}Conversation to summarize:\n${transcript}`),
-            ],
-            maxOutputTokens: output,
-          },
-          input.signal,
-        )) {
-          if (event.type === 'text_delta') {
-            reply += event.text;
-          } else if (event.type === 'stop') {
-            ended = event.reason;
-          }
-        }
-      } catch (error) {
-        throw transportFailure(error);
+      const request = `${earlier}Conversation to summarize:\n${transcript}`;
+      let answer = await this.askSummary(input, SUMMARIZER_INSTRUCTIONS, request, output);
+      // Cut at its output limit: asked once more for a shorter one. Half a summary never replaces history.
+      if (answer.ended === 'max_tokens') {
+        answer = await this.askSummary(input, `${SUMMARIZER_INSTRUCTIONS}\n${SHORTER_SUMMARY}`, request, output);
       }
-      if (input.signal.aborted) {
-        throw cancelled();
-      }
+      const { reply, ended } = answer;
       // Only a finished summary may replace history.
       if (ended === null) {
         throw new DomainError('PROVIDER_UNAVAILABLE', 'the summary was cut before its end');
+      }
+      if (ended === 'max_tokens') {
+        // The history is intact: the run pauses as for a context that does not fit, and can be continued.
+        throw new DomainError('CONTEXT_OVERFLOW', 'the summary does not fit the output limit of the model', {
+          retryable: false,
+          details: { cause: 'summary_truncated' },
+        });
       }
       if (ended !== 'end_turn') {
         throw new DomainError('PROVIDER_UNAVAILABLE', 'the summary was not finished', { retryable: false });
@@ -801,6 +790,40 @@ export class ContextManager {
       summary = summary === null ? next : mergeSummaries(summary, next);
     }
     return summary!;
+  }
+
+  /** One request to the summarizer: what it said and why it stopped, null if it never said. */
+  private async askSummary(
+    input: CompactInput,
+    instructions: string,
+    request: string,
+    maxOutputTokens: number,
+  ): Promise<{ reply: string; ended: string | null }> {
+    let reply = '';
+    let ended: string | null = null;
+    input.onInference?.();
+    try {
+      for await (const event of input.model.provider.stream(
+        {
+          model: input.model.modelRef.modelId,
+          messages: [textMessage('system', instructions), textMessage('user', request)],
+          maxOutputTokens,
+        },
+        input.signal,
+      )) {
+        if (event.type === 'text_delta') {
+          reply += event.text;
+        } else if (event.type === 'stop') {
+          ended = event.reason;
+        }
+      }
+    } catch (error) {
+      throw transportFailure(error);
+    }
+    if (input.signal.aborted) {
+      throw cancelled();
+    }
+    return { reply, ended };
   }
 
   /** R2-D6: decisions and constraints of a project become memory proposals. */

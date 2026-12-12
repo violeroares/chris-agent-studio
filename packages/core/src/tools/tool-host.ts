@@ -828,7 +828,12 @@ export class ToolHost {
         resolve();
       };
       const onAbort = (): void => {
-        this.approvals.cancel(approval.id);
+        // A listener that throws would take the process down: on closing, the store is gone.
+        try {
+          this.approvals.cancel(approval.id);
+        } catch {
+          // The next start cancels the approvals left pending.
+        }
         settle();
       };
       timer = setTimeout(() => {

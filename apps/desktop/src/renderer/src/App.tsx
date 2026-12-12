@@ -21,6 +21,8 @@ import {
   THREADS_CREATE_METHOD,
   threadsAssignResultSchema,
   THREADS_DELETE_METHOD,
+  JOURNAL_LIST_METHOD,
+  journalListResultSchema,
   THREADS_LIST_METHOD,
   THREADS_RENAME_METHOD,
   THREADS_SEARCH_METHOD,
@@ -247,6 +249,8 @@ export function App() {
   const centerRef = useRef<HTMLDivElement | null>(null);
   const [conversationDialog, setConversationDialog] = useState<'rename' | 'delete' | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  // Asked when deleting is offered: the warning must not disappear with the conversation.
+  const [uncertainCount, setUncertainCount] = useState({ threadId: '', count: 0 });
 
   // Language preference drives i18n (default: auto, follows Windows).
   useEffect(() => {
@@ -860,6 +864,24 @@ export function App() {
     setActionError(null);
     await refreshThreads();
   }, [activeThread, client, conversationDialog, refreshThreads]);
+
+  useEffect(() => {
+    if (client === null || conversationDialog !== 'delete' || activeThread === null) return undefined;
+    let cancelled = false;
+    const threadId = activeThread.id;
+    void client.request(JOURNAL_LIST_METHOD, { threadId, uncertainOnly: true, limit: 500 }).then(
+      (result) => {
+        const parsed = journalListResultSchema.safeParse(result);
+        if (!cancelled && parsed.success) setUncertainCount({ threadId, count: parsed.data.entries.length });
+      },
+      // Without the count the dialog still says what deleting does; the operations stay listed.
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+      setUncertainCount({ threadId: '', count: 0 });
+    };
+  }, [activeThread, client, conversationDialog]);
 
   const sidebarState = resolveSidebarState(narrow, overlayOpen, sidebarCollapsed);
 
@@ -1675,6 +1697,7 @@ export function App() {
             action={conversationDialog}
             title={activeThread.title}
             generating={conversationGenerating}
+            uncertain={uncertainCount.threadId === activeThread.id ? uncertainCount.count : 0}
             onClose={() => setConversationDialog(null)}
             onSubmit={submitConversationAction}
           />

@@ -138,6 +138,7 @@ export interface CoreHostServicesOptions {
   readonly clock?: ClockPort;
   /** Aborting it cancels every in-flight run (app shutdown). */
   readonly shutdownSignal?: AbortSignal;
+  readonly cancelRetryMs?: number;
   /** Test seam (R1-D14); production builds OpenAI-compatible adapters. */
   readonly providerFactory?: ProviderFactory;
   /** Native folder dialog (main). Without it no folder can be granted. */
@@ -159,6 +160,8 @@ export interface CoreHostServices {
   readonly runtime: ConversationRuntime;
   readonly handlers: Record<string, RequestHandler>;
   readonly dispose: () => void;
+  /** Orderly close: `closeStorage` is called once what is known has been stored. */
+  readonly shutdown: (closeStorage: () => void) => Promise<void>;
   /** Startup recovery of tool calls, approvals and the operation journal. */
   readonly recoverTools: () => Promise<void>;
 }
@@ -239,6 +242,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     ...(options.cancelGraceMs === undefined ? {} : { cancelGraceMs: options.cancelGraceMs }),
     ...(options.maxTranscriptChars === undefined ? {} : { maxTranscriptChars: options.maxTranscriptChars }),
     ...(options.retry === undefined ? {} : { retry: options.retry }),
+    ...(options.cancelRetryMs === undefined ? {} : { cancelRetryMs: options.cancelRetryMs }),
     threads: threadsRepo,
     messages: messagesRepo,
     runs: runsRepo,
@@ -539,6 +543,11 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
         void toolsService.dispose().catch(() => undefined);
       }
       bus.clear();
+    },
+    shutdown: async (closeStorage) => {
+      bus.clear();
+      runtime.shutdown(closeStorage);
+      await toolsService?.dispose().catch(() => undefined);
     },
     recoverTools: async () => {
       if (toolsService !== null) {
