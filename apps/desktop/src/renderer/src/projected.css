@@ -1002,6 +1002,9 @@ dialog.dlg::backdrop {
 .perm-grid {
   grid-template-columns: minmax(180px, 1.4fr) repeat(3, minmax(120px, 1fr));
 }
+.perm-grid.effective {
+  grid-template-columns: minmax(180px, 1.4fr) repeat(4, minmax(110px, 1fr));
+}
 .data-table {
   width: 100%;
   border-collapse: collapse;

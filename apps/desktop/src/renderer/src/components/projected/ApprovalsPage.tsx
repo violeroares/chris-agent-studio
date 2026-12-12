@@ -18,29 +18,14 @@ import {
   type ProjectDTO,
   type RestoreReport,
 } from '@cas/protocol';
-import { Icon, type IconName } from '../icons';
+import { Icon } from '../icons';
 import { SectionTabs } from '../SectionTabs';
 import { ApprovalCard, describePattern } from '../tools/ApprovalCard';
 import { localizeView } from '../tools/localize-view';
 import { useApprovals, type ToolsClient } from '../tools/data';
-import { errorText, useProjects, useRemote } from '../workspace/data';
-import { EmptyState, Note, ProjectedDialog, SelectSoon } from './ui';
-
-/** Rows of the permission matrix (prototype `.perm-grid`); the matrix stays a projection in R3. */
-const MATRIX: readonly (readonly [string, IconName])[] = [
-  ['v24_permRead', 'folder'],
-  ['v24_permWrite', 'folder'],
-  ['v24_permOutside', 'folder'],
-  ['v24_permCommands', 'terminal'],
-  ['v24_permInternet', 'globe'],
-  ['v24_permGitRead', 'branch'],
-  ['v24_permGitWrite', 'branch'],
-  ['v24_permDestructive', 'alert'],
-  ['v24_permBrowser', 'app'],
-  ['v24_permComputer', 'cursor'],
-  ['v24_permConnector', 'plug'],
-];
-const NA_OPTION = '—';
+import { errorText, useAgents, useProjects, useRemote } from '../workspace/data';
+import { PermissionSettings } from '../permissions/PermissionSettings';
+import { EmptyState, Note, ProjectedDialog } from './ui';
 
 const NO_PARAMS = {};
 const UNCERTAIN_PARAMS = { uncertainOnly: true, limit: 100 };
@@ -246,38 +231,11 @@ function Folders({ client, projects, reload }: { client: ToolsClient | null; pro
 }
 
 function Matrix({ client }: { client: ToolsClient | null }) {
-  const { t } = useTranslation();
   const projects = useProjects(client);
+  const agents = useAgents(client);
   return (
     <>
-      <p className="muted">{t('v24_matrixIntro')}</p>
-      <div className="table-scroll">
-        <div className="grid-table perm-grid" data-testid="permission-matrix">
-          <div className="hd">{t('v24_actionOrTool')}</div>
-          <div className="hd">{t('projectedGlobal')}</div>
-          <div className="hd">
-            <SelectSoon label="wsProject" value="wsProject" />
-          </div>
-          <div className="hd">
-            <SelectSoon label="wsAgent" value="wsAgent" />
-          </div>
-          {MATRIX.map(([name, icon]) => (
-            <div className="perm-row" key={name}>
-              <div>
-                <Icon name={icon} size="sm" />
-                {t(name)}
-              </div>
-              {['projectedGlobal', 'wsProject', 'wsAgent'].map((level) => (
-                <div key={level}>
-                  <select className="sel" aria-label={`${t(name)} · ${t(level)}`} disabled>
-                    <option>{NA_OPTION}</option>
-                  </select>
-                </div>
-              ))}
-            </div>
-          ))}
-        </div>
-      </div>
+      <PermissionSettings client={client} projects={projects.data?.projects ?? []} agents={agents.data?.agents ?? []} />
       <Folders client={client} projects={projects.data?.projects ?? []} reload={projects.reload} />
     </>
   );
@@ -420,10 +378,6 @@ export function ApprovalsPage({ client, openSettings }: { client: ToolsClient | 
           <p>{t('v24_approvalsIntro')}</p>
         </div>
         <div className="acts">
-          <span className="note">
-            <Icon name="shield" size="xs" />
-            {t('v24_permissionMode')}
-          </span>
           <button type="button" className="btn sec" onClick={openSettings}>
             <Icon name="sliders" size="sm" />
             {t('v24_adjust')}

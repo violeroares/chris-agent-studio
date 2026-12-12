@@ -48,6 +48,7 @@ import { runStatusLine } from '../run-activity';
 import { RunStatus } from './RunStatus';
 import { ConversationTools, type ConversationToolsProps } from './WorkspaceControls';
 import { AssignmentPills, ContextRing } from './workspace/composer';
+import { ModePill } from './permissions/ModePill';
 import { useAgents, useContextPlan, useContextRefresh, useProjects } from './workspace/data';
 import { Icon } from './icons';
 import { Menu, type MenuEntry } from './Menu';
@@ -1578,6 +1579,11 @@ export function ChatView({
                 inThread={thread !== null}
                 onAgent={pickAgent}
                 onProject={pickProject}
+              />
+              <ModePill
+                client={client}
+                projectId={thread === null ? draftAssignment.projectId : (thread.projectId ?? null)}
+                agentId={agentId}
               />
               <button
                 type="button"
