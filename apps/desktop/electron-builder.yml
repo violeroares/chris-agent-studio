@@ -6,9 +6,7 @@ appId: dev.chrisagentstudio.desktop
 productName: Chris Agent Studio
 directories:
   output: release
-  # Official Windows icon source (build/icon.ico: byte-for-byte copy of
-  # docs/diseno/recursos-graficos/branding/app/dist/icono-app.ico produced by
-  # tools/scripts/generate-graphics.mjs; HANDOFF-ICON-SYSTEM.md §8).
+  # Official SVGs rendered edge to edge by graphics:generate (R3.1 E9).
   buildResources: build
 asar: true
 # Native modules must live outside the asar archive (Electron cannot load

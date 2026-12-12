@@ -117,12 +117,17 @@ describe('Windows icon distribution (HANDOFF-ICON-SYSTEM §5.6/§8)', () => {
   const officialIco = join(graphicsRoot, ...manifest.distribucion.windows_ico.split('/'));
   const shippedIco = join(repoRoot, 'apps', 'desktop', 'build', 'icon.ico');
 
-  it('apps/desktop/build/icon.ico is byte-identical to the official icon', () => {
-    expect(sha256(readFileSync(shippedIco))).toBe(sha256(readFileSync(officialIco)));
+  it('keeps the approved source and the reviewed edge-to-edge render', () => {
+    expect(sha256(readFileSync(officialIco))).toBe(
+      'e1b3d6fef70e85bc2f992d2f55fdf88a86ebce25d43aac4685796439ee3848ac',
+    );
+    expect(sha256(readFileSync(shippedIco))).toBe(
+      '8fa03d36ea853b5711e8f9735a9204ed1c6660f45c7c9673f024f4dd3a28b224',
+    );
   });
 
   it('contains the required Windows sizes (16-256 px)', () => {
-    const ico = readFileSync(officialIco);
+    const ico = readFileSync(shippedIco);
     expect(ico.readUInt16LE(0)).toBe(0); // reserved
     expect(ico.readUInt16LE(2)).toBe(1); // icon type
     const count = ico.readUInt16LE(4);
@@ -134,6 +139,14 @@ describe('Windows icon distribution (HANDOFF-ICON-SYSTEM §5.6/§8)', () => {
       const width = ico[offset] === 0 ? 256 : ico[offset];
       const height = ico[offset + 1] === 0 ? 256 : ico[offset + 1];
       expect(width).toBe(height);
+      const start = ico.readUInt32LE(offset + 12);
+      const length = ico.readUInt32LE(offset + 8);
+      const png = ico.subarray(start, start + length);
+      expect(png.length).toBe(length);
+      expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+      expect(png.readUInt32BE(16)).toBe(width);
+      expect(png.readUInt32BE(20)).toBe(height);
+      expect(png[25]).toBe(6); // RGBA
       sizes.push(width);
     }
     expect(sizes.sort((a, b) => a - b)).toEqual([16, 20, 24, 32, 40, 48, 64, 256]);

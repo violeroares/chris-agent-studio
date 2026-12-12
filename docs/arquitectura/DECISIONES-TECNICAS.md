@@ -458,3 +458,11 @@ Decisión aprobada por Chris (2026-12-12). El motor vuelve a obtener la oferta a
 Una llamada excluida lleva un identificador sintético único en la solicitud, nombre neutro, argumentos vacíos y resultado de omisión. Se conserva la pareja al convertirla a texto para Anthropic y se mantienen las identidades originales en almacenamiento. La revocación afecta solicitudes futuras y no retira lo transmitido. La oferta no concede permisos ni sustituye la decisión de la política al ejecutar.
 
 Una finalización explícitamente anómala usa el motivo abierto `abnormal_end` de `RunDTO.stopReason` y la columna existente. Un cierre válido sin motivo informado conserva el criterio de PV-26. Continuar manualmente no ejecuta las llamadas interrumpidas ni aprueba otras nuevas.
+
+### ADR-076 — Encuadre del icono de Windows (preparación de E9)
+
+Chris autorizó aprovechar el margen transparente sin rediseñar la marca. Los SVG oficiales llevan una baldosa de 240 unidades centrada en 256. El generador usa `viewBox="8 8 240 240"` en memoria para Windows. Así la baldosa crece un 6,67 % por eje, el máximo sin cortar sus bordes. Se conservan trazos, colores, proporciones y esquinas. El árbol de diseño queda intacto.
+
+El ICO original define el directorio de tamaños. En lugar de copiar sus píxeles, `graphics:generate` y `graphics:check` usan el Electron fijado por el repositorio, sin iniciar Studio, con ventana oculta y perfil temporal. Para 16, 20, 24 y 32 px usan `icono-app-pequeno.svg`, y para 40, 48, 64 y 256 px usan `icono-app.svg`. Se versiona el ICO generado en `apps/desktop/build/icon.ico`. Si cambia el rasterizador, revisar visualmente el resultado antes de actualizar su huella de prueba.
+
+El desarrollo, el ejecutable y las superficies NSIS siguen apuntando al mismo ICO. Tras empaquetar, comprobar el ejecutable y el instalador con `tools/scripts/verify-windows-icons.mjs`. Este ajuste no cambia la identidad de Windows ni la ubicación del perfil.

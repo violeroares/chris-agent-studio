@@ -4,13 +4,13 @@
  *
  *  - apps/desktop/src/renderer/src/components/icons.generated.ts
  *  - apps/desktop/src/renderer/src/components/illustrations.generated.ts
- *  - apps/desktop/build/icon.ico (byte-for-byte copy of the official
- *    Windows icon, path taken from manifest distribucion.windows_ico)
+ *  - apps/desktop/build/icon.ico (official SVGs framed to the Windows tile,
+ *    sizes from manifest distribucion.windows_ico)
  *
  * Source of truth: SVG + manifest.json (HANDOFF-ICON-SYSTEM.md §1). The flow
  * is always SVG + manifest -> generator -> code; generated files are
  * committed and never edited by hand, and the app never reads docs/ at
- * runtime. Node >= 24 only and no added dependencies (HANDOFF §0/§2): the
+ * runtime. The ICO uses the repo's pinned Electron in a temporary profile. The
  * final formatting is applied with the repo's existing Prettier devDep
  * (HANDOFF §2.4 "con Prettier aplicado"), so committed generated files
  * always match `prettier --check` and `graphics:check` byte for byte.
@@ -21,18 +21,18 @@
  * (source SVGs are single-line; collapsing never changes the drawing).
  *
  * Usage:
- *   node tools/scripts/generate-graphics.mjs           generate + copy .ico
+ *   node tools/scripts/generate-graphics.mjs           generate + render .ico
  *   node tools/scripts/generate-graphics.mjs --check   verify committed
  *                                                      artifacts match the
  *                                                      sources (exit 1 on
  *                                                      drift) and that the
- *                                                      .ico copy is byte
- *                                                      identical
+ *                                                      .ico matches the SVGs
  */
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { windowsIcon } from '../../apps/desktop/scripts/render-windows-icon.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const designRoot = join(repoRoot, 'docs', 'diseno');
@@ -357,7 +357,7 @@ async function generate() {
   );
   const icoSource = icoSourcePath(manifest);
   mkdirSync(buildDir, { recursive: true });
-  copyFileSync(icoSource, icoTarget);
+  writeFileSync(icoTarget, windowsIcon(icoSource));
   console.log(
     `[generate-graphics] wrote icons.generated.ts (${modules.iconCount} icons), ` +
       `illustrations.generated.ts (${modules.illustrationCount} illustrations), ` +
@@ -396,10 +396,10 @@ async function check() {
   let sourceHash;
   let targetHash = null;
   try {
-    sourceHash = sha256(readFileSync(icoSource));
+    sourceHash = sha256(windowsIcon(icoSource));
   } catch (cause) {
     fail(
-      `official .ico not found at ${icoSource}: ${cause instanceof Error ? cause.message : String(cause)}`,
+      `could not render Windows icon from ${icoSource}: ${cause instanceof Error ? cause.message : String(cause)}`,
     );
   }
   try {
@@ -412,7 +412,7 @@ async function check() {
   }
   if (targetHash !== null && targetHash !== sourceHash) {
     console.error(
-      `[generate-graphics] CHECK FAIL build/icon.ico: hash ${targetHash} != official ${sourceHash}`,
+      `[generate-graphics] CHECK FAIL build/icon.ico: hash ${targetHash} != rendered ${sourceHash}`,
     );
     drift += 1;
   }
