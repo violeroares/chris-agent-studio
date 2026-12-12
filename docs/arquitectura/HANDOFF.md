@@ -8,7 +8,7 @@ R0 a R3 integradas en `main` (`addb4fd`). En `feat/r3.1-agent-execution-continui
 
 E9 autorizada para integrar, empaquetar sin firma y publicar solo el código tras verificar el paquete. La versión técnica de R3.1 es `0.0.2`, tomada de `apps/desktop/package.json` también por el Core Host. El paquete excluye fuentes y archivos de desarrollo de las dependencias y conserva solo el binario SQLite para la arquitectura Windows de destino. Ejecutar verify:packaged desde esa misma arquitectura. Chris hará la instalación limpia manualmente. No iniciar E10 ni R4 ni tocar `chris-agent-studio-dev`. Las secciones siguientes son históricas y describen el cierre de R0.
 
-E10.2 (rama `fix/r3.1-context-retention`): candidato 0.0.3 para la prueba real con Basalt, sin integrar en `main`. **Pendiente de cierre formal:** la verificación independiente exigida por AGENTS.md, pospuesta por decisión de Chris. Ver `docs/desarrollo/R3.1-PROGRESO.md`.
+E10.2 (versión 0.0.3, preparada en `fix/r3.1-context-retention`): la prueba real con Basalt fue satisfactoria según Chris. **Pendiente de cierre formal:** la verificación independiente exigida por AGENTS.md, pospuesta por decisión de Chris. Ver `docs/desarrollo/R3.1-PROGRESO.md`.
 
 ## 1. Estado actual
 
