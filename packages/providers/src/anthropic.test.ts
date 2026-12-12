@@ -269,14 +269,14 @@ describe('anthropic: errors and cancellation', () => {
   it('rejects non-2xx responses with a typed error carrying the status', async () => {
     const { fetchImpl } = makeFetch({ status: 429, json: { error: 'rate limited' } });
     const provider = new AnthropicProvider({ baseUrl: 'https://fake.local/v1', fetchImpl });
-    await expect(
-      collectEvents(provider.stream(baseRequest, new AbortController().signal)),
-    ).rejects.toSatisfy((error: unknown) => {
-      expect(error).toBeInstanceOf(DomainError);
-      expect((error as DomainError).code).toBe('RATE_LIMITED');
-      expect((error as DomainError).message).toMatch(/429/);
-      return true;
-    });
+    await expect(collectEvents(provider.stream(baseRequest, new AbortController().signal))).rejects.toSatisfy(
+      (error: unknown) => {
+        expect(error).toBeInstanceOf(DomainError);
+        expect((error as DomainError).code).toBe('RATE_LIMITED');
+        expect((error as DomainError).message).toMatch(/429/);
+        return true;
+      },
+    );
   });
 
   it('classifies context-overflow 400s from the error body', async () => {
@@ -295,9 +295,9 @@ describe('anthropic: errors and cancellation', () => {
     const provider = new AnthropicProvider({ baseUrl: 'https://fake.local/v1', fetchImpl });
     const controller = new AbortController();
     controller.abort();
-    await expect(
-      collectEvents(provider.stream(baseRequest, controller.signal)),
-    ).rejects.toMatchObject({ code: 'CANCELLED' });
+    await expect(collectEvents(provider.stream(baseRequest, controller.signal))).rejects.toMatchObject({
+      code: 'CANCELLED',
+    });
     expect(calls).toHaveLength(0);
   });
 
@@ -313,15 +313,15 @@ describe('anthropic: errors and cancellation', () => {
   it('wraps network failures in a retryable CONNECTIVITY error', async () => {
     const { fetchImpl } = makeFetch({ throwNetwork: true });
     const provider = new AnthropicProvider({ baseUrl: 'https://fake.local/v1', fetchImpl });
-    await expect(
-      collectEvents(provider.stream(baseRequest, new AbortController().signal)),
-    ).rejects.toSatisfy((error: unknown) => {
-      expect(error).toBeInstanceOf(DomainError);
-      expect((error as DomainError).code).toBe('CONNECTIVITY');
-      expect((error as DomainError).retryable).toBe(true);
-      expect((error as DomainError).message).toBe('connection to the provider failed');
-      return true;
-    });
+    await expect(collectEvents(provider.stream(baseRequest, new AbortController().signal))).rejects.toSatisfy(
+      (error: unknown) => {
+        expect(error).toBeInstanceOf(DomainError);
+        expect((error as DomainError).code).toBe('CONNECTIVITY');
+        expect((error as DomainError).retryable).toBe(true);
+        expect((error as DomainError).message).toBe('connection to the provider failed');
+        return true;
+      },
+    );
   });
 });
 
@@ -592,4 +592,73 @@ describe('anthropic: contract suite', () => {
       },
     },
   ]);
+});
+/**
+ * R3.1 E1 investigation, simulated transport only (no live call). This records
+ * what the adapter does today with extended thinking and tools; no behavior is
+ * changed until the preservation of signed blocks is approved.
+ */
+describe('anthropic: extended thinking with tools (R3.1 known limitation)', () => {
+  it('does not replay the signed thinking block with the tool_use of the same turn', async () => {
+    const block = (index: number, contentBlock: unknown, deltas: readonly unknown[]) => [
+      evt('content_block_start', { type: 'content_block_start', index, content_block: contentBlock }),
+      ...deltas.map((delta) => evt('content_block_delta', { type: 'content_block_delta', index, delta })),
+      evt('content_block_stop', { type: 'content_block_stop', index }),
+    ];
+    const { fetchImpl, calls } = makeFetch({
+      chunks: [
+        evt('message_start', { type: 'message_start', message: { usage: { input_tokens: 1 } } }),
+        ...block(0, { type: 'thinking', thinking: '', signature: '' }, [
+          { type: 'thinking_delta', thinking: 'need the file' },
+          { type: 'signature_delta', signature: 'fake-signature' },
+        ]),
+        ...block(1, { type: 'tool_use', id: 'toolu_1', name: 'fs__read_file', input: {} }, [
+          { type: 'input_json_delta', partial_json: '{"path":"a.txt"}' },
+        ]),
+        evt('message_delta', {
+          type: 'message_delta',
+          delta: { stop_reason: 'tool_use' },
+          usage: { output_tokens: 1 },
+        }),
+        evt('message_stop', { type: 'message_stop' }),
+      ],
+    });
+    const provider = new AnthropicProvider({ baseUrl: 'https://fake.local/v1', fetchImpl });
+    const thinking: ModelRequest = { ...baseRequest, reasoning: { budgetTokens: 2048 } };
+
+    const events = await collectEvents(provider.stream(thinking, new AbortController().signal));
+    expect(JSON.stringify(events)).not.toContain('fake-signature');
+
+    await collectEvents(
+      provider.stream(
+        {
+          ...thinking,
+          messages: [
+            ...thinking.messages,
+            {
+              role: 'assistant',
+              parts: [
+                { type: 'tool_call', id: 'toolu_1', name: 'fs__read_file', arguments: '{"path":"a.txt"}' },
+              ],
+            },
+            {
+              role: 'tool',
+              parts: [
+                { type: 'tool_result', callId: 'toolu_1', name: 'fs__read_file', text: 'x', isError: false },
+              ],
+            },
+          ],
+        },
+        new AbortController().signal,
+      ),
+    );
+    const body = JSON.parse(calls[1]?.init.body ?? '{}') as {
+      thinking?: unknown;
+      messages: { role: string; content: unknown }[];
+    };
+    expect(body.thinking).toBeDefined();
+    expect(body.messages[1]?.content).toEqual([
+      { type: 'tool_use', id: 'toolu_1', name: 'fs__read_file', input: { path: 'a.txt' } },
+    ]);
+  });
 });

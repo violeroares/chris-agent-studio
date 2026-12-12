@@ -1,14 +1,14 @@
-import { DomainError, isAbortError } from '@cas/protocol';
+import { DomainError, isAbortError, messageText } from '@cas/protocol';
 import type {
   CompactionDTO,
   CompactionSummary,
   ContextPlanDTO,
   MemoryDTO,
-  MessageDTO,
   ModelInfo,
   ModelMessage,
   ModelProvider,
   ModelRef,
+  TranscriptScope,
 } from '@cas/protocol';
 import type { StudioEventBus } from '../event-bus';
 import {
@@ -30,6 +30,8 @@ import {
 } from './budget';
 import { frameSummary, mergeSummaries, parseSummary, renderSummary, SUMMARIZER_INSTRUCTIONS } from './summary';
 import { estimateMessagesTokens, estimateTokens } from './tokens';
+import { buildHistory, historyMessages, scopeAllows, type HistoryBlock } from './history';
+import type { TranscriptPort } from './transcript';
 
 /** Share of the input budget kept verbatim after a compaction. */
 const RECENT_TAIL_RATIO = 0.4;
@@ -43,6 +45,10 @@ const MAX_SUMMARY_OUTPUT_TOKENS = 8_192;
 /** Conservative characters per token used to cut the transcript in chunks. */
 const CHUNK_CHARS_PER_TOKEN = 2.2;
 const MAX_SUGGESTIONS_PER_COMPACTION = 5;
+/** Tool turns that stay word for word when a run is compacted from the inside. */
+const KEPT_TOOL_TURNS = 2;
+/** What the summarizer reads of one tool result or argument document. */
+const SUMMARIZED_PART_CHARS = 4_000;
 
 export interface ContextModel {
   readonly modelRef: ModelRef;
@@ -62,6 +68,8 @@ export interface ContextPlanInput {
    * the budget counts what is really sent.
    */
   readonly tools?: { readonly preamble: string; readonly specTokens: number } | undefined;
+  /** What the provider counted for the last request plus what was added since: a lower bound. */
+  readonly floorInputTokens?: number | undefined;
 }
 
 export interface ContextPlan {
@@ -83,6 +91,8 @@ export interface ContextPlan {
 
 export interface CompactInput extends ContextPlanInput {
   readonly signal: AbortSignal;
+  /** Called before each model call a summary needs. */
+  readonly onInference?: () => void;
   /** Manual request or overflow recovery: compact even below the threshold. */
   readonly force?: boolean;
 }
@@ -94,13 +104,21 @@ export interface ContextManagerOptions {
   readonly sources?: ContextSourcePort | undefined;
   readonly bus: StudioEventBus;
   readonly logger?: LoggerPort;
+  /** Without it the history holds the visible messages only. */
+  readonly transcripts?: Pick<TranscriptPort, 'load'> | undefined;
+  /** The scope a thread is in right now; content from another one is not sent. */
+  readonly scope?: ((threadId: string) => TranscriptScope) | undefined;
 }
+
+const NO_SCOPE: TranscriptScope = { projectId: null, agentId: null, folderIds: [], toolGroups: [] };
 
 interface Assembled {
   readonly sources: ContextSources;
+  /** The compaction in force, or null when there is none usable in this scope. */
   readonly compaction: CompactionDTO | null;
-  /** History not covered by the compaction, cancelled partials excluded. */
-  readonly tail: MessageDTO[];
+  /** History not covered by it; partials of unfinished answers excluded. */
+  readonly blocks: HistoryBlock[];
+  readonly scope: TranscriptScope;
 }
 
 function textMessage(role: ModelMessage['role'], text: string): ModelMessage {
@@ -193,6 +211,95 @@ function cancelled(): DomainError {
   return new DomainError('CANCELLED', 'compaction cancelled', { retryable: false });
 }
 
+function isRequest(block: HistoryBlock): boolean {
+  return block.kind === 'message' && block.messages[0]?.role === 'user';
+}
+
+function blockTokens(block: HistoryBlock): number {
+  return estimateMessagesTokens(block.messages);
+}
+
+function withPending(blocks: readonly HistoryBlock[], pendingText: string | undefined): readonly HistoryBlock[] {
+  return pendingText === undefined
+    ? blocks
+    : [
+        ...blocks,
+        {
+          kind: 'message',
+          messages: [textMessage('user', pendingText)],
+          messageId: null,
+          runId: null,
+          seq: -1,
+          pinned: false,
+          folderIds: [],
+          toolGroups: [],
+        },
+      ];
+}
+
+/**
+ * Where the verbatim tail may start: at a request of the user, or between two turns of a run while
+ * the last ${KEPT_TOOL_TURNS} tool turns stay whole. Never between a call and its result.
+ */
+function cutCandidates(blocks: readonly HistoryBlock[]): number[] {
+  let turnsAfter = 0;
+  const found: number[] = [];
+  for (let index = blocks.length - 1; index > 0; index -= 1) {
+    const block = blocks[index]!;
+    if (block.kind === 'turn') {
+      turnsAfter += 1;
+      const previous = blocks[index - 1]!;
+      if (turnsAfter >= KEPT_TOOL_TURNS && previous.kind === 'turn' && previous.runId === block.runId) {
+        found.push(index);
+      }
+    } else if (isRequest(block) && blocks.slice(0, index).some((earlier) => !earlier.pinned)) {
+      found.push(index);
+    }
+  }
+  return found;
+}
+
+/** The latest valid cut, moved back while what stays still fits `keep`. */
+function cutIndex(blocks: readonly HistoryBlock[], keep: number): number {
+  const candidates = cutCandidates(blocks);
+  let cut = candidates[0] ?? -1;
+  for (const index of candidates.slice(1)) {
+    if (blocks.slice(index).reduce((total, block) => total + blockTokens(block), 0) <= keep) {
+      cut = index;
+    }
+  }
+  return cut;
+}
+
+/** How a cut at `cut` is recorded. */
+function coverage(
+  blocks: readonly HistoryBlock[],
+  cut: number,
+): { coversToMessageId: string; coversRunId?: string; coversToEntrySeq?: number } {
+  const first = blocks[cut]!;
+  if (first.kind === 'turn') {
+    return { coversToMessageId: first.messageId!, coversRunId: first.runId!, coversToEntrySeq: blocks[cut - 1]!.seq };
+  }
+  return { coversToMessageId: blocks.slice(0, cut).findLast((block) => block.kind === 'message')!.messageId! };
+}
+
+/** A message as the summarizer reads it. */
+function transcriptLines(message: ModelMessage): string {
+  const clip = (text: string): string =>
+    text.length > SUMMARIZED_PART_CHARS ? `${text.slice(0, SUMMARIZED_PART_CHARS)}…` : text;
+  let lines = '';
+  for (const part of message.parts) {
+    if (part.type === 'text') {
+      lines += `${message.role}: ${part.text}\n`;
+    } else if (part.type === 'tool_call') {
+      lines += `assistant called ${part.name}(${clip(part.arguments)})\n`;
+    } else {
+      lines += `result of ${part.name}${part.isError ? ' (error)' : ''}: ${clip(part.text)}\n`;
+    }
+  }
+  return lines;
+}
+
 /**
  * Context Manager (CONTRATOS-TECNICOS §7), adapted from E5. The persisted
  * history is the single source and is never modified; the plan is rebuilt
@@ -207,6 +314,8 @@ export class ContextManager {
   private readonly sources: ContextSourcePort;
   private readonly bus: StudioEventBus;
   private readonly logger: LoggerPort;
+  private readonly transcripts: Pick<TranscriptPort, 'load'> | undefined;
+  private readonly scope: (threadId: string) => TranscriptScope;
   private readonly running = new Map<string, Promise<unknown>>();
 
   constructor(options: ContextManagerOptions) {
@@ -215,16 +324,19 @@ export class ContextManager {
     this.sources = options.sources ?? EMPTY_CONTEXT_SOURCES;
     this.bus = options.bus;
     this.logger = options.logger ?? NULL_LOGGER;
+    this.transcripts = options.transcripts;
+    this.scope = options.scope ?? (() => NO_SCOPE);
   }
 
   plan(input: ContextPlanInput): ContextPlan {
-    const { sources, compaction, tail } = this.assemble(input.threadId);
+    const { sources, compaction, blocks } = this.assemble(input.threadId);
     const window = input.model.modelInfo?.contextWindow ?? null;
-    const history = tail.map((message) => textMessage(message.role, message.text));
+    const history = historyMessages(blocks);
     if (input.pendingText !== undefined) {
       history.push(textMessage('user', input.pendingText));
     }
-    const query = input.pendingText ?? tail.findLast((message) => message.role === 'user')?.text ?? '';
+    const lastRequest = blocks.findLast(isRequest)?.messages[0];
+    const query = input.pendingText ?? (lastRequest === undefined ? '' : messageText(lastRequest));
     const instructions = instructionsText(sources);
     const summaryText = compaction === null ? '' : frameSummary(compaction.summary);
     const wantedReservation = planReservation({
@@ -264,7 +376,11 @@ export class ContextManager {
     const conversation = withSummary(history, summaryText);
     const messages = system === '' ? conversation : [textMessage('system', system), ...conversation];
 
-    const inputTokens = inflate(estimateMessagesTokens(messages));
+    // The tool definitions travel outside the messages and count too.
+    const inputTokens = Math.max(
+      inflate(estimateMessagesTokens(messages) + (input.tools?.specTokens ?? 0)),
+      input.floorInputTokens ?? 0,
+    );
     const reservation = planReservation({
       inputTokens,
       contextWindow: window,
@@ -274,7 +390,7 @@ export class ContextManager {
     const wanted = wantedReservation;
     const needsCompaction =
       this.compactions !== undefined &&
-      this.hasOlderTurn(tail, input.pendingText) &&
+      cutCandidates(withPending(blocks, input.pendingText)).length > 0 &&
       exceedsCompactionThreshold({
         inputTokens,
         reservation: wanted ?? DEFAULT_OUTPUT_RESERVATION,
@@ -339,7 +455,7 @@ export class ContextManager {
   }
 
   canCompact(threadId: string, pendingText?: string): boolean {
-    return this.compactions !== undefined && this.hasOlderTurn(this.assemble(threadId).tail, pendingText);
+    return this.compactions !== undefined && cutCandidates(withPending(this.assemble(threadId).blocks, pendingText)).length > 0;
   }
 
   /**
@@ -362,34 +478,23 @@ export class ContextManager {
 
   private assemble(threadId: string): Assembled {
     const sources = this.sources.load(threadId);
-    const compaction = this.compactions?.latest(threadId) ?? null;
+    const scope = this.scope(threadId);
+    const latest = this.compactions?.latest(threadId) ?? null;
+    // A summary built from tool results is only usable where those results could be sent.
+    const compaction = latest === null || latest.scope == null || scopeAllows(latest.scope, scope) ? latest : null;
     const all = this.messages.list(threadId);
     const covered =
       compaction === null ? -1 : all.findIndex((message) => message.id === compaction.coversToMessageId);
-    const tail = all.slice(covered + 1).filter((message) => message.status !== 'cancelled');
-    return { sources, compaction, tail };
-  }
-
-  private hasOlderTurn(tail: readonly MessageDTO[], pendingText: string | undefined): boolean {
-    const lastUser = tail.findLastIndex((message) => message.role === 'user');
-    return pendingText === undefined ? lastUser > 0 : tail.length > 0;
-  }
-
-  /** Index where the verbatim tail starts: a user turn, as old as fits `keep`. */
-  private cutIndex(tail: readonly MessageDTO[], keep: number): number {
-    let cut = tail.findLastIndex((message) => message.role === 'user');
-    let tokens = 0;
-    for (let index = tail.length - 1; index >= 0; index -= 1) {
-      const message = tail[index]!;
-      tokens += estimateTokens(message.text);
-      if (tokens > keep) {
-        break;
-      }
-      if (message.role === 'user' && index < cut) {
-        cut = index;
-      }
-    }
-    return cut;
+    const tail = all.slice(covered + 1).filter((message) => message.status === 'complete');
+    const resumed = compaction?.coversRunId == null || covered < 0 ? undefined : all[covered];
+    const triggers = [resumed, ...tail].flatMap((message) => (message?.role === 'user' ? [message.id] : []));
+    const blocks = buildHistory({
+      messages: tail,
+      transcripts: this.transcripts?.load(threadId, triggers) ?? [],
+      scope,
+      ...(resumed === undefined ? {} : { resume: { trigger: resumed, afterSeq: compaction?.coversToEntrySeq ?? -1 } }),
+    });
+    return { sources, compaction, blocks, scope };
   }
 
   private async runCompaction(input: CompactInput): Promise<CompactionDTO | null> {
@@ -400,35 +505,44 @@ export class ContextManager {
     if (input.signal.aborted) {
       throw cancelled();
     }
-    const before = this.plan(input);
-    const { sources, compaction, tail } = this.assemble(input.threadId);
-    const historyTokens = tail.reduce((total, message) => total + estimateTokens(message.text), 0);
+    const before = this.plan({ ...input, floorInputTokens: undefined });
+    const { sources, compaction, blocks, scope } = this.assemble(input.threadId);
+    const all = withPending(blocks, input.pendingText);
+    const historyTokens = blocks.reduce((total, block) => total + blockTokens(block), 0);
     const budget = before.dto.availableInputTokens ?? historyTokens;
     let keep = Math.floor(budget * RECENT_TAIL_RATIO);
     if (input.force === true) {
       keep = Math.min(keep, Math.floor(historyTokens / 2));
     }
-    const cut = this.cutIndex(tail, keep);
+    const cut = cutIndex(all, keep);
     if (cut <= 0) {
       return null;
     }
-    const old = tail.slice(0, cut);
+    const old = all.slice(0, cut).filter((block) => !block.pinned);
+    if (old.length === 0) {
+      return null;
+    }
     this.bus.emit('compaction.state', { threadId: input.threadId, status: 'started' });
     try {
       const summary = await this.summarize(input, old, compaction?.summary ?? null);
       const replaced = estimateTokens(renderSummary(summary));
       const removed =
-        old.reduce((total, message) => total + estimateTokens(message.text), 0) +
+        old.reduce((total, block) => total + blockTokens(block), 0) +
         (compaction === null ? 0 : estimateTokens(renderSummary(compaction.summary)));
       if (replaced >= removed) {
         this.bus.emit('compaction.state', { threadId: input.threadId, status: 'finished' });
         return null;
       }
       const tokensBefore = before.dto.estimatedInputTokens;
+      const covers = coverage(all, cut);
+      const fromTools = old.some((block) => block.kind === 'turn') || compaction?.scope != null;
+      const folderIds = new Set([...(compaction?.scope?.folderIds ?? []), ...old.flatMap((block) => block.folderIds)]);
+      const toolGroups = new Set([...(compaction?.scope?.toolGroups ?? []), ...old.flatMap((block) => block.toolGroups)]);
       const created = store.create({
         threadId: input.threadId,
-        coversFromMessageId: compaction?.coversFromMessageId ?? old[0]!.id,
-        coversToMessageId: old.at(-1)!.id,
+        coversFromMessageId: compaction?.coversFromMessageId ?? old.find((block) => block.messageId !== null)!.messageId!,
+        ...covers,
+        ...(fromTools ? { scope: { projectId: scope.projectId, agentId: scope.agentId, folderIds: [...folderIds], toolGroups: [...toolGroups] } } : {}),
         summary,
         modelRef: input.model.modelRef,
         tokensBefore,
@@ -455,7 +569,7 @@ export class ContextManager {
   /** Folds the old turns into the summary, one window-sized chunk at a time. */
   private async summarize(
     input: CompactInput,
-    old: readonly MessageDTO[],
+    old: readonly HistoryBlock[],
     previous: CompactionSummary | null,
   ): Promise<CompactionSummary> {
     const window = input.model.modelInfo?.contextWindow ?? ASSUMED_SUMMARIZER_WINDOW;
@@ -466,8 +580,8 @@ export class ContextManager {
 
     const chunks: string[] = [];
     let chunk = '';
-    for (const message of old) {
-      const line = `${message.role}: ${message.text}\n`;
+    for (const message of historyMessages(old)) {
+      const line = transcriptLines(message);
       for (let start = 0; start < line.length; start += chunkChars) {
         const piece = line.slice(start, start + chunkChars);
         if (chunk.length + piece.length > chunkChars) {
@@ -484,6 +598,7 @@ export class ContextManager {
       const earlier =
         summary === null ? '' : `Previous summary:\n${renderSummary(summary).slice(0, previousCap)}\n\n`;
       let reply = '';
+      input.onInference?.();
       for await (const event of input.model.provider.stream(
         {
           model: input.model.modelRef.modelId,

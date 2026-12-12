@@ -7,6 +7,7 @@ import {
   type ThreadSummary,
 } from '@cas/protocol';
 import type { SqlDriver } from './driver';
+import { withTransaction } from './transaction';
 import { escapeLike, toIso } from './row-helpers';
 
 interface ThreadRow {
@@ -166,11 +167,18 @@ LIMIT ?`;
   /** Soft delete: marks the thread invisible without removing its rows. */
   delete(threadId: string): void {
     const now = Date.now();
-    this.driver.run('UPDATE threads SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL', [
-      now,
-      now,
-      threadId,
-    ]);
+    withTransaction(this.driver, () => {
+      this.driver.run('UPDATE threads SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL', [
+        now,
+        now,
+        threadId,
+      ]);
+      // Cascades do not fire on a soft delete: content read by tools is removed explicitly
+      // (R3.1-DISENO §2), including summaries built from it. SQLite pages, the WAL and earlier
+      // copies may still hold it.
+      this.driver.run('DELETE FROM run_entries WHERE thread_id = ?', [threadId]);
+      this.driver.run('DELETE FROM compactions WHERE thread_id = ? AND scope_json IS NOT NULL', [threadId]);
+    });
   }
 
   /** Bumps `updated_at` so the thread resurfaces in the list ordering. */

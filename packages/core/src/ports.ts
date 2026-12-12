@@ -21,6 +21,7 @@ import type {
   ThreadMode,
   ThreadSummary,
   TokenCountKind,
+  TranscriptScope,
 } from '@cas/protocol';
 
 /**
@@ -120,7 +121,7 @@ export interface RunStorePort {
   markCompleted(runId: string, at: number, usage: RunUsage | null): void;
   markCancelled(runId: string, at: number): void;
   markFailed(runId: string, at: number, error: DomainErrorDTO): void;
-  markInterrupted(runId: string, at?: number): void;
+  markInterrupted(runId: string, at?: number, reason?: string, detail?: string): void;
   markDiscarded(runId: string, at?: number): void;
   /** Startup recovery: queued/streaming runs become interrupted. */
   markActiveRunsInterrupted(at?: number): string[];
@@ -148,6 +149,11 @@ export interface CompactionCreatePortInput {
   readonly modelRef: ModelRef;
   readonly tokensBefore: number;
   readonly tokensAfter: number;
+  /** Set when the cut falls inside a run. */
+  readonly coversRunId?: string | null;
+  readonly coversToEntrySeq?: number | null;
+  /** Set when the summary was built from tool results. */
+  readonly scope?: TranscriptScope | null;
 }
 
 export interface CompactionStorePort {

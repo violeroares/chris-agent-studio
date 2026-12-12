@@ -115,6 +115,9 @@ export interface ToolCallCreateInput {
   readonly errorCode?: ToolErrorCode | null;
   readonly resultText?: string | null;
   readonly endedAt?: number | null;
+  /** Model turn that asked for the call, and hash of tool plus arguments (R3.1). */
+  readonly turn?: number;
+  readonly callKey?: string;
 }
 
 export interface ToolCallUpdate {
@@ -137,8 +140,8 @@ export class ToolCallRepository {
     const next = this.driver.get<{ next: number }>('SELECT COALESCE(MAX(seq), -1) + 1 AS next FROM tool_calls WHERE run_id = ?', [input.runId]);
     this.driver.run(
       `INSERT INTO tool_calls (id, run_id, thread_id, seq, provider_call_id, tool_name, tool_version, trust_level, effects_json,
-         status, input_summary, result_text, error_code, started_at, ended_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         status, input_summary, result_text, error_code, started_at, ended_at, turn, call_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         input.runId,
@@ -155,6 +158,8 @@ export class ToolCallRepository {
         input.errorCode ?? null,
         now,
         input.endedAt ?? null,
+        input.turn ?? null,
+        input.callKey ?? null,
       ],
     );
     return this.require(id);
@@ -198,6 +203,7 @@ export class ToolCallRepository {
    * one that was running has an unknown outcome and is reported, never retried.
    */
   recoverInterrupted(at: number = Date.now()): { cancelled: number; unknown: number } {
+    this.driver.run(`UPDATE tool_calls SET status = 'not_executed', error_code = 'NOT_EXECUTED', ended_at = ? WHERE status = 'planned'`, [at]);
     const pending = this.driver.all<{ id: string }>(`SELECT id FROM tool_calls WHERE status = 'pending_approval'`);
     const running = this.driver.all<{ id: string }>(`SELECT id FROM tool_calls WHERE status = 'running'`);
     this.driver.run(`UPDATE tool_calls SET status = 'cancelled', error_code = 'CANCELLED', ended_at = ? WHERE status = 'pending_approval'`, [at]);
@@ -424,6 +430,17 @@ export interface UncertainOperation {
   readonly canonicalJson: string | null;
 }
 
+export interface PriorOperationRow {
+  readonly canonicalJson: string | null;
+  readonly outcome: 'succeeded' | 'failed' | 'unknown' | null;
+  readonly resolution: string | null;
+  readonly callStatus: string | null;
+  readonly trustLevel: string;
+  readonly sameRun: boolean;
+  readonly runStatus: string;
+  readonly sameRequest: boolean;
+}
+
 /** Append-only operation journal (SEGURIDAD §10): `intent` before, `outcome` after. */
 export class JournalRepository {
   constructor(private readonly driver: SqlDriver) {}
@@ -438,6 +455,14 @@ export class JournalRepository {
     return id;
   }
 
+  hasSideEffects(runId: string): boolean {
+    const row = this.driver.get<{ id: string }>(
+      `SELECT id FROM operation_journal WHERE run_id = ? AND phase = 'intent' AND idempotent = 0 LIMIT 1`,
+      [runId],
+    );
+    return row !== undefined;
+  }
+
   appendOutcome(toolCallId: string, outcome: 'succeeded' | 'failed' | 'unknown', now: number = Date.now()): void {
     const intent = this.intentRow(toolCallId);
     if (intent === undefined) throw new CasError('E_INTERNAL', 'outcome without a recorded intent');
@@ -450,13 +475,60 @@ export class JournalRepository {
 
   list(params: { threadId?: string; uncertainOnly?: boolean; limit?: number } = {}): JournalEntryDTO[] {
     const intents = this.driver.all<JournalRow>(
+      // Filtered before the limit: an old uncertain operation must not drop out of sight.
       `SELECT j.* FROM operation_journal j WHERE j.phase = 'intent'
          ${params.threadId === undefined ? '' : 'AND j.run_id IN (SELECT id FROM runs WHERE thread_id = ?)'}
+         ${
+           params.uncertainOnly === true
+             ? `AND j.resolution IS NULL AND COALESCE((SELECT o.outcome FROM operation_journal o
+                  WHERE o.tool_call_id = j.tool_call_id AND o.phase = 'outcome' ORDER BY o.at DESC LIMIT 1), 'unknown') = 'unknown'`
+             : ''
+         }
        ORDER BY j.at DESC LIMIT ?`,
       [...(params.threadId === undefined ? [] : [params.threadId]), params.limit ?? 200],
     );
     const entries = intents.map((intent) => this.toEntry(intent));
     return params.uncertainOnly === true ? entries.filter((entry) => this.isUncertain(entry)) : entries;
+  }
+
+  /**
+   * Operations with effects already started in this conversation with a given tool, with what is
+   * needed to judge whether asking for one again repeats it (R3.1-DISENO §5).
+   */
+  priorOperations(threadId: string, runId: string, toolName: string): PriorOperationRow[] {
+    return this.driver
+      .all<{
+        canonical_json: string | null;
+        outcome: 'succeeded' | 'failed' | 'unknown' | null;
+        resolution: string | null;
+        call_status: string | null;
+        trust_level: string;
+        same_run: number;
+        run_status: string;
+        same_request: number;
+      }>(
+        `SELECT j.canonical_json, j.resolution, j.trust_level,
+                (SELECT o.outcome FROM operation_journal o WHERE o.tool_call_id = j.tool_call_id AND o.phase = 'outcome'
+                   ORDER BY o.at DESC LIMIT 1) AS outcome,
+                (SELECT c.status FROM tool_calls c WHERE c.id = j.tool_call_id) AS call_status,
+                (r.id = ?) AS same_run, r.status AS run_status,
+                (SELECT m.content_json FROM messages m WHERE m.id = r.trigger_message_id)
+                  IS (SELECT m.content_json FROM messages m
+                        WHERE m.id = (SELECT trigger_message_id FROM runs WHERE id = ?)) AS same_request
+           FROM operation_journal j JOIN runs r ON r.id = j.run_id
+          WHERE r.thread_id = ? AND j.phase = 'intent' AND j.tool_name = ? AND j.idempotent = 0`,
+        [runId, runId, threadId, toolName],
+      )
+      .map((row) => ({
+        canonicalJson: row.canonical_json,
+        outcome: row.outcome,
+        resolution: row.resolution,
+        callStatus: row.call_status,
+        trustLevel: row.trust_level,
+        sameRun: row.same_run === 1,
+        runStatus: row.run_status,
+        sameRequest: row.same_request === 1,
+      }));
   }
 
   /** Intents with no outcome, or with outcome `unknown`, that the user has not resolved. */

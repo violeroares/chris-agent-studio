@@ -170,6 +170,13 @@ export interface CasErrorDTO { code: CasErrorCode; message: string; retryable: b
 
 Cada adaptador tiene una función `classifyError()` cubierta por pruebas con respuestas reales grabadas (sin secretos). La interfaz muestra un mensaje y una acción distintos por código.
 
+**R3.1 (E1, implementado):**
+- `details.source` = `provider` | `runtime` | `context` | `tool` | `storage`, con mensaje fijo por origen; sin origen se asume el proveedor (datos anteriores).
+- Límite de pasos: `INTERNAL` con `details.reason = 'tool_round_limit'`.
+- `messageDto.status` admite `incomplete`.
+- `messages.list` devuelve `failures: [{ runId, triggerMessageId, error }]`.
+- `RunDTO.resumeBlocked = 'side_effects'`; `run.resume` lo rechaza con `INVALID_REQUEST` y `details.reason = 'side_effects'`.
+
 ## 9. Eventos de dominio
 
 Tópicos: `run.created|state|delta|tool_call|tool_result|usage|completed|failed`, `thread.updated`, `approval.requested|resolved`, `engine.state|metrics`, `task.progress`, `compaction.created`, `notification`. Todos los eventos de Run se persisten (tabla `run_steps`/`events`) para reconstrucción y auditoría; los `delta` se agregan antes de persistir.
@@ -329,3 +336,19 @@ Si el agente no devuelve `TaskResult` válido (`structuredResult: false` o salid
 ## Contratos de R3 (herramientas, aprobaciones, permisos)
 
 Definidos en `packages/protocol/src/tools.ts` y `tool-definition.ts`: `ToolDefinition` (`prepare` → `PreparedOperation` con `operationView`, `execute`, `reconcile` opcional), `ToolInfo`, `ToolCallDTO`, `ApprovalDTO`, `PermissionRuleDTO`, `JournalEntryDTO`, `CheckpointDTO`, `RulePattern`, códigos `TOOL_ERROR_CODES`. Métodos: `tools.list`, `tools.status`, `toolCalls.list`, `approvals.list`, `approvals.decide`, `permissions.list`, `permissions.revoke`, `journal.list`, `journal.resolve`, `checkpoints.list|create|restore`, `projects.setFolderAccess`, `models.setToolCalling`. Eventos: `tool.call`, `approval.requested`, `approval.resolved`. Los esquemas de entrada son `.strict()`; `approvals.decide` solo acepta `approvalId` y `decision`. Los proveedores añaden `tools` y `tool_calls` a la solicitud/stream (`openai-compatible`, `openai`, `anthropic`).
+
+**R3.1 (E2 y E4a, implementado):**
+
+- `ToolCallDTO.status` agrega `planned` y `not_executed`; `ToolErrorCode` agrega `NOT_EXECUTED`.
+- `RunUsage` agrega `inferenceCount`, `lastInputTokens` y `complete` (presentes con más de una inferencia; los totales son la suma).
+- `CompactionDTO` agrega `coversRunId`, `coversToEntrySeq` y `scope`.
+- Contratos de la transcripción en `@cas/protocol` (`transcript.ts`); puerto `TranscriptPort` en `@cas/core`.
+- `run.resume` rechaza con `INVALID_REQUEST` y `details.reason`: `side_effects`, `superseded` o `scope_changed`.
+
+**R3.1 (E3, implementado):**
+
+- `RunDTO.stopReason`, `stopDetail`; `resumeBlocked`: `side_effects` (sin transcripción y con efectos), `unreconciled` (llamadas sin resultado) o `uncertain` (resultado incierto sin resolver).
+- `run.state`: `status: 'interrupted'` con `stopReason`; `cancelling: true` mientras una operación termina (el estado persistido sigue en `streaming`). `run.cancel` devuelve `cancelling`.
+- `run.completed.unconfirmed`: cancelada sin confirmar el fin de la operación; hasta entonces `chat.send` y `run.resume` rechazan con `details.reason = 'operation_still_running'`.
+- `messages.list.unconfirmed`: `{runId, stillRunning}` de la última ejecución cancelada sin confirmar. `resumeBlocked` admite además `superseded` y `scope_changed`.
+- `messages.list.active`: `startedAt`, `cancelling`. Advertencias de aprobación nuevas: `repeat_done`, `repeat_uncertain`.

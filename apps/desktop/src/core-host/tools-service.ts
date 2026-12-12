@@ -45,6 +45,7 @@ import {
   ThreadRepository,
   ToolCallRepository,
   type SqlDriver,
+  withTransaction,
 } from '@cas/persistence';
 import { CheckpointService, ProcessSupervisor, createFileTools, createTerminalTool } from '@cas/tools';
 import type { RequestHandler } from './composition';
@@ -157,6 +158,7 @@ export function createToolsService(options: ToolsServiceOptions) {
     checkpoints: checkpointPort,
     hash: { sha256Hex },
     bus: options.bus,
+    uow: { transaction: <T>(work: () => T): T => withTransaction(options.driver, work) },
     ...(options.logger !== undefined ? { logger: options.logger } : {}),
     ...(options.clock !== undefined ? { clock: options.clock } : {}),
   });

@@ -72,6 +72,9 @@ export const OPERATION_WARNINGS = [
   'command_not_read_only',
   'destructive_command',
   'output_may_be_large',
+  /** The same operation already ran, or may have: asking again cannot be skipped by a rule. */
+  'repeat_done',
+  'repeat_uncertain',
 ] as const;
 export type OperationWarning = (typeof OPERATION_WARNINGS)[number];
 export const operationWarningSchema = z.enum(OPERATION_WARNINGS);
@@ -88,6 +91,10 @@ export const operationViewSchema = z.object({
 export type OperationView = z.infer<typeof operationViewSchema>;
 
 export const TOOL_CALL_STATUSES = [
+  /** Recorded from the model turn, not started yet (R3.1). */
+  'planned',
+  /** Never started: the run stopped first (R3.1). */
+  'not_executed',
   'pending_approval',
   'running',
   'succeeded',
@@ -101,6 +108,7 @@ export const toolCallStatusSchema = z.enum(TOOL_CALL_STATUSES);
 
 /** Reasons the host refused or failed a call (stable codes; text is localized by the UI). */
 export const TOOL_ERROR_CODES = [
+  'NOT_EXECUTED',
   'UNKNOWN_TOOL',
   'TOOL_DISABLED',
   'INVALID_ARGUMENTS',

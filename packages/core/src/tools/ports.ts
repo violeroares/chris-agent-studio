@@ -15,6 +15,7 @@ import type {
   TrustLevel,
   AgentToolPolicy,
 } from '@cas/protocol';
+import type { PriorOperation } from './repeat-guard';
 
 /**
  * Ports of the tool host. The persistence repositories satisfy the stores
@@ -35,6 +36,8 @@ export interface ToolCallStorePort {
     readonly errorCode?: ToolErrorCode | null;
     readonly resultText?: string | null;
     readonly endedAt?: number | null;
+    readonly turn?: number;
+    readonly callKey?: string;
   }): ToolCallDTO;
   update(
     id: string,
@@ -79,6 +82,10 @@ export interface ApprovalStorePort {
 }
 
 export interface JournalStorePort {
+  /** Operations with effects already started in the conversation with this tool. */
+  priorOperations(threadId: string, runId: string, toolName: string): PriorOperation[];
+  /** An operation that is not idempotent was started in this run, whatever its outcome. */
+  hasSideEffects(runId: string): boolean;
   appendIntent(input: {
     readonly runId: string;
     readonly toolCallId: string;

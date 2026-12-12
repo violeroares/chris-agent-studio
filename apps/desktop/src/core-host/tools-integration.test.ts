@@ -1,139 +1,26 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createSqlDriver, migrate, type SqlDriver } from '@cas/persistence';
+import { ModelRepository, type SqlDriver } from '@cas/persistence';
+import { DomainError } from '@cas/protocol';
 import type {
   ApprovalDTO,
   JournalEntryDTO,
+  MessageDTO,
   ModelEvent,
-  ModelProvider,
   ModelRequest,
   PermissionRuleDTO,
   ProjectDTO,
   ProviderDTO,
   RunDTO,
   ThreadSummary,
-  ToolCallDTO,
   CheckpointDTO,
   ToolsStatus,
 } from '@cas/protocol';
-import { createCoreHostServices, type CoreHostServices } from './composition';
+import { cleanups, runCleanups, say, setup, tempDir, useTool, type Step } from './tools-test-harness';
 
-const cleanups: Array<() => void> = [];
-afterEach(() => {
-  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
-});
-
-function tempDir(prefix = 'cas-r3-'): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
-
-type Step = (request: ModelRequest) => ModelEvent[];
-const say = (text: string): ModelEvent[] => [{ type: 'text_delta', text }, { type: 'stop', reason: 'end_turn' }];
-const useTool = (id: string, name: string, args: unknown): ModelEvent[] => [
-  { type: 'tool_call', id, name, arguments: JSON.stringify(args) },
-  { type: 'stop', reason: 'tool_use' },
-];
-
-async function setup(options: { confirmWrite?: boolean; script?: Step[] } = {}) {
-  const driver: SqlDriver = await createSqlDriver({ path: ':memory:' });
-  migrate(driver);
-  const dataDir = tempDir('cas-r3-data-');
-  const requests: ModelRequest[] = [];
-  const script: Step[] = options.script ?? [];
-  const provider = (): ModelProvider => ({
-    id: 'scripted',
-    kind: 'openai',
-    location: 'cloud',
-    listModels: async () => [],
-    healthCheck: async () => ({ ok: true }),
-    async *stream(request, signal) {
-      requests.push(request);
-      const step = script.shift();
-      if (step === undefined) throw new Error('script exhausted');
-      for (const event of step(request)) {
-        if (signal.aborted) return;
-        yield event;
-      }
-    },
-  });
-  const services: CoreHostServices = createCoreHostServices({
-    driver,
-    secretChannel: { encrypt: async (v) => v, decrypt: async (v) => v, close: () => undefined },
-    providerFactory: provider,
-    pickFolder: async () => currentPick,
-    tools: {
-      checkpointsDir: join(dataDir, 'checkpoints'),
-      protectedRoots: [dataDir],
-      confirmWriteAccess: async () => options.confirmWrite ?? true,
-    },
-  });
-  let currentPick: string | null = null;
-  cleanups.push(() => {
-    services.dispose();
-    driver.close();
-  });
-  const call = async <T>(method: string, params: unknown = {}): Promise<T> => {
-    const handler = services.handlers[method];
-    if (handler === undefined) throw new Error(`missing handler ${method}`);
-    return (await handler(params)) as T;
-  };
-  const { provider: prv } = await call<{ provider: ProviderDTO }>('providers.upsert', {
-    kind: 'openai',
-    name: 'cloud',
-    location: 'cloud',
-    baseUrl: 'https://api.example.test/v1',
-  });
-  const modelRef = { providerId: prv.id, modelId: 'scripted-model' };
-
-  async function project(folder: string, access: 'read' | 'write') {
-    const { project: created } = await call<{ project: ProjectDTO }>('projects.create', { name: 'p' });
-    currentPick = folder;
-    const { path } = await call<{ path: string }>('projects.pickFolder');
-    const { project: withFolder } = await call<{ project: ProjectDTO }>('projects.addFolder', { projectId: created.id, path });
-    const folderId = withFolder.folders[0]!.id;
-    if (access === 'write') {
-      await call('projects.setFolderAccess', { projectId: created.id, folderId, access });
-    }
-    const { thread } = await call<{ thread: ThreadSummary }>('threads.create', { projectId: created.id });
-    return { project: created, folderId, thread };
-  }
-
-  async function runUntilSettled(threadId: string, text: string): Promise<RunDTO> {
-    const { runId } = await call<{ runId: string }>('chat.send', { threadId, text, modelRef });
-    for (let i = 0; i < 1000; i += 1) {
-      const { runs } = await call<{ runs: RunDTO[] }>('runs.list', { threadId });
-      const run = runs.find((candidate) => candidate.id === runId);
-      if (run !== undefined && !['queued', 'streaming'].includes(run.status)) return run;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    throw new Error('run did not settle');
-  }
-
-  /** Answers every approval request with `decision` as soon as it is announced. */
-  function answerApprovals(decision: 'allow_once' | 'allow_session' | 'allow_always' | 'deny') {
-    const seen: ApprovalDTO[] = [];
-    const off = services.bus.on('approval.requested', (event) => {
-      seen.push(event.payload);
-      queueMicrotask(() => {
-        // Like the UI: rule decisions are only offered when the approval carries a pattern.
-        const effective = decision !== 'deny' && decision !== 'allow_once' && event.payload.rulePattern === null ? 'allow_once' : decision;
-        void call('approvals.decide', { approvalId: event.payload.id, decision: effective });
-      });
-    });
-    cleanups.push(off);
-    return seen;
-  }
-
-  const toolCalls = async (threadId: string) =>
-    (await call<{ toolCalls: ToolCallDTO[] }>('toolCalls.list', { threadId })).toolCalls;
-
-  return { call, services, requests, script, modelRef, project, runUntilSettled, answerApprovals, toolCalls, dataDir };
-}
+afterEach(runCleanups);
 
 describe('tools end to end', () => {
   it('writes a file after approval, journals it, checkpoints it and the undo restores the state', async () => {
@@ -468,4 +355,371 @@ describe('tools end to end', () => {
     expect(approvals).toHaveLength(1);
     expect(existsSync(join(folder, 'a.txt'))).toBe(false);
   });
+});
+
+/**
+ * R3.1 incident: 24 completed tool rounds (40 operations), and a 25th inference asking for more.
+ * Read-only folder, terminal unused, like the real conversation.
+ */
+function incidentScript(): Step[] {
+  const rounds: Step[] = [];
+  let id = 0;
+  for (let round = 1; round <= 25; round += 1) {
+    const size = round <= 16 ? 2 : 1;
+    const calls: ModelEvent[] = Array.from({ length: size }, () => {
+      id += 1;
+      return { type: 'tool_call', id: `c${id}`, name: 'fs__read_file', arguments: JSON.stringify({ path: 'a.txt' }) };
+    });
+    rounds.push(() => [{ type: 'text_delta', text: `step ${round}. ` }, ...calls, { type: 'stop', reason: 'tool_use' }]);
+  }
+  return rounds;
+}
+
+describe('R3.1 long executions: the 25-round incident', () => {
+  async function runIncident() {
+    const folder = tempDir();
+    writeFileSync(join(folder, 'a.txt'), 'content');
+    const ctx = await setup({ script: incidentScript() });
+    const { thread } = await ctx.project(folder, 'read');
+    ctx.answerApprovals('allow_once');
+    const run = await ctx.runUntilSettled(thread.id, 'review the project');
+    const calls = await ctx.toolCalls(thread.id);
+    const { messages } = await ctx.call<{ messages: MessageDTO[] }>('messages.list', { threadId: thread.id });
+    return { ctx, thread, run, calls, messages };
+  }
+
+  it('pauses the same forty identical reads as a loop, not as a provider failure', async () => {
+    const { ctx, run, calls } = await runIncident();
+    expect(run).toMatchObject({ status: 'interrupted', stopReason: 'loop_detected', error: null });
+    expect(ctx.requests).toHaveLength(3);
+    expect(calls.filter((call) => call.status === 'succeeded')).toHaveLength(5);
+  }, 30_000);
+
+  it('keeps the partial work visible after a reload', async () => {
+    const { ctx, thread, messages } = await runIncident();
+    expect(messages.map((message) => [message.role, message.status])).toEqual([
+      ['user', 'complete'],
+      ['assistant', 'incomplete'],
+    ]);
+    expect(messages[1]!.text).toContain('step 1. ');
+    expect(messages[1]!.text).toContain('step 3. ');
+    ctx.script.length = 0;
+    ctx.script.push(() => say('next answer'));
+    expect((await ctx.runUntilSettled(thread.id, 'next question')).status).toBe('completed');
+  }, 30_000);
+});
+
+describe('R3.1 provisional resume guard', () => {
+  async function interruptedAfter(tool: string, args: unknown) {
+    const folder = tempDir();
+    writeFileSync(join(folder, 'a.txt'), 'content');
+    const ctx = await setup({ script: [() => useTool('c1', tool, args), () => say('done')] });
+    const { thread } = await ctx.project(folder, 'write');
+    ctx.answerApprovals('allow_once');
+    const run = await ctx.runUntilSettled(thread.id, 'go');
+    // What recovery leaves behind when the app dies before the final answer is persisted.
+    ctx.driver.run("UPDATE runs SET status = 'interrupted' WHERE id = ?", [run.id]);
+    const { runs } = await ctx.call<{ runs: RunDTO[] }>('runs.list', { threadId: thread.id, status: 'interrupted' });
+    return { ctx, runId: run.id, listed: runs[0]!, folder };
+  }
+
+  it('resumes a run that already wrote from its record, without repeating the write', async () => {
+    const { ctx, runId, listed, folder } = await interruptedAfter('fs__write_file', { path: 'new.txt', content: 'x' });
+    expect(listed.resumeBlocked).toBeUndefined();
+    writeFileSync(join(folder, 'new.txt'), 'edited since');
+    ctx.script.push(() => say('again'));
+    await expect(ctx.call('run.resume', { runId })).resolves.toMatchObject({ runId });
+    for (let i = 0; i < 500 && ctx.requests.length < 3; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(JSON.stringify(ctx.requests.at(-1)!.messages)).toContain('new.txt');
+    expect(readFileSync(join(folder, 'new.txt'), 'utf8')).toBe('edited since');
+  });
+
+  it('refuses a run that wrote before transcripts existed', async () => {
+    const { ctx, runId } = await interruptedAfter('fs__write_file', { path: 'new.txt', content: 'x' });
+    ctx.driver.run('UPDATE runs SET transcript_version = NULL WHERE id = ?', [runId]);
+    await expect(ctx.call('run.resume', { runId })).rejects.toMatchObject({
+      code: 'INVALID_REQUEST',
+      details: { reason: 'side_effects' },
+    });
+  });
+
+  it('refuses when the outcome of an operation with effects is uncertain', async () => {
+    const { ctx, runId } = await interruptedAfter('fs__write_file', { path: 'new.txt', content: 'x' });
+    ctx.driver.run("DELETE FROM operation_journal WHERE phase = 'outcome'");
+    await expect(ctx.call('run.resume', { runId })).rejects.toMatchObject({ details: { reason: 'uncertain' } });
+  });
+
+  it('still resumes a run that only read', async () => {
+    const { ctx, runId, listed } = await interruptedAfter('fs__read_file', { path: 'a.txt' });
+    expect(listed.resumeBlocked).toBeUndefined();
+    ctx.script.push(() => say('again'));
+    await expect(ctx.call('run.resume', { runId })).resolves.toMatchObject({ runId });
+  });
+});
+
+describe('R3.1 continuity: transcripts', () => {
+  async function afterOneRead(access: 'read' | 'write' = 'read') {
+    const folder = tempDir();
+    writeFileSync(join(folder, 'a.txt'), 'MARKER-CONTENT');
+    const ctx = await setup({ script: [() => useTool('c1', 'fs__read_file', { path: 'a.txt' }), () => say('done')] });
+    const made = await ctx.project(folder, access);
+    ctx.answerApprovals('allow_once');
+    const run = await ctx.runUntilSettled(made.thread.id, 'read it');
+    expect(run.status).toBe('completed');
+    const next = async (text = 'and now?') => {
+      ctx.script.push(() => say('ok'));
+      await ctx.runUntilSettled(made.thread.id, text);
+      return JSON.stringify(ctx.requests.at(-1)!.messages);
+    };
+    return { ctx, folder, run, next, ...made };
+  }
+
+  const entryCount = (driver: SqlDriver) => driver.get<{ n: number }>('SELECT COUNT(*) AS n FROM run_entries')!.n;
+
+  /** Every call of a request has exactly one result. */
+  function expectPaired(request: ModelRequest): void {
+    const parts = request.messages.flatMap((message) => message.parts);
+    const calls = parts.flatMap((part) => (part.type === 'tool_call' ? [part.id] : []));
+    const results = parts.flatMap((part) => (part.type === 'tool_result' ? [part.callId] : []));
+    expect(results).toEqual(calls);
+    expect(new Set(calls).size).toBe(calls.length);
+  }
+
+  it('the next request carries what the earlier run did, without tools running again', async () => {
+    const { ctx, thread, next } = await afterOneRead();
+    const sent = await next();
+    expect(sent).toContain('MARKER-CONTENT');
+    expectPaired(ctx.requests.at(-1)!);
+    expect(await ctx.toolCalls(thread.id)).toHaveLength(1);
+  });
+
+  it('omits results after the conversation moves to another project or agent scope', async () => {
+    const { ctx, thread, next } = await afterOneRead();
+    const { project: other } = await ctx.call<{ project: ProjectDTO }>('projects.create', { name: 'other' });
+    await ctx.call('threads.assign', { threadId: thread.id, projectId: other.id });
+    const sent = await next();
+    expect(sent).not.toContain('MARKER-CONTENT');
+    expect(sent).not.toContain('a.txt');
+    expectPaired(ctx.requests.at(-1)!);
+  });
+
+  it('omits results once the folder is no longer granted', async () => {
+    const { ctx, project, folderId, next } = await afterOneRead();
+    await ctx.call('projects.removeFolder', { projectId: project.id, folderId });
+    expect(await next()).not.toContain('MARKER-CONTENT');
+    expectPaired(ctx.requests.at(-1)!);
+  });
+
+  it('removes the transcript with the conversation', async () => {
+    const { ctx, thread } = await afterOneRead();
+    expect(entryCount(ctx.driver)).toBeGreaterThan(0);
+    await ctx.call('threads.delete', { threadId: thread.id });
+    expect(entryCount(ctx.driver)).toBe(0);
+  });
+
+  it('adds up the usage of every inference', async () => {
+    const folder = tempDir();
+    writeFileSync(join(folder, 'a.txt'), 'x');
+    const used = (step: ModelEvent[], inputTokens: number): ModelEvent[] => [
+      { type: 'usage', inputTokens, outputTokens: 10, exact: true },
+      ...step,
+    ];
+    const ctx = await setup({
+      script: [() => used(useTool('c1', 'fs__read_file', { path: 'a.txt' }), 100), () => used(say('done'), 200)],
+    });
+    const { thread } = await ctx.project(folder, 'read');
+    ctx.answerApprovals('allow_once');
+    const run = await ctx.runUntilSettled(thread.id, 'go');
+    expect(run.usage).toMatchObject({ inputTokens: 300, outputTokens: 20, inferenceCount: 2, lastInputTokens: 200, complete: true, exact: true });
+  });
+
+  it('runs nothing when the model turn cannot be saved', async () => {
+    const folder = tempDir();
+    const ctx = await setup({ script: [() => useTool('c1', 'fs__write_file', { path: 'new.txt', content: 'x' })] });
+    const { thread } = await ctx.project(folder, 'write');
+    const approvals = ctx.answerApprovals('allow_once');
+    ctx.driver.exec("CREATE TRIGGER fail_turn BEFORE INSERT ON run_entries BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+    const run = await ctx.runUntilSettled(thread.id, 'go');
+    expect(run).toMatchObject({ status: 'interrupted', stopReason: 'persistence_error' });
+    expect(JSON.stringify(run.error)).not.toContain('disk full');
+    expect(approvals).toHaveLength(0);
+    expect(existsSync(join(folder, 'new.txt'))).toBe(false);
+    expect(await ctx.toolCalls(thread.id)).toHaveLength(0);
+  });
+
+  it('stops after an operation whose result cannot be saved, and does not repeat it', async () => {
+    const folder = tempDir();
+    const ctx = await setup({
+      script: [
+        () => [
+          { type: 'tool_call', id: 'c1', name: 'fs__write_file', arguments: JSON.stringify({ path: 'one.txt', content: '1' }) },
+          { type: 'tool_call', id: 'c2', name: 'fs__write_file', arguments: JSON.stringify({ path: 'two.txt', content: '2' }) },
+          { type: 'stop', reason: 'tool_use' },
+        ],
+      ],
+    });
+    const { thread } = await ctx.project(folder, 'write');
+    ctx.answerApprovals('allow_once');
+    ctx.driver.exec(
+      "CREATE TRIGGER fail_result BEFORE INSERT ON run_entries WHEN NEW.kind = 'tool_result' BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    );
+    const run = await ctx.runUntilSettled(thread.id, 'go');
+    expect(run).toMatchObject({ status: 'interrupted', stopReason: 'persistence_error', resumeBlocked: 'unreconciled' });
+    expect(existsSync(join(folder, 'one.txt'))).toBe(true);
+    expect(existsSync(join(folder, 'two.txt'))).toBe(false);
+    // The write happened but nothing says so: the audit row never claims an outcome it could not save.
+    expect((await ctx.toolCalls(thread.id)).map((call) => call.status)).toEqual(['running', 'planned']);
+    expect(entryCount(ctx.driver)).toBe(1);
+
+    // Storage is back and the app restarts.
+    ctx.driver.exec('DROP TRIGGER fail_result');
+    await ctx.services.recoverTools();
+    ctx.services.runtime.recoverInterruptedRuns();
+    const calls = await ctx.toolCalls(thread.id);
+    expect(calls.map((call) => call.status)).toEqual(['succeeded', 'not_executed']);
+    expect(entryCount(ctx.driver)).toBe(3);
+    expect(existsSync(join(folder, 'two.txt'))).toBe(false);
+    ctx.script.push(() => say('ok'));
+    await ctx.runUntilSettled(thread.id, 'what happened?');
+    expectPaired(ctx.requests.at(-1)!);
+  });
+
+  /** The state a shutdown leaves in each window between the turn, the intent and the result. */
+  it.each([
+    ['planned', 'planned', 'not_executed', 'not executed'],
+    ['waiting for approval', 'pending_approval', 'cancelled', 'not executed'],
+    ['running a command', 'running', 'unknown', 'unknown'],
+  ])('recovers a call left %s with a result for the model', async (_name, left, recovered, told) => {
+    const { ctx, thread, run } = await afterOneRead();
+    ctx.driver.run("DELETE FROM run_entries WHERE kind = 'tool_result'");
+    ctx.driver.run('UPDATE tool_calls SET status = ?', [left]);
+    ctx.driver.run("UPDATE runs SET status = 'streaming' WHERE id = ?", [run.id]);
+    await ctx.services.recoverTools();
+    ctx.services.runtime.recoverInterruptedRuns();
+    expect((await ctx.toolCalls(thread.id))[0]?.status).toBe(recovered);
+    expect(ctx.driver.get<{ stop_reason: string }>('SELECT stop_reason FROM runs WHERE id = ?', [run.id])?.stop_reason).toBe('app_restart');
+    ctx.script.push(() => say('ok'));
+    await ctx.runUntilSettled(thread.id, 'again');
+    expectPaired(ctx.requests.at(-1)!);
+    expect(JSON.stringify(ctx.requests.at(-1)!.messages)).toContain(told);
+    expect(await ctx.toolCalls(thread.id)).toHaveLength(1);
+  });
+
+  it('runs nothing when the intent cannot be written', async () => {
+    const folder = tempDir();
+    const ctx = await setup({ script: [() => useTool('c1', 'fs__write_file', { path: 'new.txt', content: 'x' })] });
+    const { thread } = await ctx.project(folder, 'write');
+    ctx.answerApprovals('allow_once');
+    ctx.driver.exec("CREATE TRIGGER fail_intent BEFORE INSERT ON operation_journal BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+    const run = await ctx.runUntilSettled(thread.id, 'go');
+    expect(run).toMatchObject({ status: 'interrupted', stopReason: 'persistence_error' });
+    expect(existsSync(join(folder, 'new.txt'))).toBe(false);
+  });
+
+  it('resumes with the results already gathered instead of starting over', async () => {
+    const { ctx, thread, run } = await afterOneRead();
+    ctx.driver.run("UPDATE runs SET status = 'interrupted' WHERE id = ?", [run.id]);
+    ctx.script.push(() => say('continued'));
+    await ctx.call('run.resume', { runId: run.id });
+    for (let i = 0; i < 500 && ctx.requests.length < 3; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(JSON.stringify(ctx.requests.at(-1)!.messages)).toContain('MARKER-CONTENT');
+    expectPaired(ctx.requests.at(-1)!);
+    expect(await ctx.toolCalls(thread.id)).toHaveLength(1);
+  });
+
+  it('a message sent right after cancelling still gets a valid history', async () => {
+    const folder = tempDir();
+    const ctx = await setup({ script: [() => useTool('c1', 'fs__write_file', { path: 'a.txt', content: '1' }), () => say('ok')] });
+    const { thread } = await ctx.project(folder, 'write');
+    const requested = new Promise<ApprovalDTO>((resolve) => {
+      const off = ctx.services.bus.on('approval.requested', (event) => {
+        off();
+        resolve(event.payload);
+      });
+    });
+    const { runId } = await ctx.call<{ runId: string }>('chat.send', { threadId: thread.id, text: 'write', modelRef: ctx.modelRef });
+    await requested;
+    await ctx.call('run.cancel', { runId });
+    await ctx.runUntilSettled(thread.id, 'never mind');
+    expectPaired(ctx.requests.at(-1)!);
+    expect(existsSync(join(folder, 'a.txt'))).toBe(false);
+  });
+
+  it('refuses to resume after a later message or in another scope', async () => {
+    const { ctx, thread, run } = await afterOneRead();
+    ctx.driver.run("UPDATE runs SET status = 'interrupted' WHERE id = ?", [run.id]);
+    const { project: other } = await ctx.call<{ project: ProjectDTO }>('projects.create', { name: 'other' });
+    await ctx.call('threads.assign', { threadId: thread.id, projectId: other.id });
+    await expect(ctx.call('run.resume', { runId: run.id })).rejects.toMatchObject({ details: { reason: 'scope_changed' } });
+  });
+});
+
+describe('R3.1 continuity: compaction inside a run', () => {
+  it('keeps a long run inside the window, with the request literal and calls paired', async () => {
+    const folder = tempDir();
+    writeFileSync(join(folder, 'big.txt'), 'line of project content\n'.repeat(500));
+    let reads = 0;
+    const step: Step = (request) => {
+      if (request.tools === undefined) return say('{"narrative":"earlier reads of big.txt"}');
+      reads += 1;
+      return reads <= 8 ? useTool(`c${String(reads)}`, 'fs__read_file', { path: 'big.txt', startLine: reads }) : say('done');
+    };
+    const ctx = await setup({ script: Array.from({ length: 40 }, () => step) });
+    new ModelRepository(ctx.driver).upsert({
+      providerId: ctx.modelRef.providerId,
+      model: { id: ctx.modelRef.modelId, displayName: 'm', contextWindow: 32_000, maxOutputTokens: 2_000, capabilities: ['tools'], source: 'catalog' } as Parameters<ModelRepository['upsert']>[0]['model'],
+    });
+    const { thread } = await ctx.project(folder, 'read');
+    ctx.answerApprovals('allow_once');
+    const run = await ctx.runUntilSettled(thread.id, 'THE-LITERAL-REQUEST');
+    expect(run.status).toBe('completed');
+    const main = ctx.requests.filter((request) => request.tools !== undefined);
+    expect(main).toHaveLength(9);
+    for (const request of main) {
+      const chars = JSON.stringify(request.messages).length + JSON.stringify(request.tools).length;
+      expect(chars / 4).toBeLessThan(32_000);
+      expect(JSON.stringify(request.messages)).toContain('THE-LITERAL-REQUEST');
+      const parts = request.messages.flatMap((message) => message.parts);
+      expect(parts.flatMap((part) => (part.type === 'tool_result' ? [part.callId] : []))).toEqual(
+        parts.flatMap((part) => (part.type === 'tool_call' ? [part.id] : [])),
+      );
+    }
+    expect(ctx.requests.length).toBeGreaterThan(main.length);
+    const last = main.at(-1)!.messages.flatMap((message) => message.parts);
+    expect(last.filter((part) => part.type === 'tool_result').length).toBeGreaterThanOrEqual(2);
+    expect(JSON.stringify(main.at(-1)!.messages)).toContain('earlier reads of big.txt');
+
+    // The summary was built from file content of this project: it does not follow the conversation.
+    const { project: other } = await ctx.call<{ project: ProjectDTO }>('projects.create', { name: 'other' });
+    await ctx.call('threads.assign', { threadId: thread.id, projectId: other.id });
+    ctx.script.length = 0;
+    ctx.script.push(...Array.from({ length: 10 }, () => () => say('ok')));
+    await ctx.runUntilSettled(thread.id, 'elsewhere');
+    const moved = JSON.stringify(ctx.requests.at(-1)!.messages);
+    expect(moved).not.toContain('earlier reads of big.txt');
+    expect(moved).not.toContain('line of project content');
+  }, 30_000);
+
+  it('compacts once and retries when the provider reports an overflow in a later turn', async () => {
+    const folder = tempDir();
+    writeFileSync(join(folder, 'a.txt'), 'x'.repeat(3_000));
+    let turns = 0;
+    let overflowed = false;
+    const step: Step = (request) => {
+      if (request.tools === undefined) return say('{"narrative":"short"}');
+      if (turns === 3 && !overflowed) {
+        overflowed = true;
+        throw new DomainError('CONTEXT_OVERFLOW', 'too long');
+      }
+      turns += 1;
+      return turns <= 3 ? useTool(`c${String(turns)}`, 'fs__read_file', { path: 'a.txt' }) : say('done');
+    };
+    const ctx = await setup({ script: Array.from({ length: 20 }, () => step) });
+    const { thread } = await ctx.project(folder, 'read');
+    ctx.answerApprovals('allow_once');
+    const run = await ctx.runUntilSettled(thread.id, 'go');
+    expect(overflowed).toBe(true);
+    expect(run.status).toBe('completed');
+    expect(await ctx.toolCalls(thread.id)).toHaveLength(3);
+  }, 30_000);
 });

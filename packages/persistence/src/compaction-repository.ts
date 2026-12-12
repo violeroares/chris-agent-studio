@@ -4,12 +4,14 @@ import {
   compactionSummarySchema,
   modelRefSchema,
   newEntityId,
+  transcriptScopeSchema,
+  type TranscriptScope,
   type CompactionDTO,
   type CompactionSummary,
   type ModelRef,
 } from '@cas/protocol';
 import type { SqlDriver } from './driver';
-import { parseJsonColumn, toIso } from './row-helpers';
+import { parseJsonColumn, parseNullableJsonColumn, toIso } from './row-helpers';
 import { withTransaction } from './transaction';
 
 interface CompactionRow {
@@ -23,10 +25,14 @@ interface CompactionRow {
   readonly output_tokens: number;
   readonly created_at: number;
   readonly superseded_by: string | null;
+  readonly covers_run_id: string | null;
+  readonly covers_to_entry_seq: number | null;
+  readonly scope_json: string | null;
 }
 
 const COMPACTION_SELECT = `SELECT id, thread_id, covers_from_message_id, covers_to_message_id, summary_json,
-  model_ref_json, input_tokens, output_tokens, created_at, superseded_by FROM compactions`;
+  model_ref_json, input_tokens, output_tokens, created_at, superseded_by,
+  covers_run_id, covers_to_entry_seq, scope_json FROM compactions`;
 
 export interface CompactionCreateInput {
   readonly threadId: string;
@@ -36,6 +42,9 @@ export interface CompactionCreateInput {
   readonly modelRef: ModelRef;
   readonly tokensBefore: number;
   readonly tokensAfter: number;
+  readonly coversRunId?: string | null;
+  readonly coversToEntrySeq?: number | null;
+  readonly scope?: TranscriptScope | null;
 }
 
 function toDto(row: CompactionRow): CompactionDTO {
@@ -54,6 +63,9 @@ function toDto(row: CompactionRow): CompactionDTO {
     tokensAfter: row.output_tokens,
     createdAt: toIso(row.created_at),
     supersededBy: row.superseded_by,
+    coversRunId: row.covers_run_id,
+    coversToEntrySeq: row.covers_to_entry_seq,
+    scope: parseNullableJsonColumn(transcriptScopeSchema, row.scope_json, 'compactions.scope_json'),
   });
   if (!parsed.success) {
     throw new CasError('E_VALIDATION', 'compaction row failed schema validation', parsed.error.issues);
@@ -97,7 +109,8 @@ export class CompactionRepository {
       ]);
       this.driver.run(
         `INSERT INTO compactions (id, thread_id, covers_from_message_id, covers_to_message_id, summary_json,
-           model_ref_json, input_tokens, output_tokens, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           model_ref_json, input_tokens, output_tokens, created_at, covers_run_id, covers_to_entry_seq, scope_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           id,
           input.threadId,
@@ -108,6 +121,9 @@ export class CompactionRepository {
           input.tokensBefore,
           input.tokensAfter,
           now,
+          input.coversRunId ?? null,
+          input.coversToEntrySeq ?? null,
+          input.scope == null ? null : JSON.stringify(transcriptScopeSchema.parse(input.scope)),
         ],
       );
     });

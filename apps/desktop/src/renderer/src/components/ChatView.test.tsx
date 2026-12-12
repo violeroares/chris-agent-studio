@@ -93,10 +93,13 @@ interface FakeClientOptions {
   messages?: MessageDTO[];
   active?: { runId: string; ref: ModelRef; text: string; reasoning: string; needsReconciliation: boolean };
   cancellations?: { runId: string; triggerMessageId: string }[];
+  failures?: { runId: string; triggerMessageId: string; error: unknown }[];
   providers?: ProviderDTO[];
   models?: ProviderModel[];
   failMessages?: boolean;
+  unconfirmed?: { runId: string; stillRunning: boolean }[];
   interruptedRuns?: RunDTO[];
+  toolCalls?: unknown[];
   agents?: unknown[];
   projects?: unknown[];
   plan?: unknown;
@@ -136,7 +139,7 @@ function fakeClient(options: FakeClientOptions = {}): FakeClient {
           if (options.failMessages === true) {
             throw new Error('db offline');
           }
-          return { messages: options.messages ?? [], active: options.active ?? null, cancellations: options.cancellations ?? [] };
+          return { messages: options.messages ?? [], active: options.active ?? null, cancellations: options.cancellations ?? [], failures: options.failures ?? [], unconfirmed: options.unconfirmed ?? [] };
         case 'providers.list':
           return { providers: options.providers ?? [provider] };
         case 'models.list':
@@ -150,6 +153,8 @@ function fakeClient(options: FakeClientOptions = {}): FakeClient {
           return { runs: options.interruptedRuns ?? [] };
         case 'run.resume':
           return { runId: RUN_ID, status: 'streaming' };
+        case 'toolCalls.list':
+          return { toolCalls: options.toolCalls ?? [] };
         case 'run.discard':
           return { ok: true };
         case 'agents.list':
@@ -995,5 +1000,158 @@ describe('ChatView — agent, project and context (R2)', () => {
     expect(screen.getByTestId('chat-compacting')).toBeTruthy();
     client.emit('compaction.state', { threadId: THREAD_ID, status: 'finished' });
     expect(screen.queryByTestId('chat-compacting')).toBeNull();
+  });
+});
+
+describe('ChatView — failed runs (R3.1)', () => {
+  const ROUND_LIMIT = {
+    code: 'INTERNAL',
+    message: 'Tool round limit reached',
+    retryable: false,
+    details: { source: 'runtime', reason: 'tool_round_limit' },
+  };
+
+  it('keeps the partial answer of a failed run with its cause after a reload', async () => {
+    renderChat(fakeClient({
+      messages: [message(), message({ id: MSG_ASSISTANT, role: 'assistant', text: 'trabajo parcial', runId: RUN_ID, status: 'incomplete' })],
+      failures: [{ runId: RUN_ID, triggerMessageId: MSG_USER, error: ROUND_LIMIT }],
+    }));
+    await loadChat();
+    expect(screen.getByTestId(`msg-${MSG_ASSISTANT}`).textContent).toContain('trabajo parcial');
+    expect(screen.getByTestId(`failed-run-${RUN_ID}`).textContent).toContain('límite de pasos');
+  });
+
+  it('shows the cause after the user turn when a failed run produced no text', async () => {
+    renderChat(fakeClient({ messages: [message()], failures: [{ runId: RUN_ID, triggerMessageId: MSG_USER, error: ROUND_LIMIT }] }));
+    await loadChat();
+    expect(screen.getByTestId(`failed-run-${RUN_ID}`).textContent).toContain('límite de pasos');
+  });
+
+  it('does not blame the provider for a runtime limit', async () => {
+    const client = fakeClient();
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    await sendDraft(client);
+    client.emit('run.created', { runId: RUN_ID, threadId: THREAD_ID, modelRef: MODEL_REF, placement: PLACEMENT, at: TS });
+    client.emit('run.failed', { runId: RUN_ID, threadId: THREAD_ID, error: ROUND_LIMIT });
+    const card = await screen.findByTestId('chat-error');
+    expect(card.textContent).toContain('límite de pasos');
+    expect(card.textContent).not.toContain('Basalt');
+    expect(screen.queryByTestId('chat-error-retry')).toBeNull();
+  });
+});
+
+describe('ChatView — provisional resume guard (R3.1)', () => {
+  it('offers only discard when the interrupted run had effects, and says why', async () => {
+    renderChat(fakeClient({ messages: [message()], interruptedRuns: [interruptedRun({ resumeBlocked: 'side_effects' })] }));
+    await loadChat();
+    const banner = screen.getByTestId('chat-interrupted');
+    expect(screen.queryByTestId(`resume-run-${RUN_ID}`)).toBeNull();
+    expect(screen.getByTestId(`discard-run-${RUN_ID}`)).toBeTruthy();
+    expect(banner.textContent).toContain('ejecución nueva');
+  });
+});
+
+describe('ChatView — resending after a failed run with effects (R3.1)', () => {
+  const failed = {
+    messages: [message()],
+    failures: [{ runId: RUN_ID, triggerMessageId: MSG_USER, error: { code: 'CONNECTIVITY', message: 'x', retryable: true } }],
+  };
+  const call = (effects: string[]) => ({
+    id: `tcl_${'0'.repeat(25)}1`, runId: RUN_ID, threadId: THREAD_ID, seq: 0, toolName: 'fs.write_file',
+    toolVersion: '1.0.0', trustLevel: 'N1', effects, status: 'succeeded', inputSummary: '{}', view: null,
+    resultText: null, resultTruncated: false, errorCode: null, approvalId: null, operationDigest: null,
+    checkpointId: null, startedAt: TS, endedAt: TS, durationMs: 1,
+  });
+
+  it('warns that sending again is a new run that does not know what was already done', async () => {
+    renderChat(fakeClient({ ...failed, toolCalls: [call(['write_fs'])] }));
+    await loadChat();
+    await waitFor(() => {
+      expect(screen.getByTestId(`failed-run-${RUN_ID}`).textContent).toContain('ejecución nueva');
+    });
+  });
+
+  it('adds no warning when the failed run only read', async () => {
+    renderChat(fakeClient({ ...failed, toolCalls: [call(['read_fs'])] }));
+    await loadChat();
+    await screen.findByTestId(`tool-only-${RUN_ID}`);
+    expect(screen.getByTestId(`failed-run-${RUN_ID}`).textContent).not.toContain('ejecución nueva');
+  });
+});
+
+describe('ChatView — run status and recoverable stops (R3.1 E3)', () => {
+  const at = { runId: RUN_ID, threadId: THREAD_ID, at: TS };
+
+  async function streaming(client: FakeClient) {
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    await startStreaming(client);
+  }
+
+  it('shows what the run is doing, how many operations and for how long', async () => {
+    const call = (status: string) => ({
+      id: `tcl_${'0'.repeat(25)}1`, runId: RUN_ID, threadId: THREAD_ID, seq: 0, toolName: 'fs.write_file',
+      toolVersion: '1.0.0', trustLevel: 'N1', effects: ['write_fs'], status, inputSummary: '{}', view: null,
+      resultText: null, resultTruncated: false, errorCode: null, approvalId: null, operationDigest: null,
+      checkpointId: null, startedAt: TS, endedAt: null, durationMs: null,
+    });
+    await streaming(fakeClient({ toolCalls: [call('pending_approval')] }));
+    await waitFor(() => expect(screen.getByTestId('run-status').textContent).toContain('Esperando aprobación'));
+    expect(screen.getByTestId('run-status').textContent).toContain('1 operación');
+    expect(screen.getByTestId('run-status').textContent).toMatch(/\d+:\d{2}/);
+  });
+
+  it('keeps saying it is cancelling until the operation ends', async () => {
+    const snapshot: { unconfirmed: { runId: string; stillRunning: boolean }[] } = { unconfirmed: [] };
+    const client = fakeClient(snapshot);
+    await streaming(client);
+    expect(screen.getByTestId('run-status').textContent).toContain('Ejecutando');
+    client.emit('run.state', { ...at, status: 'streaming', cancelling: true });
+    expect(screen.getByTestId('run-status').textContent).toContain('Cancelando');
+    snapshot.unconfirmed = [{ runId: RUN_ID, stillRunning: true }];
+    client.emit('run.completed', { runId: RUN_ID, threadId: THREAD_ID, status: 'cancelled', assistantMessageId: null, usage: null, durationMs: 5, unconfirmed: true });
+    expect(screen.queryByTestId('run-status')).toBeNull();
+    expect(screen.getByTestId('cancel-unconfirmed').textContent).toContain('puede seguir');
+  });
+
+  it('closes the live answer on an interruption and offers to continue, with the reason', async () => {
+    const runs: RunDTO[] = [];
+    const client = fakeClient({ interruptedRuns: runs });
+    await streaming(client);
+    runs.push(interruptedRun({ stopReason: 'loop_detected', stopDetail: 'fs.read_file' }));
+    client.emit('run.state', { ...at, status: 'interrupted', stopReason: 'loop_detected' });
+    const banner = await screen.findByTestId('chat-interrupted');
+    expect(screen.queryByTestId('chat-streaming')).toBeNull();
+    expect(banner.textContent).toContain('repetía');
+    expect(banner.textContent).toContain('fs.read_file');
+    expect(screen.getByTestId(`resume-run-${RUN_ID}`)).toBeTruthy();
+  });
+
+  it.each([
+    ['unreconciled', 'resultado registrado'],
+    ['uncertain', 'incierto'],
+  ] as const)('explains why a %s run cannot continue', async (resumeBlocked, text) => {
+    renderChat(fakeClient({ messages: [message()], interruptedRuns: [interruptedRun({ stopReason: 'persistence_error', resumeBlocked })] }));
+    await loadChat();
+    expect(screen.getByTestId('chat-interrupted').textContent).toContain(text);
+    expect(screen.queryByTestId(`resume-run-${RUN_ID}`)).toBeNull();
+  });
+});
+
+describe('ChatView — unconfirmed cancellation after a reload (R3.1 E3)', () => {
+  it.each([
+    [true, 'puede seguir'],
+    [false, 'cerrar o reiniciar'],
+  ])('warns and never says it stopped (still running: %s)', async (stillRunning, text) => {
+    renderChat(fakeClient({
+      messages: [message()],
+      cancellations: [{ runId: RUN_ID, triggerMessageId: MSG_USER }],
+      unconfirmed: [{ runId: RUN_ID, stillRunning }],
+    }));
+    await loadChat();
+    expect(screen.getByTestId('cancel-unconfirmed').textContent).toContain(text);
+    expect(screen.getByTestId('stopped-run-' + RUN_ID).textContent).toBe('Detención sin confirmar');
+    expect(screen.queryByText('Generación detenida')).toBeNull();
   });
 });

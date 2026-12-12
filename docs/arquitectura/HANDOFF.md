@@ -2,6 +2,10 @@
 
 Última actualización: 2026-12-10 (cierre definitivo de R0). **Revisión 3 aprobada (cierre de la planificación inicial). Auditoría del núcleo aprobada y cerrada. R0 ejecutada, completada y aprobada definitivamente por Chris** (ver §1). Autor original: hilo "Arquitectura definitiva y planificación" (Claude); actualización del cierre: hilo de desarrollo R0.
 
+## 0. Estado vigente (2026-12-11)
+
+R0 a R3 completadas e integradas a `main` (`addb4fd`). **R3.1 — Continuidad de ejecuciones** está en curso en `feat/r3.1-agent-execution-continuity`: diseño aprobado (`R3.1-DISENO.md`, ADR-065 a ADR-070), E1 aprobada; E1, E2, E4a y **E3 aprobadas** (2026-12-12), con commit local y sin publicar; **E4b autorizada**; E5 y E6 no están autorizadas. Antes de E7 queda la tarea de endurecimiento del cierre y la cancelación. No comenzar R4. No tocar el worktree `chris-agent-studio-dev` (`feat/user-profile`). Avance: `docs/desarrollo/R3.1-PROGRESO.md`. Las secciones siguientes describen el cierre de R0 y son históricas.
+
 ## 1. Estado actual
 
 - **Etapa**: arquitectura y planificación **cerradas y aprobadas** (revisión 3, D-11). Auditoría del núcleo **aprobada y cerrada** (auditorias/AUDITORIA-NUCLEO-E4-E5-2026-12-10.md). No habrá más revisiones generales ni planificación previa; los cambios posteriores se registran como ADR breves junto al código. **R0 ejecutada y aprobada definitivamente por Chris (2026-12-10)**, incluyendo las revisiones de diseño R0-UX, R0-UX.2 y R0-UX.3; validación manual satisfactoria del instalador y de la aplicación real; versión inicial **0.0.1**. Hay código (monorepo pnpm + app Electron), Git local en `main` con el primer commit autorizado por Chris; **sin repositorio remoto, sin pushes, sin tags, sin ramas adicionales**. **R1 pendiente de autorización explícita.**

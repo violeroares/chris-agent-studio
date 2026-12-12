@@ -41,6 +41,7 @@ import { Home } from './Home';
 import { ApprovalCard } from './tools/ApprovalCard';
 import { useApprovals, useToolCalls, useToolsStatus } from './tools/data';
 import { ToolCallGroup } from './tools/ToolCallGroup';
+import { RunStatus } from './RunStatus';
 import { ConversationTools, type ConversationToolsProps } from './WorkspaceControls';
 import { AssignmentPills, ContextRing } from './workspace/composer';
 import { useAgents, useContextPlan, useProjects } from './workspace/data';
@@ -108,6 +109,15 @@ interface ChatViewProps {
 
 type Phase = 'idle' | 'sending' | 'streaming' | 'cancelling';
 
+/** Why a run stopped, as stored; an unknown reason reads as a plain interruption. */
+const STOP_KEYS: Readonly<Record<string, string>> = {
+  app_restart: 'stop_app_restart',
+  round_fuse: 'stop_round_fuse',
+  loop_detected: 'stop_loop_detected',
+  context_overflow: 'stop_context_overflow',
+  persistence_error: 'stop_persistence_error',
+};
+
 /** Choice for a conversation that does not exist yet. */
 export interface DraftAssignment {
   readonly projectId: string | null;
@@ -128,6 +138,7 @@ interface Notice {
   readonly kind: 'cancelled' | 'error';
   readonly code?: string;
   readonly message?: string;
+  readonly details?: Record<string, unknown> | undefined;
   /** Ref of the failed run/cancel attempt: resolves the provider name (B.3). */
   readonly modelRef?: ModelRef | null;
 }
@@ -166,6 +177,24 @@ const ERROR_TITLE_KEYS: Readonly<Record<string, string>> = {
   RATE_LIMITED: 'errTitleRateLimited',
   PROVIDER_UNAVAILABLE: 'errTitleProviderUnavailable',
 };
+
+/** Failures the app itself caused are named by their origin, never as the provider's. */
+const ORIGIN_TITLE_KEYS: Readonly<Record<string, string>> = {
+  runtime: 'errTitleRuntime',
+  context: 'errTitleContext',
+  tool: 'errTitleTool',
+  storage: 'errTitleStorage',
+};
+
+function errorTitleKeyFor(code: string | undefined, details: Record<string, unknown> | undefined): string | undefined {
+  if (details?.['reason'] === 'tool_round_limit') return 'errTitleToolRoundLimit';
+  if (details?.['reason'] === 'operation_still_running') return 'errTitleOperationRunning';
+  const source = details?.['source'];
+  if (typeof source === 'string' && ORIGIN_TITLE_KEYS[source] !== undefined && code !== 'CONTEXT_OVERFLOW') {
+    return ORIGIN_TITLE_KEYS[source];
+  }
+  return code === undefined ? undefined : ERROR_TITLE_KEYS[code];
+}
 
 function errorMessage(cause: unknown): string {
   if (cause instanceof Error) {
@@ -292,6 +321,7 @@ export function ChatView({
   const { t, i18n } = useTranslation();
   const [messages, setMessages] = useState<MessageDTO[] | null>(null);
   const [cancellations, setCancellations] = useState<ReturnType<typeof messagesListResultSchema.parse>['cancellations']>([]);
+  const [failures, setFailures] = useState<ReturnType<typeof messagesListResultSchema.parse>['failures']>([]);
   const [unconfirmedRun, setUnconfirmedRun] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [providers, setProviders] = useState<ProviderDTO[] | null>(null);
@@ -299,6 +329,9 @@ export function ChatView({
   const [stream, setStream] = useState<StreamBuffer | null>(null);
   const [phase, setPhase] = useState<Phase>('idle');
   const [notice, setNotice] = useState<Notice | null>(null);
+  // Cancellations whose operation was not seen to end; the snapshot keeps them across reloads.
+  const [unconfirmed, setUnconfirmed] = useState<{ runId: string; stillRunning: boolean }[]>([]);
+  const [startedAt, setStartedAt] = useState(0);
   const [draft, setDraft] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   // Interrupted runs of this thread (recovery after a crash, R1 block 6 /
@@ -531,13 +564,16 @@ export function ChatView({
   const applySnapshot = useCallback((result: ReturnType<typeof messagesListResultSchema.parse>) => {
     setMessages(result.messages);
     setCancellations(result.cancellations);
+    setFailures(result.failures);
+    setUnconfirmed(result.unconfirmed);
     const active = result.active;
     setUnconfirmedRun(active?.needsReconciliation === true ? active.runId : null);
     if (active !== null && !active.needsReconciliation &&
         (runIdRef.current === null || runIdRef.current === active.runId) && terminalRunId.current !== active.runId) {
       if (runIdRef.current === null) {
         runIdRef.current = active.runId;
-        setPhase('streaming');
+        setPhase(active.cancelling === true ? 'cancelling' : 'streaming');
+        setStartedAt(active.startedAt === undefined ? Date.now() : Date.parse(active.startedAt));
       }
       setStream((previous) => ({
         runId: active.runId,
@@ -565,6 +601,17 @@ export function ChatView({
       // The next terminal event refreshes again; keep the current view.
     }
   }, [applySnapshot, client]);
+
+  const reloadInterrupted = useCallback(async () => {
+    const id = workingThreadId.current;
+    if (client === null || id === null) return;
+    try {
+      const result = runsListResultSchema.parse(await client.request(RUNS_LIST_METHOD, { threadId: id, status: 'interrupted' }));
+      if (id === workingThreadId.current) setInterrupted(result.runs);
+    } catch {
+      // The next load of the conversation discovers it.
+    }
+  }, [client]);
 
   useEffect(() => {
     if (client === null || settingsOpen) {
@@ -631,6 +678,8 @@ export function ChatView({
         setStream({ runId: parsed.data.runId, ref: parsed.data.modelRef, text: '', reasoning: '' });
         setPhase('streaming');
         setNotice(null);
+        setUnconfirmed([]);
+        setStartedAt(Date.now());
       }),
       client.onEvent('run.state', (raw) => {
         const parsed = runStatePayloadSchema.safeParse(raw);
@@ -638,6 +687,22 @@ export function ChatView({
           return;
         }
         const status = parsed.data.status;
+        if (status === 'interrupted') {
+          terminalRunId.current = parsed.data.runId;
+          if (runIdRef.current === parsed.data.runId) {
+            runIdRef.current = null;
+            setStream(null);
+            setPhase('idle');
+          }
+          void reloadMessages();
+          void reloadInterrupted();
+          return;
+        }
+        if (status === 'cancelled' && runIdRef.current === null) {
+          // Possibly an operation that just confirmed it ended.
+          void reloadMessages();
+          return;
+        }
         if (status !== 'queued' && status !== 'streaming') {
           return;
         }
@@ -645,9 +710,11 @@ export function ChatView({
         // interrupted run, R1 block 6): adopt it so its deltas and terminal
         // events land in this view.
         if (runIdRef.current === parsed.data.runId) {
+          if (parsed.data.cancelling === true) setPhase('cancelling');
           return;
         }
         terminalRunId.current = null;
+        setStartedAt(Date.now());
         runIdRef.current = parsed.data.runId;
         activeRefRef.current = parsed.data.modelRef ?? null;
         setStream((current) =>
@@ -694,7 +761,8 @@ export function ChatView({
         setStream(null);
         setPhase('idle');
         if (parsed.data.status === 'cancelled') {
-          setNotice({ kind: 'cancelled' });
+          if (parsed.data.unconfirmed === true) setUnconfirmed([{ runId: parsed.data.runId, stillRunning: true }]);
+          else setNotice({ kind: 'cancelled' });
         }
         void reloadMessages();
       }),
@@ -719,6 +787,7 @@ export function ChatView({
           kind: 'error',
           code: parsed.data.error.code,
           message: parsed.data.error.message,
+          details: parsed.data.error.details,
           modelRef: activeRefRef.current,
         });
         if (parsed.data.persistenceUnconfirmed === true) {
@@ -732,7 +801,7 @@ export function ChatView({
         off();
       }
     };
-  }, [client, reloadMessages]);
+  }, [client, reloadInterrupted, reloadMessages]);
 
   // Auto-scroll: follow new content while the user stays near the bottom.
   useEffect(() => {
@@ -776,6 +845,8 @@ export function ChatView({
         }),
       );
       setDraft('');
+      // The host discards whatever was paused when a new request arrives.
+      setInterrupted([]);
       if (terminalRunId.current === result.runId) {
         await reloadMessages();
         return;
@@ -818,6 +889,8 @@ export function ChatView({
     setPhase('cancelling');
     try {
       const result = runCancelResultSchema.parse(await client.request(RUN_CANCEL_METHOD, { runId }));
+      // An operation is still finishing: the run ends with its own event.
+      if (result.cancelling === true) return;
       if (runIdRef.current === runId) {
         runIdRef.current = null;
         setStream(null);
@@ -871,6 +944,7 @@ export function ChatView({
         runIdRef.current = run.id;
         activeRefRef.current = run.modelRef;
         setStream({ runId: run.id, ref: run.modelRef, text: '', reasoning: '' });
+        setStartedAt(Date.now());
         setPhase('streaming');
         setNotice(null);
       } catch (cause) {
@@ -920,6 +994,7 @@ export function ChatView({
           modelRef: { providerId: selected.provider.id, modelId: selected.model.id },
         }),
       );
+      setInterrupted([]);
       if (terminalRunId.current === result.runId) {
         await reloadMessages();
         return;
@@ -1041,8 +1116,25 @@ export function ChatView({
     errorRef !== null
       ? (providers ?? []).find((entry) => entry.id === errorRef.providerId)?.name
       : undefined;
-  const errorTitleKey =
-    notice !== null && notice.code !== undefined ? ERROR_TITLE_KEYS[notice.code] : undefined;
+  const errorTitleKey = notice === null ? undefined : errorTitleKeyFor(notice.code, notice.details);
+  const errorSource = notice?.details?.['source'];
+  const fromProvider = errorSource === undefined || errorSource === 'provider';
+  const isRoundLimit = notice?.details?.['reason'] === 'tool_round_limit';
+  const stoppedKey = (runId: string | null): string =>
+    unconfirmed.some((entry) => entry.runId === runId) ? 'generationStopUnconfirmed' : 'generationStopped';
+  const failureNote = (entry: (typeof failures)[number]) => (
+    <div className="stopnote" role="status" data-testid={`failed-run-${entry.runId}`} key={entry.runId}>
+      <Icon name="alert" size="xs" />
+      <span className="grow">
+        {t('runFailedNote')} {t(errorTitleKeyFor(entry.error.code, entry.error.details) ?? 'errTitleGeneric')}
+        {(callsByRun.get(entry.runId) ?? []).some(
+          (call) => call.status !== 'denied' && call.effects.some((effect) => effect !== 'read_fs'),
+        ) && `. ${t('resendAfterEffects')}`}
+      </span>
+    </div>
+  );
+  // A failed run without any output has no message of its own: its note follows the user turn.
+  const failedSilently = failures.filter((entry) => !(messages ?? []).some((item) => item.runId === entry.runId));
 
   const draftView = thread === null;
   const conversation = (
@@ -1076,9 +1168,10 @@ export function ChatView({
                         key={entry.runId}
                       >
                         <Icon name="stop" size="xs" />
-                        <span className="grow">{t('generationStopped')}</span>
+                        <span className="grow">{t(stoppedKey(entry.runId))}</span>
                       </div>
                     ))}
+                  {failedSilently.filter((entry) => entry.triggerMessageId === message.id).map(failureNote)}
                   <div className="acts-row">
                     <button
                       type="button"
@@ -1107,14 +1200,20 @@ export function ChatView({
                       stopped={message.status === 'cancelled'}
                     />
                   )}
-                  {message.runId !== null && <ToolCallGroup calls={callsByRun.get(message.runId) ?? []} />}
+                  {/* One block per run, under its last answer (a continued run has several). */}
+                  {message.runId !== null && message.runId !== stream?.runId &&
+                    !messageList.slice(index + 1).some((later) => later.runId === message.runId) && (
+                      <ToolCallGroup calls={callsByRun.get(message.runId) ?? []} />
+                    )}
                   <MarkdownBody text={message.text} />
                   {message.status === 'cancelled' && (
                     <div className="stopnote" role="status" data-testid={`stopped-${message.id}`}>
                       <Icon name="stop" size="xs" />
-                      <span className="grow">{t('generationStopped')}</span>
+                      <span className="grow">{t(stoppedKey(message.runId))}</span>
                     </div>
                   )}
+                  {message.status === 'incomplete' &&
+                    failures.filter((entry) => entry.runId === message.runId).map(failureNote)}
                   {!streaming && (
                     <div className={`acts-row${index === lastIndex ? ' show' : ''}`}>
                       <button
@@ -1171,6 +1270,11 @@ export function ChatView({
                 <ToolCallGroup calls={callsByRun.get(stream.runId) ?? []} />
                 {stream.reasoning !== '' && <ReasoningFold text={stream.reasoning} live />}
                 {stream.text !== '' && <MarkdownBody text={stream.text} />}
+                <RunStatus
+                  activity={phase === 'cancelling' ? 'runStatusCancelling' : (callsByRun.get(stream.runId) ?? []).some((call) => call.status === 'pending_approval') ? 'runStatusApproval' : 'runStatusRunning'}
+                  operations={(callsByRun.get(stream.runId) ?? []).length}
+                  startedAt={startedAt}
+                />
                 {stream.text === '' && stream.reasoning === '' && !callsByRun.has(stream.runId) && (
                   <div className="gen-live" role="status">
                     <span className="spin" aria-hidden="true" />
@@ -1201,13 +1305,13 @@ export function ChatView({
               <div className="row">
                 <Icon name="alert" size="sm" />
                 <b>
-                  {errorProviderName !== undefined ? `${errorProviderName}: ` : ''}
+                  {fromProvider && errorProviderName !== undefined ? `${errorProviderName}: ` : ''}
                   {errorTitleKey !== undefined ? t(errorTitleKey) : t('errTitleGeneric')}
                 </b>
                 {notice.code !== undefined && <span className="tag mono">{notice.code}</span>}
               </div>
               <p>
-                {notice.message !== undefined && `${notice.message} `}
+                {isRoundLimit ? `${t('toolRoundLimitHint')} ` : notice.message !== undefined && `${notice.message} `}
                 {t('messageSaved')}
               </p>
               {notice.code === 'CONTEXT_OVERFLOW' && (
@@ -1279,6 +1383,14 @@ export function ChatView({
                 : toolsStatus.reasons.map((reason) => t(`r3_unavailable_${reason}`)).join(' ')}
             </p>
           )}
+          {unconfirmed[0] !== undefined && (
+            <div className="chat-interrupted" role="status" data-testid="cancel-unconfirmed">
+              <span className="chat-interrupted-text">
+                <Icon name="alert" size="sm" />
+                <span>{t(unconfirmed[0].stillRunning ? 'runCancelUnconfirmed' : 'runCancelUnconfirmedClosed')}</span>
+              </span>
+            </div>
+          )}
           {interrupted !== null && interrupted.length > 0 && (
             <div className="chat-interrupted" role="status" data-testid="chat-interrupted">
               {interrupted.map((run) => (
@@ -1289,17 +1401,22 @@ export function ChatView({
                 >
                   <span className="chat-interrupted-text">
                     <Icon name="alert" size="sm" />
-                    <span>{t('interruptedRunNotice')}</span>
+                    <span>
+                      {t(STOP_KEYS[run.stopReason ?? ''] ?? 'stop_unknown', { tool: run.stopDetail ?? '' })}{' '}
+                      {t(run.resumeBlocked === undefined ? 'interruptedKept' : `resumeBlocked_${run.resumeBlocked}`)}
+                    </span>
                   </span>
                   <span className="chat-interrupted-actions">
-                    <button
-                      type="button"
-                      className="btn sec sm"
-                      data-testid={`resume-run-${run.id}`}
-                      onClick={() => void resumeInterrupted(run)}
-                    >
-                      {t('resumeRun')}
-                    </button>
+                    {run.resumeBlocked === undefined && (
+                      <button
+                        type="button"
+                        className="btn sec sm"
+                        data-testid={`resume-run-${run.id}`}
+                        onClick={() => void resumeInterrupted(run)}
+                      >
+                        {t('resumeRun')}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn sec sm danger"

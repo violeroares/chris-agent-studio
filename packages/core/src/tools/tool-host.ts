@@ -16,9 +16,11 @@ import {
 } from '@cas/protocol';
 import type { StudioEventBus } from '../event-bus';
 import { evaluatePolicy } from '../policy/policy-engine';
-import { NULL_LOGGER, SYSTEM_CLOCK, type ClockPort, type LoggerPort } from '../ports';
+import { NULL_LOGGER, SYSTEM_CLOCK, type ClockPort, type LoggerPort, type UnitOfWorkPort } from '../ports';
+import { persisting } from '../persistence-failure';
 import { canonicalJson, operationDigest, summarizeArguments, type HashPort } from './canonical';
 import { PermissionRules } from './permission-rules';
+import { classifyRepeat, repeatKey, type RepeatVerdict } from './repeat-guard';
 import type {
   ApprovalStorePort,
   CheckpointPort,
@@ -49,6 +51,8 @@ export interface ToolHostOptions {
   readonly logger?: LoggerPort;
   readonly clock?: ClockPort;
   readonly approvalTtlMs?: number;
+  /** Makes an outcome, its audit row and its transcript entry commit together. */
+  readonly uow?: UnitOfWorkPort;
 }
 
 export interface InvokeParams {
@@ -57,13 +61,49 @@ export interface InvokeParams {
   /** The call as the model produced it. */
   readonly call: { readonly id: string; readonly name: string; readonly arguments: string };
   readonly signal: AbortSignal;
+  /** The row recorded from the model turn; without it one is created. */
+  readonly toolCallId?: string;
+  /** Runs inside the transaction that records the outcome. */
+  readonly onRecord?: (result: InvokeResult) => void;
+  /** A note of the host to add after the result the model receives. */
+  readonly annotate?: (outcome: CallOutcome) => string | null;
+  /** The tool is about to run: from here on it may change things until `invoke` returns. */
+  readonly onExecute?: () => void;
+}
+
+/** What a finished call was, for spotting repetitions. */
+export interface CallOutcome {
+  readonly callKey: string;
+  readonly fingerprint: string;
+  readonly mutated: boolean;
 }
 
 /** What goes back to the model. */
 export interface InvokeResult {
   readonly text: string;
   readonly isError: boolean;
+  /** Granted folder the content came from, and the tool group that obtained it. */
+  readonly folderId?: string;
+  readonly toolGroup?: string;
 }
+
+interface Extra {
+  readonly view?: ToolCallDTO['view'];
+  readonly checkpointId?: string | null;
+  /** Journal outcome recorded together with the call's final state. */
+  readonly journal?: 'succeeded' | 'failed' | 'unknown';
+}
+
+type Finish = (status: ToolCallDTO['status'], code: ToolErrorCode | null, message: string, isError: boolean, extra?: Extra) => InvokeResult;
+
+/** Why a call recorded from a model turn was not started. */
+export type SkipReason = 'cancelled' | 'too_many' | 'paused';
+
+const SKIPPED: Record<SkipReason, readonly [ToolCallDTO['status'], ToolErrorCode, string]> = {
+  cancelled: ['cancelled', 'CANCELLED', 'The run was cancelled.'],
+  too_many: ['not_executed', 'NOT_EXECUTED', 'Too many tool calls in one step; this call was not executed.'],
+  paused: ['not_executed', 'NOT_EXECUTED', 'The run paused; this call was not executed.'],
+};
 
 export interface OfferedTools {
   readonly specs: ModelToolSpec[];
@@ -127,6 +167,7 @@ export class ToolHost {
   private readonly logger: LoggerPort;
   private readonly clock: ClockPort;
   private readonly ttlMs: number;
+  private readonly uow: UnitOfWorkPort;
   private readonly waiters = new Map<string, Waiter>();
   readonly rules: PermissionRules;
 
@@ -144,6 +185,7 @@ export class ToolHost {
     this.logger = options.logger ?? NULL_LOGGER;
     this.clock = options.clock ?? SYSTEM_CLOCK;
     this.ttlMs = options.approvalTtlMs ?? APPROVAL_TTL_MS;
+    this.uow = options.uow ?? { transaction: <T>(work: () => T): T => work() };
     this.rules = new PermissionRules(options.ruleStore, this.clock);
   }
 
@@ -180,51 +222,134 @@ export class ToolHost {
 
   // ------------------------------------------------------------------ invoke
 
-  async invoke(params: InvokeParams): Promise<InvokeResult> {
+  /** Parses what the model sent; a failure is recorded on the call, not thrown. */
+  private parse(args: string): { raw: unknown; error: string | null } {
+    if (args.length > MAX_ARGUMENT_BYTES) {
+      return { raw: null, error: 'arguments are too large' };
+    }
+    let raw: unknown;
+    try {
+      raw = args.trim() === '' ? {} : JSON.parse(args);
+    } catch {
+      return { raw: null, error: 'arguments are not valid JSON' };
+    }
+    return raw === null || typeof raw !== 'object' || Array.isArray(raw)
+      ? { raw, error: 'arguments must be a JSON object' }
+      : { raw, error: null };
+  }
+
+  private createRow(params: Pick<InvokeParams, 'runId' | 'threadId' | 'call'>, status: 'planned' | 'running', turn?: number): ToolCallDTO {
     const name = fromWireToolName(params.call.name);
     const tool = this.tools.get(name);
-    const effects = tool === undefined ? [] : [...tool.effects];
-    let raw: unknown = null;
-    let parseError: string | null = null;
-    if (params.call.arguments.length > MAX_ARGUMENT_BYTES) {
-      parseError = 'arguments are too large';
-    } else {
-      try {
-        raw = params.call.arguments.trim() === '' ? {} : JSON.parse(params.call.arguments);
-      } catch {
-        parseError = 'arguments are not valid JSON';
-      }
-      if (parseError === null && (raw === null || typeof raw !== 'object' || Array.isArray(raw))) {
-        parseError = 'arguments must be a JSON object';
-      }
-    }
-    const row = this.toolCalls.create({
+    const { raw, error } = this.parse(params.call.arguments);
+    const summary = error === null ? summarizeArguments(this.hash, raw) : '<unparsed>';
+    return this.toolCalls.create({
       runId: params.runId,
       threadId: params.threadId,
       providerCallId: params.call.id,
       toolName: tool?.name ?? name.slice(0, 64),
       toolVersion: tool?.version ?? '0',
       trustLevel: tool?.trustLevel ?? 'N1',
-      effects,
-      status: 'running',
-      inputSummary: parseError === null ? summarizeArguments(this.hash, raw) : '<unparsed>',
+      effects: tool === undefined ? [] : [...tool.effects],
+      status,
+      inputSummary: summary,
+      ...(turn === undefined ? {} : { turn }),
+      callKey: this.callKey(params.call),
     });
-    this.publish(row);
+  }
+
+  /** Tool and normalized arguments. */
+  private callKey(call: InvokeParams['call']): string {
+    const { raw, error } = this.parse(call.arguments);
+    const args = error === null ? canonicalJson(raw as Parameters<typeof canonicalJson>[0]) : call.arguments.slice(0, 4_000);
+    return this.hash.sha256Hex(`${fromWireToolName(call.name)}\n${args}`);
+  }
+
+  /**
+   * Records a call of a model turn before anything runs (R3.1-DISENO §4, T2). The caller publishes
+   * it once its transaction commits, so a rolled back turn leaves nothing on screen.
+   */
+  plan(params: Pick<InvokeParams, 'runId' | 'threadId' | 'call'> & { readonly turn: number }): { readonly id: string; publish(): void } {
+    const row = this.createRow(params, 'planned', params.turn);
+    return { id: row.id, publish: () => this.publish(row) };
+  }
+
+  /** Closes a recorded call that will not start. */
+  skip(toolCallId: string, name: string, reason: SkipReason, onRecord?: (result: InvokeResult) => void): InvokeResult {
+    const [status, code, message] = SKIPPED[reason];
+    return this.finisher(toolCallId, fromWireToolName(name), () => undefined, onRecord)(status, code, message, true);
+  }
+
+  /**
+   * Records an outcome: journal, audit row and the caller's transcript entry in one transaction
+   * (T4). A failure to save is not swallowed: the run must stop before doing anything else.
+   */
+  private finisher(
+    rowId: string,
+    name: string,
+    folderId: () => string | undefined,
+    onRecord: InvokeParams['onRecord'],
+    note?: (status: ToolCallDTO['status'], code: ToolErrorCode | null, message: string) => string | null,
+  ): Finish {
     const token = newBoundaryToken();
-    const finish = (status: ToolCallDTO['status'], code: ToolErrorCode | null, message: string, isError: boolean, extra: { view?: ToolCallDTO['view']; checkpointId?: string | null } = {}): InvokeResult => {
+    return (status, code, message, isError, extra = {}) => {
       const framed = frameToolResult(name, message, isError, token);
       const stored = message.length > STORED_RESULT_CHARS ? `${message.slice(0, STORED_RESULT_CHARS - 1)}…` : message;
-      this.update(row.id, {
-        status,
-        errorCode: code,
-        resultText: stored,
-        resultTruncated: framed.truncated || message.length > STORED_RESULT_CHARS,
-        endedAt: this.clock.now(),
-        ...(extra.view !== undefined ? { view: extra.view } : {}),
-        ...(extra.checkpointId !== undefined ? { checkpointId: extra.checkpointId } : {}),
-      });
-      return { text: framed.text, isError };
+      const folder = folderId();
+      const group = this.tools.get(name)?.group;
+      // The note is the host's own text: it goes outside the frame and is not part of the outcome.
+      const added = note?.(status, code, message) ?? null;
+      const result: InvokeResult = {
+        text: added === null ? framed.text : `${framed.text}\n${added}`,
+        isError,
+        ...(folder === undefined ? {} : { folderId: folder, ...(group === undefined ? {} : { toolGroup: group }) }),
+      };
+      const row = persisting(() =>
+        this.uow.transaction(() => {
+          if (extra.journal !== undefined) this.journal.appendOutcome(rowId, extra.journal);
+          const updated = this.toolCalls.update(rowId, {
+            status,
+            errorCode: code,
+            resultText: stored,
+            resultTruncated: framed.truncated || message.length > STORED_RESULT_CHARS,
+            endedAt: this.clock.now(),
+            ...(extra.view !== undefined ? { view: extra.view } : {}),
+            ...(extra.checkpointId !== undefined ? { checkpointId: extra.checkpointId } : {}),
+          });
+          onRecord?.(result);
+          return updated;
+        }),
+      );
+      this.publish(row);
+      return result;
     };
+  }
+
+  async invoke(params: InvokeParams): Promise<InvokeResult> {
+    const name = fromWireToolName(params.call.name);
+    const tool = this.tools.get(name);
+    const { raw, error: parseError } = this.parse(params.call.arguments);
+    const row =
+      params.toolCallId === undefined
+        ? persisting(() => this.createRow(params, 'running'))
+        : persisting(() => this.toolCalls.update(params.toolCallId!, { status: 'running' }));
+    this.publish(row);
+    const touched: { folderId?: string; writes?: boolean } = {};
+    const annotate = params.annotate;
+    const finish = this.finisher(
+      row.id,
+      name,
+      () => touched.folderId,
+      params.onRecord,
+      annotate === undefined
+        ? undefined
+        : (status, code, message) =>
+            annotate({
+              callKey: this.callKey(params.call),
+              fingerprint: this.hash.sha256Hex(`${status}\n${code ?? ''}\n${message}`),
+              mutated: status === 'succeeded' && touched.writes === true,
+            }),
+    );
 
     if (tool === undefined) {
       return finish('failed', 'UNKNOWN_TOOL', `Unknown tool "${name.slice(0, 64)}".`, true);
@@ -266,7 +391,10 @@ export class ToolHost {
     if (stable.kind === 'unstable') {
       return finish('failed', 'OPERATION_CHANGED', 'The permissions changed repeatedly while the operation was prepared; nothing was executed.', true);
     }
-    const { scope, prepared } = stable;
+    const { scope } = stable;
+    let { prepared } = stable;
+    if (prepared.classification.folderId !== null) touched.folderId = prepared.classification.folderId;
+    touched.writes = prepared.classification.needsWrite;
     const digest = operationDigest(this.hash, tool, prepared.canonical);
     this.update(row.id, { view: prepared.view, operationDigest: digest });
 
@@ -279,9 +407,22 @@ export class ToolHost {
       return finish('denied', decision.code, `Denied: ${decision.reason}.`, true, { view: prepared.view });
     }
 
+    // Doing again what already happened, or may have, is always the user's call: no standing rule
+    // covers it (R3.1-DISENO §5). A refusal above stays a refusal.
+    const repeat = this.repeatOf(params, tool, prepared);
+    if (repeat !== 'none') {
+      const warning = repeat === 'done' ? ('repeat_done' as const) : ('repeat_uncertain' as const);
+      prepared = {
+        ...prepared,
+        view: { ...prepared.view, warnings: [warning, ...prepared.view.warnings].slice(0, 16) },
+        classification: { ...prepared.classification, rule: null },
+      };
+      this.update(row.id, { view: prepared.view });
+    }
+
     let approvalId: string | null = null;
     let grantedApproval: ApprovalDTO | null = null;
-    if (decision.kind === 'ask') {
+    if (decision.kind === 'ask' || repeat !== 'none') {
       const outcome = await this.askUser({ params, tool, prepared, digest, projectId: scope.projectId, toolCallId: row.id });
       if (outcome.kind !== 'allowed') {
         const messages: Record<typeof outcome.kind, [ToolCallDTO['status'], ToolErrorCode, string]> = {
@@ -326,15 +467,34 @@ export class ToolHost {
     return this.execute({
       params,
       tool,
-      prepared: again.prepared,
+      prepared: repeat === 'none' ? again.prepared : { ...again.prepared, view: prepared.view },
       digest,
       scope: again.scope,
       rowId: row.id,
       approvalId,
       grantedApproval,
-      token,
       finish,
     });
+  }
+
+  private repeatOf(params: InvokeParams, tool: ToolDefinition, prepared: PreparedOperation): RepeatVerdict {
+    if (!prepared.classification.needsWrite) return 'none';
+    const priors = this.journal.priorOperations(params.threadId, params.runId, tool.name);
+    return classifyRepeat(priors, repeatKey(prepared.canonical));
+  }
+
+  /**
+   * Whether the operations of a run are settled: nothing still recorded as in progress, and no
+   * uncertain outcome the user has not resolved.
+   */
+  runState(threadId: string, runId: string): { open: boolean; uncertain: boolean } {
+    const open = this.toolCalls
+      .listByThread(threadId)
+      .some((call) => call.runId === runId && ['planned', 'pending_approval', 'running'].includes(call.status));
+    const uncertain = this.journal
+      .list({ threadId, uncertainOnly: true, limit: Number.MAX_SAFE_INTEGER })
+      .some((entry) => entry.runId === runId);
+    return { open, uncertain };
   }
 
   /**
@@ -373,7 +533,7 @@ export class ToolHost {
     prepared: PreparedOperation;
     approvalId: string | null;
     commit: boolean;
-    finish: (status: ToolCallDTO['status'], code: ToolErrorCode | null, message: string, isError: boolean, extra?: { view?: ToolCallDTO['view']; checkpointId?: string | null }) => InvokeResult;
+    finish: Finish;
     checkpointId?: string | null;
   }): InvokeResult | null {
     const { params, tool, basis, prepared, approvalId, finish } = input;
@@ -421,8 +581,7 @@ export class ToolHost {
     rowId: string;
     approvalId: string | null;
     grantedApproval: ApprovalDTO | null;
-    token: string;
-    finish: (status: ToolCallDTO['status'], code: ToolErrorCode | null, message: string, isError: boolean, extra?: { view?: ToolCallDTO['view']; checkpointId?: string | null }) => InvokeResult;
+    finish: Finish;
   }): Promise<InvokeResult> {
     const { params, tool, prepared, digest, scope, rowId, finish } = input;
     const classification: OperationClassification = prepared.classification;
@@ -433,6 +592,8 @@ export class ToolHost {
       return finish('failed', 'TOOL_FAILED', 'Checkpoints are unavailable, so the operation was not executed.', true);
     }
     if (classification.checkpoint.mode !== 'none' && folder !== undefined && this.checkpoints !== null) {
+      let failure: unknown = null;
+      let incomplete = false;
       try {
         const capture = await this.checkpoints.capture({
           folder,
@@ -446,12 +607,16 @@ export class ToolHost {
           signal: params.signal,
         });
         checkpointId = capture.id;
-        if (!capture.complete && classification.checkpoint.mode === 'files') {
-          // The exact files this operation changes could not all be recorded: it cannot be undone.
-          return finish('failed', 'TOOL_FAILED', 'The restore point could not record every file this operation changes, so it was not executed.', true);
-        }
+        incomplete = !capture.complete && classification.checkpoint.mode === 'files';
       } catch (error) {
-        if (isAbortError(error) || params.signal.aborted) {
+        failure = error;
+      }
+      if (incomplete) {
+        // The exact files this operation changes could not all be recorded: it cannot be undone.
+        return finish('failed', 'TOOL_FAILED', 'The restore point could not record every file this operation changes, so it was not executed.', true);
+      }
+      if (failure !== null) {
+        if (isAbortError(failure) || params.signal.aborted) {
           return finish('cancelled', 'CANCELLED', 'The run was cancelled.', true);
         }
         this.logger.log('error', 'checkpoint failed', { toolCallId: rowId });
@@ -471,7 +636,7 @@ export class ToolHost {
     if (input.grantedApproval !== null) {
       this.activateRule(input.grantedApproval);
     }
-    this.journal.appendIntent({
+    persisting(() => this.journal.appendIntent({
       runId: params.runId,
       toolCallId: rowId,
       toolName: tool.name,
@@ -481,11 +646,13 @@ export class ToolHost {
       trustLevel: tool.trustLevel,
       checkpointId,
       canonicalJson: canonicalJson(prepared.canonical),
-    });
+    }));
     this.update(rowId, { status: 'running', checkpointId, approvalId: input.approvalId });
 
+    let output: Awaited<ReturnType<ToolDefinition['execute']>>;
+    params.onExecute?.();
     try {
-      const output = await tool.execute(prepared, {
+      output = await tool.execute(prepared, {
         runId: params.runId,
         threadId: params.threadId,
         projectId: scope.projectId,
@@ -494,22 +661,20 @@ export class ToolHost {
         signal: params.signal,
         checkpointId,
       });
-      if (checkpointId !== null && output.effectHash !== undefined && classification.checkpoint.mode === 'files') {
-        const target = classification.checkpoint.files[0];
-        if (target !== undefined) {
-          await this.checkpoints?.recordAfter(checkpointId, target, output.effectHash).catch(() => undefined);
-        }
-      }
-      if (params.signal.aborted && tool.trustLevel === 'N2') {
-        this.journal.appendOutcome(rowId, 'failed');
-        return finish('cancelled', 'CANCELLED', `The run was cancelled; the command was stopped. Partial output:\n${output.text}`, true);
-      }
-      const failed = output.isError === true;
-      this.journal.appendOutcome(rowId, failed ? 'failed' : 'succeeded');
-      return finish(failed ? 'failed' : 'succeeded', failed ? 'TOOL_FAILED' : null, output.text, failed);
     } catch (error) {
       return this.afterExecutionError(error, { params, tool, prepared, scope, rowId, finish });
     }
+    if (checkpointId !== null && output.effectHash !== undefined && classification.checkpoint.mode === 'files') {
+      const target = classification.checkpoint.files[0];
+      if (target !== undefined) {
+        await this.checkpoints?.recordAfter(checkpointId, target, output.effectHash).catch(() => undefined);
+      }
+    }
+    if (params.signal.aborted && tool.trustLevel === 'N2') {
+      return finish('cancelled', 'CANCELLED', `The run was cancelled; the command was stopped. Partial output:\n${output.text}`, true, { journal: 'failed' });
+    }
+    const failed = output.isError === true;
+    return finish(failed ? 'failed' : 'succeeded', failed ? 'TOOL_FAILED' : null, output.text, failed, { journal: failed ? 'failed' : 'succeeded' });
   }
 
   private async afterExecutionError(
@@ -520,7 +685,7 @@ export class ToolHost {
       prepared: PreparedOperation;
       scope: ToolScope;
       rowId: string;
-      finish: (status: ToolCallDTO['status'], code: ToolErrorCode | null, message: string, isError: boolean) => InvokeResult;
+      finish: Finish;
     },
   ): Promise<InvokeResult> {
     const { tool, prepared, scope, rowId, finish } = input;
@@ -537,23 +702,23 @@ export class ToolHost {
     } else if (tool.trustLevel === 'N2' && cancelled) {
       settled = 'failed';
     }
-    this.journal.appendOutcome(rowId, settled);
+    const journal = settled;
     if (settled === 'succeeded') {
-      return finish('succeeded', null, 'The operation completed.', false);
+      return finish('succeeded', null, 'The operation completed.', false, { journal });
     }
     if (cancelled) {
-      return finish('cancelled', 'CANCELLED', 'The run was cancelled.', true);
+      return finish('cancelled', 'CANCELLED', 'The run was cancelled.', true, { journal });
     }
     if (settled === 'unknown') {
       this.logger.log('warn', 'tool outcome uncertain', { toolCallId: rowId, tool: tool.name });
-      return finish('unknown', 'RESULT_UNCERTAIN', 'The operation was interrupted and its result is uncertain. Do not assume it happened or repeat it; ask the user.', true);
+      return finish('unknown', 'RESULT_UNCERTAIN', 'The operation was interrupted and its result is uncertain. Do not assume it happened or repeat it; ask the user.', true, { journal });
     }
-    return this.failFromError(error, finish, 'execute');
+    return this.failFromError(error, (status, code, message, isError) => finish(status, code, message, isError, { journal }), 'execute');
   }
 
   private failFromError(
     error: unknown,
-    finish: (status: ToolCallDTO['status'], code: ToolErrorCode | null, message: string, isError: boolean) => InvokeResult,
+    finish: Finish,
     phase: 'prepare' | 'execute',
   ): InvokeResult {
     if (error instanceof DomainError) {
@@ -595,7 +760,7 @@ export class ToolHost {
   }): Promise<{ kind: 'allowed'; approval: ApprovalDTO } | { kind: 'denied' | 'expired' | 'cancelled' }> {
     const { params, tool, prepared } = input;
     const now = this.clock.now();
-    const approval = this.approvals.create({
+    const approval = persisting(() => this.approvals.create({
       runId: params.runId,
       threadId: params.threadId,
       projectId: input.projectId,
@@ -614,7 +779,7 @@ export class ToolHost {
           ? null
           : prepared.classification.rule,
       expiresAt: now + this.ttlMs,
-    });
+    }));
     this.update(input.toolCallId, { status: 'pending_approval', approvalId: approval.id });
     this.bus.emit('approval.requested', approval);
 
@@ -738,6 +903,11 @@ export class ToolHost {
   }
 
   /** Releases waiting approvals (shutdown): they are cancelled in the store. */
+  /** Whether re-executing this run from its history could repeat something that already happened. */
+  hasSideEffects(runId: string): boolean {
+    return this.journal.hasSideEffects(runId);
+  }
+
   dispose(): void {
     for (const [approvalId, waiter] of [...this.waiters]) {
       this.approvals.cancel(approvalId);

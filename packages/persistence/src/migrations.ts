@@ -385,4 +385,33 @@ CREATE INDEX idx_checkpoints_project ON checkpoints (project_id, created_at);`,
 ALTER TABLE permission_rules ADD COLUMN timeout_seconds INTEGER NULL;
 DELETE FROM permission_rules WHERE kind = 'command';`,
   },
+  {
+    // R3.1 (R3.1-DISENO §2): the transcript of a run, so work done with tools survives the process.
+    // Additive only: no existing row is rewritten. compactions.scope_json records which scope a
+    // summary built from tool results belongs to (§0 bis B).
+    id: '0013_r3_1_run_continuity',
+    sql: `CREATE TABLE run_entries (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  turn INTEGER NOT NULL,
+  content_json TEXT NOT NULL,
+  tool_call_id TEXT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE (run_id, seq)
+);
+CREATE INDEX idx_run_entries_thread ON run_entries (thread_id, run_id, seq);
+CREATE INDEX idx_run_entries_call ON run_entries (tool_call_id);
+ALTER TABLE runs ADD COLUMN project_id TEXT NULL;
+ALTER TABLE runs ADD COLUMN transcript_version INTEGER NULL;
+ALTER TABLE runs ADD COLUMN stop_reason TEXT NULL;
+ALTER TABLE runs ADD COLUMN attempts_json TEXT NULL;
+ALTER TABLE tool_calls ADD COLUMN turn INTEGER NULL;
+ALTER TABLE tool_calls ADD COLUMN call_key TEXT NULL;
+ALTER TABLE compactions ADD COLUMN covers_to_entry_seq INTEGER NULL;
+ALTER TABLE compactions ADD COLUMN covers_run_id TEXT NULL;
+ALTER TABLE compactions ADD COLUMN scope_json TEXT NULL;`,
+  },
 ];

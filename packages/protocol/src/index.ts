@@ -12,6 +12,7 @@ export * from './project-docs';
 export * from './context';
 export * from './run-steps';
 export * from './tools';
+export * from './transcript';
 export * from './tool-definition';
 export * from './providers';
 export * from './events';

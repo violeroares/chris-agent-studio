@@ -147,3 +147,13 @@ describe('liveRunMembershipDelta (B.3)', () => {
     expect(liveRunMembershipDelta('run.completed', {})).toBeNull();
   });
 });
+describe('live runs and recoverable stops (R3.1)', () => {
+  it('drops the run when it is interrupted', () => {
+    const live = new Map<string, LiveRunState>();
+    applyLiveRunEvent(live, 'run.created', createdPayload());
+    const interrupted = { runId: RUN_ID, threadId: THREAD_ID, status: 'interrupted', at: '2026-12-10T12:00:00.000Z' };
+    applyLiveRunEvent(live, 'run.state', interrupted);
+    expect(live.size).toBe(0);
+    expect(liveRunMembershipDelta('run.state', interrupted)).toEqual({ threadId: THREAD_ID, live: false });
+  });
+});

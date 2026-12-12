@@ -44,6 +44,10 @@ export function applyLiveRunEvent(
   }
   if (topic === 'run.state') {
     const parsed = runStatePayloadSchema.safeParse(raw);
+    if (parsed.success && parsed.data.status === 'interrupted') {
+      if (live.get(parsed.data.threadId)?.runId === parsed.data.runId) live.delete(parsed.data.threadId);
+      return;
+    }
     if (parsed.success && parsed.data.status === 'streaming' && parsed.data.modelRef !== undefined) {
       const { threadId, runId, modelRef } = parsed.data;
       if (live.get(threadId)?.runId !== runId) {
@@ -91,7 +95,7 @@ export function appendLiveDelta(current: string, text: string, offset = current.
  * sidebar row can render the «Generando» state without rescanning the cache
  * on every delta. Mirrors the validity rules of `applyLiveRunEvent`:
  * invalid payloads are ignored, deltas never change membership, terminal
- * `run.state` events do not evict (only `run.completed`/`run.failed` do).
+ * `run.state` events other than `interrupted` do not evict (`run.completed` and `run.failed` do).
  */
 export function liveRunMembershipDelta(
   topic: LiveRunTopic,
@@ -103,6 +107,9 @@ export function liveRunMembershipDelta(
   }
   if (topic === 'run.state') {
     const parsed = runStatePayloadSchema.safeParse(raw);
+    if (parsed.success && parsed.data.status === 'interrupted') {
+      return { threadId: parsed.data.threadId, live: false };
+    }
     if (parsed.success && parsed.data.status === 'streaming' && parsed.data.modelRef !== undefined) {
       return { threadId: parsed.data.threadId, live: true };
     }

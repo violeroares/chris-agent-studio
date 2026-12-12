@@ -267,6 +267,48 @@ Decisión: subir una carpeta de proyecto de lectura a escritura exige un diálog
 
 Decisión: `ConversationRuntime` itera hasta `MAX_TOOL_ROUNDS = 25` rondas y `MAX_TOOL_CALLS_PER_ROUND = 8`, con guarda de contexto al 95 % de la ventana. Los mensajes de herramienta viven solo durante la ejecución; la tabla `tool_calls` es la auditoría. La cancelación (`AbortSignal`) llega a la herramienta y al proceso hijo.
 
+### ADR-065 — Transcripción persistida como parte del historial (R3.1)
+
+Estado: **aprobado** (2026-12-11), implementado en E2. Sustituye la regla de ADR-064 de que los mensajes de herramienta viven solo durante la ejecución.
+
+Decisión: lo que el modelo produce y recibe en una ejecución (turnos, llamadas y resultados enmarcados) se guarda en SQLite local (`run_entries`), sin cifrado adicional, y forma parte del historial. Nunca se guardan credenciales, cabeceras ni cuerpos HTTP sin sanitizar. Borrar la conversación elimina sus filas de forma explícita (el borrado lógico no dispara cascadas y no garantiza eliminación física). Aislamiento: los resultados solo se reenvían dentro del mismo proyecto y agente y con la carpeta todavía concedida; si no, se sustituyen por una línea del host que mantiene los pares válidos. Las compactaciones de otro ámbito se ignoran. Antes de la migración se crea una copia consistente y verificada de la base; si falla, no se migra. Detalle: R3.1-DISENO.md §0 bis (B, C, D).
+
+### ADR-066 — Sin límite visible de pasos; fusible y detección de bucles (R3.1)
+
+Estado: **aprobado**, implementado en E3. No hay límite de rondas. Fusible interno de 500 inferencias por tramo (desde el envío o la última continuación), que cuenta cada llamada al modelo, incluidos el intento rechazado por desborde, su reintento y los resúmenes; no es configurable ni se muestra. Bucles: misma llamada con el mismo resultado sin cambios intermedios (aviso al 3.º, pausa al 5.º o tras 8 llamadas seguidas sin novedad); tras una compactación se permite releer una vez cada resultado, porque releer lo resumido es legítimo; las llamadas sin novedad siguen contando.
+
+Decisión: se elimina `MAX_TOOL_ROUNDS`. Queda un fusible interno de 500 inferencias por tramo, renovado al continuar, no configurable ni visible, que pausa de forma recuperable. Sin presupuesto obligatorio de tiempo ni de costo. Los bucles se detectan por llamada, resultado y época de cambios; los umbrales son heurísticos y los avisos del host quedan fuera del hash. No se quita el límite antes de tener persistencia y compactación dentro del bucle.
+
+### ADR-067 — Estados, motivo de parada, vigencia y errores de persistencia (R3.1)
+
+Estado: **aprobado**. Implementado en E1: estado de mensaje `incomplete`, origen del error y freno provisorio a «Reanudar». En E2: motivo de parada persistido, vigencia de la continuación (última solicitud, mismo proyecto y agente) y descarte de la pausada al enviar. En E3: límite, bucle, desborde de contexto y fallo de almacenamiento terminan en `interrupted` con motivo; los errores transitorios del proveedor siguen en `failed` hasta E5. La cancelación no libera la conversación mientras una herramienta pueda seguir produciendo efectos. Enmienda ADR-045.
+
+Decisión:
+- `interrupted` se reutiliza con un motivo obligatorio; solo se puede continuar la última ejecución sin mensajes posteriores, y un mensaje nuevo la supera. No se continúa si cambió el proyecto, el agente o el modelo.
+- El parcial de una ejecución fallida se conserva como mensaje `incomplete`: visible con su causa y excluido del contexto.
+- Los errores declaran su origen (`details.source`: `provider`, `runtime`, `context`, `tool`, `storage`) con un mensaje fijo; el límite de pasos es `INTERNAL` con `reason: tool_round_limit`. La sanitización de R1 no cambia.
+- Cancelar bloquea llamadas nuevas y mantiene la exclusión mientras algo pueda producir efectos.
+- Si no se puede guardar, no se asume ningún estado: no se ejecutan herramientas, no se repite nada y se concilia después.
+- Freno provisorio (hasta E2): no se reanuda una ejecución que tenga en el diario una operación no idempotente (incluye cualquier comando de terminal y las inciertas).
+
+### ADR-068 — Compactación dentro de la ejecución (R3.1)
+
+Estado: **aprobado**. E4a (compactación básica dentro de la ejecución) implementada; recorte de resultados y bloque de hechos del host pendientes (E4b). Extiende ADR-048.
+
+Decisión: antes de cada inferencia se mide la entrada completa, incluida la transcripción; al superar el 80 % se recortan resultados antiguos de lectura y, si no alcanza, se resume por un corte que nunca separa una llamada de su resultado. El pedido del usuario va literal y los hechos (archivos modificados, operaciones inciertas) los genera el host.
+
+### ADR-069 — Reintentos y continuación por truncado (R3.1)
+
+Estado: **aprobado**, implementación pendiente (E5). Precisa ADR-044.
+
+Decisión: hasta 3 reintentos de la inferencia actual para errores transitorios (uno para `TIMEOUT`), `Retry-After` hasta 120 s, cancelables. Las herramientas nunca se reintentan solas. Una respuesta truncada se continúa como máximo 2 veces; las llamadas de un turno truncado no se ejecutan.
+
+### ADR-070 — Guarda de repetición de operaciones con efectos (R3.1)
+
+Estado: implementado en E3; presentado para aprobación. Extiende ADR-056 sin relajarlo. **Desvío del diseño:** se eliminó la excepción «hubo otra escritura entre ambas», porque una escritura no relacionada no demuestra que repetir sea seguro.
+
+Decisión: antes de una operación que escribe (`classification.needsWrite`), si el diario de la conversación muestra que la misma ya se realizó (en la misma ejecución, en una no completada o ante el mismo pedido) o que su resultado es incierto, se pide confirmación («Permitir una vez»), aunque exista una regla permanente. La guarda solo endurece.
+
 ---
 
 ## Registro de decisiones de Chris (2026-12-09)
@@ -303,3 +345,12 @@ Decisión: `ConversationRuntime` itera hasta `MAX_TOOL_ROUNDS = 25` rondas y `MA
 - Stack propuesto (ADR-001). **[APROBADO]**
 - Proceso por etapas, documentación en `docs/`, pruebas automatizadas y aprobación antes de cada etapa. **[APROBADO]**
 - Windows Desktop primero; web, móvil y servidor remoto en el futuro, sin implementarlos ahora. **[APROBADO]**
+
+### ADR-071 — Formato de la transcripción y datos propios del proveedor (R3.1)
+
+Estado: implementado en E2; presentado para aprobación.
+
+Decisión: `run_entries.content_json` es una lista ordenada y versionada de partes (`text`, `reasoning`, `tool_call`, `tool_result`) en el orden en que las emitió el modelo. Una parte de tipo desconocido se conserva sin modificar y no se envía. El razonamiento visible se guarda solo para mostrarlo. Los datos opacos de protocolo (bloques firmados, ítems cifrados) no se implementan: caben como partes nuevas, sin migración, y solo un adaptador que los entienda podrá reenviarlos; nunca se tratan como instrucciones ni entran a un resumen, y una compactación o un cambio de ámbito debe descartarlos de los turnos retenidos.
+
+Se agrega, respecto del diseño aprobado, la columna `compactions.scope_json`: la condición B exige que un resumen construido con resultados de herramientas lleve la huella de su ámbito (proyecto, agente y carpetas), y las columnas previstas no permitían guardarla. NULL = resumen de mensajes visibles, con el comportamiento de R2.
+

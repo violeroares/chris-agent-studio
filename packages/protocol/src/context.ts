@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { entityIdSchema } from './ids';
+import { transcriptScopeSchema } from './transcript';
 import { modelRefSchema } from './threads';
 
 /**
@@ -33,6 +34,11 @@ export const compactionDtoSchema = z.object({
   tokensAfter: z.number().int().nonnegative(),
   createdAt: z.string().datetime(),
   supersededBy: entityIdSchema.nullable(),
+  /** Set when the cut falls inside a run: its entries up to `coversToEntrySeq` are summarized. */
+  coversRunId: entityIdSchema.nullable().optional(),
+  coversToEntrySeq: z.number().int().nonnegative().nullable().optional(),
+  /** Set when the summary was built from tool results: the scope it may be used in. */
+  scope: transcriptScopeSchema.nullable().optional(),
 });
 export type CompactionDTO = z.infer<typeof compactionDtoSchema>;
 

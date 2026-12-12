@@ -1,4 +1,4 @@
-import { DomainError, isAbortError } from '@cas/protocol';
+import { DomainError, isAbortError, toWireToolName } from '@cas/protocol';
 import type {
   ChatSendResult,
   CompactionDTO,
@@ -7,19 +7,16 @@ import type {
   EventPayload,
   InferenceLocation,
   MessageDTO,
-  ModelEvent,
-  ModelMessage,
   ModelRef,
-  ModelRequest,
   ProviderLocation,
   RunDTO,
   RunPlacement,
-  RunStepPayload,
+  RunResumeBlock,
   RunUsage,
-  StopReason,
   ThreadMode,
   ThreadSummary,
   TokenCountKind,
+  TranscriptScope,
 } from '@cas/protocol';
 import {
   NULL_LOGGER,
@@ -40,9 +37,15 @@ import {
   type UnitOfWorkPort,
 } from '../ports';
 import type { StudioEventBus } from '../event-bus';
-import { ContextManager, type ContextPlan, type ContextPlanInput } from '../context/context-manager';
-import { estimateMessagesTokens } from '../context/tokens';
+import { ContextManager } from '../context/context-manager';
+import { InMemoryTranscript, type TranscriptPort, type UnansweredToolCall } from '../context/transcript';
+
 import type { OfferedTools, ToolHost } from '../tools/tool-host';
+
+import { PERSISTENCE_ERROR_REASON } from '../persistence-failure';
+import { LoopGuard } from './loop-guard';
+import { contextInput, RunEngine, type ActiveRunRecord } from './run-engine';
+import { publicRunError, stopReasonFor } from './run-errors';
 
 /** Default thread title when the caller does not provide one (data, not UI chrome; the renderer passes localized titles). */
 export const DEFAULT_THREAD_TITLE = 'New conversation';
@@ -77,52 +80,33 @@ export interface ConversationRuntimeOptions {
   /** Aborting it cancels every in-flight run (app shutdown). */
   readonly shutdownSignal?: AbortSignal;
   readonly partialFlushMs?: number;
+  readonly cancelGraceMs?: number;
   /** Compaction persistence; without it the history is never compacted. */
   readonly compactions?: CompactionStorePort;
   /** Instructions and memory that shape each thread's context. */
   readonly contextSources?: ContextSourcePort;
   /** Tool execution (R3); without it no tools are ever offered to a model. */
   readonly tools?: ToolHost;
+  /** Where run transcripts live; in memory when the host does not persist them. */
+  readonly transcripts?: TranscriptPort;
 }
 
-/** Most model↔tool exchanges one run may chain, and calls honored per exchange. */
-export const MAX_TOOL_ROUNDS = 25;
-export const MAX_TOOL_CALLS_PER_ROUND = 8;
-/** Share of the context window a looping run may fill before it stops. */
-const TOOL_LOOP_WINDOW_SHARE = 0.95;
+export { INFERENCE_FUSE, MAX_TOOL_CALLS_PER_ROUND } from './run-engine';
 
-interface PendingToolCall {
-  readonly id: string;
-  readonly name: string;
-  readonly arguments: string;
-}
+/** How long cancellation waits for a running tool before reporting it as unconfirmed. */
+export const DEFAULT_CANCEL_GRACE_MS = 15_000;
 
-/** Mutable state of a run currently being executed (in-memory only). */
-interface ActiveRunRecord {
-  readonly runId: string;
-  readonly threadId: string;
-  readonly modelRef: ModelRef;
-  readonly resolved: ResolvedProvider;
-  estimatedInputTokens: number;
-  readonly controller: AbortController;
-  readonly startedAt: number;
-  cancelRequested: boolean;
-  finalized: boolean;
-  stepId: string | null;
-  text: string;
-  reasoning: string;
-  usage: RunUsage | null;
-  stopReason: StopReason | null;
-  lastFlushAt: number;
-  detachShutdown: (() => void) | null;
-  /** Tools offered for this run (fixed at start), null = none. */
-  readonly offered: OfferedTools | null;
-  /** Assistant tool requests and host results exchanged during this run. */
-  readonly toolMessages: ModelMessage[];
-  pendingCalls: PendingToolCall[];
-  /** Text produced since the last tool round (becomes part of the assistant request). */
-  roundText: string;
-}
+const RESUME_BLOCK_MESSAGES: Record<RunResumeBlock, string> = {
+  side_effects: 'run cannot be resumed after operations with side effects',
+  unreconciled: 'run has operations whose outcome is not recorded yet',
+  uncertain: 'run has operations with an uncertain outcome',
+  superseded: 'run was superseded by a later message',
+  scope_changed: 'the conversation changed project or agent since this run',
+};
+const UNKNOWN_OUTCOME_TEXT =
+  'The result of this operation is unknown. Do not assume it happened, and do not repeat it without verifying.';
+const NOT_EXECUTED_TEXT = 'Interrupted: this call was not executed.';
+const UNRECORDED_RESULT_TEXT = 'This operation ran but its result was not recorded. Do not repeat it without verifying.';
 
 function iso(ms: number): string {
   return new Date(ms).toISOString();
@@ -150,38 +134,6 @@ function buildPlacement(resolved: ResolvedProvider, modelRef: ModelRef): RunPlac
       modelId: modelRef.modelId,
     },
   };
-}
-
-function contextInput(
-  threadId: string,
-  modelRef: ModelRef,
-  resolved: ResolvedProvider,
-  offered: OfferedTools | null = null,
-): ContextPlanInput {
-  return {
-    threadId,
-    model: { modelRef, provider: resolved.provider, modelInfo: resolved.modelInfo },
-    userMaxOutput: resolved.settings?.maxOutputTokens,
-    ...(offered !== null ? { tools: { preamble: offered.preamble, specTokens: offered.specTokens } } : {}),
-  };
-}
-
-function buildRequest(record: ActiveRunRecord, plan: ContextPlan): ModelRequest {
-  const settings = record.resolved.settings;
-  return {
-    model: record.modelRef.modelId,
-    messages: record.toolMessages.length === 0 ? plan.messages : [...plan.messages, ...record.toolMessages],
-    ...(record.offered !== null ? { tools: record.offered.specs } : {}),
-    ...(plan.maxOutputTokens !== undefined ? { maxOutputTokens: plan.maxOutputTokens } : {}),
-    ...(settings?.temperature !== undefined ? { temperature: settings.temperature } : {}),
-    ...(settings?.reasoningBudgetTokens !== undefined
-      ? { reasoning: { budgetTokens: settings.reasoningBudgetTokens } }
-      : {}),
-  };
-}
-
-function partialPayload(record: ActiveRunRecord): RunStepPayload {
-  return { text: record.text, reasoning: record.reasoning };
 }
 
 /**
@@ -238,7 +190,12 @@ export class ConversationRuntime {
   private readonly partialFlushMs: number;
   private readonly context: ContextManager;
   private readonly tools: ToolHost | null;
+  private readonly transcripts: TranscriptPort;
+  private readonly engine: RunEngine;
   private readonly activeRuns = new Map<string, ActiveRunRecord>();
+  /** Conversations where a cancelled operation has not confirmed it ended, by run. */
+  private readonly lingering = new Map<string, string>();
+  private readonly cancelGraceMs: number;
   private disposed = false;
 
   constructor(options: ConversationRuntimeOptions) {
@@ -254,13 +211,40 @@ export class ConversationRuntime {
     this.shutdownSignal = options.shutdownSignal;
     this.partialFlushMs = options.partialFlushMs ?? DEFAULT_PARTIAL_FLUSH_MS;
     this.tools = options.tools ?? null;
+    this.cancelGraceMs = options.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS;
+    this.transcripts = options.transcripts ?? new InMemoryTranscript();
     this.context = new ContextManager({
       messages: options.messages,
       compactions: options.compactions,
       sources: options.contextSources,
       bus: options.bus,
       logger: this.logger,
+      transcripts: this.transcripts,
+      scope: (threadId) => this.scopeOf(threadId),
     });
+    this.engine = new RunEngine({
+      context: this.context,
+      tools: this.tools,
+      transcripts: this.transcripts,
+      uow: this.uow,
+      runSteps: this.runSteps,
+      bus: this.bus,
+      logger: this.logger,
+      clock: this.clock,
+      partialFlushMs: this.partialFlushMs,
+    });
+  }
+
+  /** Where a thread is right now: history gathered elsewhere is not sent. */
+  private scopeOf(threadId: string): TranscriptScope {
+    const thread = this.threads.get(threadId);
+    const scope = this.tools?.scopeFor(threadId);
+    return {
+      projectId: thread?.projectId ?? null,
+      agentId: thread?.agentId ?? null,
+      folderIds: scope?.folders.map((folder) => folder.id) ?? [],
+      toolGroups: Object.entries(scope?.policy ?? {}).flatMap(([group, allowed]) => (allowed ? [group] : [])),
+    };
   }
 
   /**
@@ -268,11 +252,48 @@ export class ConversationRuntime {
    * process died become `interrupted` so the UI can offer resume/discard.
    */
   recoverInterruptedRuns(): string[] {
+    // Tool calls were settled first; completing the transcripts before marking the runs means a
+    // second shutdown in between repeats both steps.
+    // If storage still fails, the runs are marked anyway; resuming writes the results first.
+    try {
+      this.completeTranscript();
+    } catch {
+      this.logger.log('error', 'transcript could not be completed at startup', {});
+    }
     const runIds = this.runs.markActiveRunsInterrupted();
     for (const runId of runIds) {
+      for (const step of this.runSteps.listByRun(runId)) {
+        if (step.status === 'running') this.runSteps.close(step.id, 'failed', this.clock.now());
+      }
       this.logger.log('warn', 'run interrupted by previous shutdown', { runId });
     }
     return runIds;
+  }
+
+  /** Records an answer for every call left without one, so later requests stay the same. */
+  private completeTranscript(runId?: string): void {
+    for (const call of this.transcripts.unanswered(runId)) {
+      this.transcripts.append(this.recoveredResult(call));
+    }
+  }
+
+  private recoveredResult(call: UnansweredToolCall) {
+    const name = toWireToolName(call.toolName);
+    // Where its content came from was not recorded, so none of it is sent.
+    const text =
+      call.status === 'succeeded' || call.status === 'failed'
+        ? UNRECORDED_RESULT_TEXT
+        : call.status === 'unknown' || call.status === 'running'
+          ? UNKNOWN_OUTCOME_TEXT
+          : NOT_EXECUTED_TEXT;
+    return {
+      runId: call.runId,
+      threadId: call.threadId,
+      kind: 'tool_result' as const,
+      turn: call.turn,
+      toolCallId: call.toolCallId,
+      parts: [{ type: 'tool_result' as const, ref: call.toolCallId, name, text, isError: call.status !== 'succeeded' }],
+    };
   }
 
   createThread(
@@ -324,17 +345,30 @@ export class ConversationRuntime {
     const messages = this.listMessages(threadId, params);
     const shown = new Set(messages.map((message) => message.id));
     const partials = new Set(messages.filter((message) => message.status === 'cancelled').map((message) => message.runId));
-    const cancellations = this.runs.listByThread(threadId)
+    const threadRuns = this.runs.listByThread(threadId);
+    const failures = threadRuns.flatMap((run) =>
+      run.status === 'failed' && run.error !== null && shown.has(run.triggerMessageId)
+        ? [{ runId: run.id, triggerMessageId: run.triggerMessageId, error: run.error }]
+        : [],
+    );
+    const cancellations = threadRuns
       .filter((run) => run.status === 'cancelled' && shown.has(run.triggerMessageId) && !partials.has(run.id))
       .map((run) => ({ runId: run.id, triggerMessageId: run.triggerMessageId }));
+    const latest = threadRuns.reduce<RunDTO | null>((last, entry) => (last === null || entry.id > last.id ? entry : last), null);
+    const unconfirmed =
+      latest?.status === 'cancelled' && latest.stopReason === 'cancel_unconfirmed'
+        ? [{ runId: latest.id, stillRunning: this.lingering.get(threadId) === latest.id }]
+        : [];
     const run = this.runs.findActiveByThread(threadId);
     const live = run === null ? undefined : this.activeRuns.get(run.id);
     const active = run === null ? null : {
       runId: run.id, ref: run.modelRef,
       text: live?.text ?? '', reasoning: live?.reasoning ?? '',
       needsReconciliation: live === undefined,
+      ...(run.startedAt === null ? {} : { startedAt: run.startedAt }),
+      ...(live?.cancelRequested === true ? { cancelling: true } : {}),
     };
-    return { messages, cancellations, active };
+    return { messages, cancellations, failures, active, unconfirmed };
   }
 
   listMessages(threadId: string, params: MessageListPortParams = {}): MessageDTO[] {
@@ -351,6 +385,7 @@ export class ConversationRuntime {
    */
   async sendChat(params: SendChatParams): Promise<ChatSendResult> {
     this.assertUsable();
+    this.assertNoLingering(params.threadId);
     const thread = this.threads.get(params.threadId);
     if (thread === null) {
       throw new DomainError('VALIDATION', `thread "${params.threadId}" not found`);
@@ -390,6 +425,13 @@ export class ConversationRuntime {
           `thread "${params.threadId}" already has an active run "${concurrent.id}"`,
         );
       }
+      // A new request supersedes whatever was paused; its work stays in the history.
+      for (const paused of this.runs.listByThread(params.threadId)) {
+        if (paused.status === 'interrupted') {
+          this.runs.markDiscarded(paused.id, startedAt);
+          this.transcripts.setStopReason(paused.id, 'superseded');
+        }
+      }
       const userMessage = this.messages.append({
         threadId: params.threadId,
         role: 'user',
@@ -400,6 +442,13 @@ export class ConversationRuntime {
         triggerMessageId: userMessage.id,
         modelRef: params.modelRef,
         placement,
+      });
+      this.transcripts.start({
+        runId: run.id,
+        threadId: params.threadId,
+        triggerMessageId: userMessage.id,
+        projectId: threadStill.projectId ?? null,
+        agentId: threadStill.agentId ?? null,
       });
       this.runs.markStreaming(run.id, startedAt);
       this.threads.touch(params.threadId, startedAt);
@@ -423,9 +472,17 @@ export class ConversationRuntime {
       lastFlushAt: startedAt,
       detachShutdown: null,
       offered,
-      toolMessages: [],
       pendingCalls: [],
-      roundText: '',
+      parts: [],
+      turn: 0,
+      totals: null,
+      turnUsage: null,
+      inferences: 0,
+      floorInputTokens: undefined,
+      spent: 0,
+      loops: new LoopGuard(),
+      executing: false,
+      cancelTimer: null,
     };
     this.attachShutdown(record);
     this.activeRuns.set(record.runId, record);
@@ -488,8 +545,9 @@ export class ConversationRuntime {
     status: EventPayload<'run.state'>['status'],
     at: number,
     modelRef?: ModelRef,
+    extra: { readonly stopReason?: string; readonly cancelling?: boolean } = {},
   ): void {
-    this.bus.emit('run.state', { runId, threadId, status, at: iso(at), ...(modelRef === undefined ? {} : { modelRef }) });
+    this.bus.emit('run.state', { runId, threadId, status, at: iso(at), ...(modelRef === undefined ? {} : { modelRef }), ...extra });
   }
 
   private attachShutdown(record: ActiveRunRecord): void {
@@ -519,40 +577,13 @@ export class ConversationRuntime {
   private async executeRun(record: ActiveRunRecord): Promise<void> {
     const signal = record.controller.signal;
     try {
-      const step = this.runSteps.append({
-        runId: record.runId,
-        kind: 'model_call',
-        payload: { text: '', reasoning: '' },
-      });
-      record.stepId = step.id;
-      let request = await this.prepareRequest(record);
-      for (let round = 1; ; round += 1) {
-        record.pendingCalls = [];
-        try {
-          await this.streamInto(record, request);
-        } catch (error) {
-          // CONTEXTO-Y-MEMORIA §6: one compaction and one retry on a real
-          // provider overflow, only while nothing has been shown to the user.
-          const retry = round === 1 ? await this.recoverFromOverflow(record, error) : null;
-          if (retry === null) {
-            throw error;
-          }
-          await this.streamInto(record, retry);
-        }
-        if (record.cancelRequested || signal.aborted || record.pendingCalls.length === 0 || this.tools === null) {
-          break;
-        }
-        if (round >= MAX_TOOL_ROUNDS) {
-          throw new DomainError('INVALID_REQUEST', 'tool round limit reached');
-        }
-        await this.runToolRound(record, round);
-        if (record.cancelRequested || signal.aborted) {
-          break;
-        }
-        request = await this.requestAfterTools(record);
-      }
-      if (record.cancelRequested || signal.aborted) {
+      const outcome = await this.engine.execute(record);
+      if (outcome.kind === 'cancelled') {
         this.finalizeCancelled(record);
+        return;
+      }
+      if (outcome.kind === 'interrupted') {
+        this.finalizeInterrupted(record, outcome.reason, outcome.detail);
         return;
       }
       this.finalizeCompleted(record);
@@ -567,139 +598,99 @@ export class ConversationRuntime {
         this.finalizeCancelled(record);
         return;
       }
-      const domain = error instanceof DomainError
-        ? new DomainError(error.code, 'Provider operation failed', { retryable: error.retryable })
-        : new DomainError('INTERNAL', 'Run execution failed');
+      const domain = publicRunError(error);
       this.logger.log('error', 'run failed', {
         runId: record.runId,
         threadId: record.threadId,
         code: domain.code,
+        source: domain.details?.['source'],
       });
-      this.finalizeFailed(record, domain);
+      const reason = stopReasonFor(domain);
+      if (reason === 'context_overflow' || reason === PERSISTENCE_ERROR_REASON) {
+        this.finalizeInterrupted(record, reason);
+      } else {
+        this.finalizeFailed(record, domain);
+      }
+    } finally {
+      // The tool a cancellation gave up on has ended: the conversation is free.
+      if (this.lingering.get(record.threadId) === record.runId) this.confirmEnded(record);
     }
   }
 
-  private async streamInto(record: ActiveRunRecord, request: ModelRequest): Promise<void> {
-    const signal = record.controller.signal;
-    if (record.cancelRequested || signal.aborted) {
+  private confirmEnded(record: ActiveRunRecord): void {
+    this.lingering.delete(record.threadId);
+    // After shutdown nothing was watched any more: the run keeps saying it was not confirmed.
+    if (this.disposed) return;
+    try {
+      this.transcripts.setStopReason(record.runId, null);
+    } catch {
+      this.logger.log('error', 'cancellation could not be marked as confirmed', { runId: record.runId });
       return;
     }
-    for await (const event of record.resolved.provider.stream(request, signal)) {
-      if (record.cancelRequested || signal.aborted) {
-        break;
-      }
-      this.applyEvent(record, event);
-    }
+    this.emitRunState(record.runId, record.threadId, 'cancelled', this.clock.now());
   }
 
-  /** Builds the request, compacting first when the context asks for it. */
-  private async prepareRequest(record: ActiveRunRecord): Promise<ModelRequest> {
-    const input = contextInput(record.threadId, record.modelRef, record.resolved, record.offered);
-    let plan = this.context.plan(input);
-    if (plan.fixedOverflow) {
-      // Compacting the history cannot free what instructions and pinned memory take.
-      throw this.context.overflowError(plan, record.modelRef.modelId);
+  private assertNoLingering(threadId: string): void {
+    if (this.lingering.has(threadId)) {
+      throw new DomainError('INVALID_REQUEST', 'a cancelled operation is still running in this conversation', {
+        details: { reason: 'operation_still_running' },
+      });
     }
-    if (plan.needsCompaction || !plan.fits) {
-      try {
-        await this.context.compact({ ...input, signal: record.controller.signal, force: !plan.fits });
-      } catch (error) {
-        // A preventive compaction that fails does not block a request that fits.
-        if (record.controller.signal.aborted || !plan.fits) {
-          throw error;
-        }
-        this.logger.log('warn', 'preventive compaction failed', { runId: record.runId });
-      }
-      plan = this.context.plan(input);
-    }
-    if (!plan.fits) {
-      throw this.context.overflowError(plan, record.modelRef.modelId);
-    }
-    record.estimatedInputTokens = plan.dto.estimatedInputTokens;
-    return buildRequest(record, plan);
-  }
-
-  private async recoverFromOverflow(
-    record: ActiveRunRecord,
-    error: unknown,
-  ): Promise<ModelRequest | null> {
-    if (
-      !(error instanceof DomainError) ||
-      error.code !== 'CONTEXT_OVERFLOW' ||
-      record.text !== '' ||
-      record.reasoning !== '' ||
-      record.controller.signal.aborted
-    ) {
-      return null;
-    }
-    const input = contextInput(record.threadId, record.modelRef, record.resolved, record.offered);
-    const compaction = await this.context.compact({
-      ...input,
-      signal: record.controller.signal,
-      force: true,
-    });
-    if (compaction === null) {
-      return null;
-    }
-    const plan = this.context.plan(input);
-    return plan.fits ? buildRequest(record, plan) : null;
   }
 
   /**
-   * Executes the calls the model asked for, in order, and appends the
-   * assistant request plus the host's results to the run's exchange.
+   * A recoverable stop: everything produced stays, the reason is stored and nothing runs until the
+   * user continues (ADR-067).
    */
-  private async runToolRound(record: ActiveRunRecord, round: number): Promise<void> {
-    const host = this.tools;
-    if (host === null) {
+  private finalizeInterrupted(record: ActiveRunRecord, reason: string, detail?: string): void {
+    if (record.finalized) {
       return;
     }
-    const calls = record.pendingCalls;
-    record.pendingCalls = [];
-    const roundText = record.roundText;
-    record.roundText = '';
-    const assistantParts: ModelMessage['parts'] = [
-      ...(roundText !== '' ? [{ type: 'text' as const, text: roundText }] : []),
-      ...calls.map((call) => ({ type: 'tool_call' as const, id: call.id, name: call.name, arguments: call.arguments })),
-    ];
-    const results: ModelMessage['parts'] = [];
-    for (const [index, call] of calls.entries()) {
-      let result: { text: string; isError: boolean };
-      if (record.cancelRequested || record.controller.signal.aborted) {
-        result = { text: 'The run was cancelled.', isError: true };
-      } else if (index >= MAX_TOOL_CALLS_PER_ROUND) {
-        result = { text: 'Too many tool calls in one step; this call was not executed.', isError: true };
-      } else {
-        result = await host.invoke({
-          runId: record.runId,
-          threadId: record.threadId,
-          call,
-          signal: record.controller.signal,
-        });
-      }
-      results.push({ type: 'tool_result', callId: call.id, name: call.name, text: result.text, isError: result.isError });
+    const endedAt = this.clock.now();
+    try {
+      this.uow.transaction(() => {
+        this.appendPartial(record, 'incomplete');
+        this.runs.markInterrupted(record.runId, endedAt, reason, detail);
+        if (record.usage !== null) this.transcripts.setUsage(record.runId, record.usage);
+        this.engine.flushPartial(record);
+        if (record.stepId !== null) {
+          this.runSteps.close(record.stepId, 'failed', endedAt);
+        }
+      });
+    } catch {
+      this.handleTerminalWriteFailure(record, 'interrupted');
+      return;
     }
-    this.logger.log('debug', 'tool round finished', { runId: record.runId, round, calls: calls.length });
-    if (record.text !== '' && !record.text.endsWith('\n')) {
-      this.applyEvent(record, { type: 'text_delta', text: '\n\n' });
-      record.roundText = '';
-    }
-    record.toolMessages.push(
-      { role: 'assistant', parts: assistantParts.length > 0 ? assistantParts : [{ type: 'text', text: '' }] },
-      { role: 'tool', parts: results },
-    );
+    record.finalized = true;
+    this.settleTranscript(record.runId);
+    this.emitRunState(record.runId, record.threadId, 'interrupted', endedAt, undefined, { stopReason: reason });
+    this.releaseRecord(record);
   }
 
-  /** Next request of a looping run; stops it before the exchange outgrows the window. */
-  private async requestAfterTools(record: ActiveRunRecord): Promise<ModelRequest> {
-    const plan = this.context.plan(contextInput(record.threadId, record.modelRef, record.resolved, record.offered));
-    const window = plan.dto.contextWindow;
-    const extra = estimateMessagesTokens(record.toolMessages);
-    if (!plan.fits || (window !== null && plan.dto.estimatedInputTokens + extra > window * TOOL_LOOP_WINDOW_SHARE)) {
-      throw this.context.overflowError(plan, record.modelRef.modelId);
+  /** Answers the calls a closed run left open; recovery repeats it if it cannot be saved now. */
+  private settleTranscript(runId: string): void {
+    try {
+      this.completeTranscript(runId);
+    } catch {
+      this.logger.log('error', 'transcript could not be completed', { runId });
     }
-    record.estimatedInputTokens = plan.dto.estimatedInputTokens + extra;
-    return buildRequest(record, plan);
+  }
+
+  private appendPartial(record: ActiveRunRecord, status: 'cancelled' | 'incomplete'): string | null {
+    if ((record.text === '' && record.reasoning === '') || this.threads.get(record.threadId) === null) {
+      return null;
+    }
+    return this.messages.append({
+      threadId: record.threadId,
+      role: 'assistant',
+      text: record.text,
+      reasoning: record.reasoning === '' ? null : record.reasoning,
+      modelRef: record.modelRef,
+      runId: record.runId,
+      tokenCount: null,
+      tokenCountKind: null,
+      status,
+    }).id;
   }
 
   /** Context budget of a thread for a given model, without sending anything. */
@@ -738,72 +729,6 @@ export class ConversationRuntime {
     }
   }
 
-  private applyEvent(record: ActiveRunRecord, event: ModelEvent): void {
-    switch (event.type) {
-      case 'text_delta':
-        record.text += event.text;
-        record.roundText += event.text;
-        this.bus.emit('run.delta', {
-          runId: record.runId,
-          threadId: record.threadId,
-          part: 'text',
-          offset: record.text.length - event.text.length,
-          text: event.text,
-        });
-        this.maybeFlushPartial(record);
-        break;
-      case 'reasoning_delta':
-        record.reasoning += event.text;
-        this.bus.emit('run.delta', {
-          runId: record.runId,
-          threadId: record.threadId,
-          part: 'reasoning',
-          offset: record.reasoning.length - event.text.length,
-          text: event.text,
-        });
-        this.maybeFlushPartial(record);
-        break;
-      case 'usage': {
-        const usage: RunUsage = {
-          inputTokens: event.inputTokens,
-          outputTokens: event.outputTokens,
-          cachedInputTokens: event.cachedInputTokens ?? null,
-          exact: event.exact,
-          estimatedInputTokens: event.exact ? null : record.estimatedInputTokens,
-        };
-        record.usage = usage;
-        this.bus.emit('run.usage', { runId: record.runId, usage });
-        break;
-      }
-      case 'stop':
-        record.stopReason = event.reason;
-        break;
-      case 'tool_call':
-        // Only collected when tools were offered; a call from a model that was
-        // not offered any is ignored, never executed.
-        if (record.offered !== null) {
-          record.pendingCalls.push({ id: event.id, name: event.name, arguments: event.arguments });
-        }
-        break;
-    }
-  }
-
-  /** Throttled partial-output write (R1-D6): at most one per partialFlushMs. */
-  private maybeFlushPartial(record: ActiveRunRecord): void {
-    const now = this.clock.now();
-    if (now - record.lastFlushAt < this.partialFlushMs) {
-      return;
-    }
-    record.lastFlushAt = now;
-    this.flushPartial(record);
-  }
-
-  private flushPartial(record: ActiveRunRecord): void {
-    if (record.stepId !== null) {
-      this.runSteps.updatePayload(record.stepId, partialPayload(record));
-    }
-  }
-
   private finalizeCompleted(record: ActiveRunRecord): void {
     if (record.finalized) {
       return;
@@ -831,7 +756,7 @@ export class ConversationRuntime {
         });
         this.runs.markCompleted(record.runId, endedAt, usage);
         this.threads.touch(record.threadId, endedAt);
-        this.flushPartial(record);
+        this.engine.flushPartial(record);
         if (record.stepId !== null) {
           this.runSteps.close(record.stepId, 'completed', endedAt);
         }
@@ -865,32 +790,19 @@ export class ConversationRuntime {
    * context and never reads as a completed successful answer. Empty partials
    * write no message; the UI notice covers the turn.
    */
-  private finalizeCancelled(record: ActiveRunRecord): void {
+  private finalizeCancelled(record: ActiveRunRecord, unconfirmed = false): void {
     if (record.finalized) {
       return;
     }
     const endedAt = this.clock.now();
-    const hasPartial = record.text !== '' || record.reasoning !== '';
     let assistantMessageId: string | null;
     try {
       assistantMessageId = this.uow.transaction(() => {
-        let messageId: string | null = null;
-        if (hasPartial) {
-          const message = this.messages.append({
-            threadId: record.threadId,
-            role: 'assistant',
-            text: record.text,
-            reasoning: record.reasoning === '' ? null : record.reasoning,
-            modelRef: record.modelRef,
-            runId: record.runId,
-            tokenCount: null,
-            tokenCountKind: null,
-            status: 'cancelled',
-          });
-          messageId = message.id;
-        }
+        const messageId = this.appendPartial(record, 'cancelled');
         this.runs.markCancelled(record.runId, endedAt);
-        this.flushPartial(record);
+        if (record.usage !== null) this.transcripts.setUsage(record.runId, record.usage);
+        this.transcripts.setStopReason(record.runId, unconfirmed ? 'cancel_unconfirmed' : null);
+        this.engine.flushPartial(record);
         if (record.stepId !== null) {
           this.runSteps.close(record.stepId, 'cancelled', endedAt);
         }
@@ -910,6 +822,7 @@ export class ConversationRuntime {
       assistantMessageId,
       usage: null,
       durationMs: Math.max(0, endedAt - record.startedAt),
+      ...(unconfirmed ? { unconfirmed: true } : {}),
     });
     this.releaseRecord(record);
   }
@@ -922,8 +835,24 @@ export class ConversationRuntime {
     const dto: DomainErrorDTO = error.toJSON();
     try {
       this.uow.transaction(() => {
+        // What the model had produced stays visible next to the cause; it never re-enters the context.
+        if (record.text !== '' || record.reasoning !== '') {
+          this.messages.append({
+            threadId: record.threadId,
+            role: 'assistant',
+            text: record.text,
+            reasoning: record.reasoning === '' ? null : record.reasoning,
+            modelRef: record.modelRef,
+            runId: record.runId,
+            tokenCount: null,
+            tokenCountKind: null,
+            status: 'incomplete',
+          });
+        }
         this.runs.markFailed(record.runId, endedAt, dto);
-        this.flushPartial(record);
+        this.transcripts.setStopReason(record.runId, stopReasonFor(error));
+        if (record.usage !== null) this.transcripts.setUsage(record.runId, record.usage);
+        this.engine.flushPartial(record);
         if (record.stepId !== null) {
           this.runSteps.close(record.stepId, 'failed', endedAt);
         }
@@ -957,7 +886,7 @@ export class ConversationRuntime {
    */
   private handleTerminalWriteFailure(
     record: ActiveRunRecord,
-    intended: 'completed' | 'cancelled' | 'failed',
+    intended: 'completed' | 'cancelled' | 'failed' | 'interrupted',
   ): void {
     const endedAt = this.clock.now();
     const dto: DomainErrorDTO = new DomainError(
@@ -972,8 +901,10 @@ export class ConversationRuntime {
     let persistenceUnconfirmed = false;
     try {
       this.uow.transaction(() => {
-        this.runs.markFailed(record.runId, endedAt, dto);
-        this.flushPartial(record);
+        // What was meant to be recoverable stays recoverable.
+        if (intended === 'interrupted') this.runs.markInterrupted(record.runId, endedAt, PERSISTENCE_ERROR_REASON);
+        else this.runs.markFailed(record.runId, endedAt, dto);
+        this.engine.flushPartial(record);
         if (record.stepId !== null) {
           this.runSteps.close(record.stepId, 'failed', endedAt);
         }
@@ -986,6 +917,13 @@ export class ConversationRuntime {
     }
     record.finalized = true;
     if (!persistenceUnconfirmed) {
+      if (intended === 'interrupted') {
+        this.emitRunState(record.runId, record.threadId, 'interrupted', endedAt, undefined, {
+          stopReason: PERSISTENCE_ERROR_REASON,
+        });
+        this.releaseRecord(record);
+        return;
+      }
       this.emitRunState(record.runId, record.threadId, 'failed', endedAt);
     }
     this.bus.emit('run.failed', {
@@ -1002,6 +940,8 @@ export class ConversationRuntime {
     this.activeRuns.delete(record.runId);
     record.detachShutdown?.();
     record.detachShutdown = null;
+    if (record.cancelTimer !== null) clearTimeout(record.cancelTimer);
+    record.cancelTimer = null;
     record.text = '';
     record.reasoning = '';
   }
@@ -1017,7 +957,18 @@ export class ConversationRuntime {
     if (record !== undefined && !record.finalized) {
       record.cancelRequested = true;
       record.controller.abort();
-      this.finalizeCancelled(record);
+      if (record.executing) {
+        // Stored at once: if the app ends while we wait, this must not come back as resumable.
+        try {
+          this.transcripts.setStopReason(record.runId, 'cancel_requested');
+        } catch {
+          this.logger.log('error', 'cancellation could not be saved', { runId: record.runId });
+        }
+        // The conversation stays taken while that operation can still change something.
+        this.awaitTool(record);
+      } else {
+        this.finalizeCancelled(record);
+      }
     }
     const run = this.runs.get(runId);
     if (run === null) {
@@ -1041,6 +992,22 @@ export class ConversationRuntime {
     return run;
   }
 
+  private awaitTool(record: ActiveRunRecord): void {
+    if (record.cancelTimer !== null) return;
+    this.emitRunState(record.runId, record.threadId, 'streaming', this.clock.now(), undefined, { cancelling: true });
+    record.cancelTimer = setTimeout(() => {
+      if (record.finalized) return;
+      this.lingering.set(record.threadId, record.runId);
+      this.finalizeCancelled(record, true);
+      this.settleTranscript(record.runId);
+    }, this.cancelGraceMs);
+  }
+
+  isCancelling(runId: string): boolean {
+    const record = this.activeRuns.get(runId);
+    return record !== undefined && record.cancelRequested && !record.finalized;
+  }
+
   /**
    * Re-executes an interrupted run (startup recovery, MODELO-DATOS §5). The
    * triggering user message is already persisted, so no duplication occurs;
@@ -1058,6 +1025,11 @@ export class ConversationRuntime {
         `run "${runId}" cannot be resumed from status "${run.status}"`,
       );
     }
+    this.assertNoLingering(run.threadId);
+    const blocked = this.resumeBlock(run);
+    if (blocked !== null) {
+      throw new DomainError('INVALID_REQUEST', RESUME_BLOCK_MESSAGES[blocked], { details: { reason: blocked } });
+    }
     const thread = this.threads.get(run.threadId);
     if (thread === null) {
       throw new DomainError('VALIDATION', `thread "${run.threadId}" not found`);
@@ -1069,6 +1041,8 @@ export class ConversationRuntime {
         `thread "${run.threadId}" already has an active run "${active.id}"`,
       );
     }
+    this.assertStillCurrent(run, thread);
+    this.completeTranscript(run.id);
     const resolved = await this.providers.resolve(run.modelRef);
     const offered = this.offerFor(run.threadId, resolved);
     const preview = this.context.plan(contextInput(run.threadId, run.modelRef, resolved, offered));
@@ -1094,10 +1068,20 @@ export class ConversationRuntime {
       lastFlushAt: startedAt,
       detachShutdown: null,
       offered,
-      toolMessages: [],
       pendingCalls: [],
-      roundText: '',
+      parts: [],
+      turn: this.transcripts.lastTurn(runId),
+      totals: run.usage,
+      turnUsage: null,
+      inferences: run.usage === null ? 0 : (run.usage.inferenceCount ?? 1),
+      floorInputTokens: undefined,
+      // A new stretch: the user asked to continue.
+      spent: 0,
+      loops: new LoopGuard(),
+      executing: false,
+      cancelTimer: null,
     };
+    record.usage = run.usage;
     // P2 (audit R1): the status/thread/active checks above ran before the
     // async provider resolve; meanwhile the run may have been resumed by
     // another call, discarded, or the thread deleted. Re-verify inside the
@@ -1127,6 +1111,16 @@ export class ConversationRuntime {
           `thread "${run.threadId}" already has an active run "${concurrent.id}"`,
         );
       }
+      this.assertStillCurrent(current, threadStill);
+      if (this.transcripts.runInfo(runId)?.transcriptVersion == null) {
+        this.transcripts.start({
+          runId,
+          threadId: current.threadId,
+          triggerMessageId: current.triggerMessageId,
+          projectId: threadStill.projectId ?? null,
+          agentId: threadStill.agentId ?? null,
+        });
+      }
       this.runs.markStreaming(runId, startedAt);
     });
     this.attachShutdown(record);
@@ -1138,6 +1132,64 @@ export class ConversationRuntime {
       });
     });
     return this.runs.get(runId) ?? run;
+  }
+
+  /**
+   * Only the latest request of a conversation can be continued, and only in the scope it ran in
+   * (R3.1-DISENO §3).
+   */
+  private assertStillCurrent(run: RunDTO, thread: ThreadSummary): void {
+    const messages = this.messages.list(run.threadId);
+    const at = messages.findIndex((message) => message.id === run.triggerMessageId);
+    if (at >= 0 && messages.slice(at + 1).some((message) => message.role === 'user')) {
+      throw new DomainError('INVALID_REQUEST', 'run was superseded by a later message', {
+        details: { reason: 'superseded' },
+      });
+    }
+    const info = this.transcripts.runInfo(run.id);
+    if (
+      info !== null &&
+      info.transcriptVersion != null &&
+      (info.projectId !== (thread.projectId ?? null) || info.agentId !== (thread.agentId ?? null))
+    ) {
+      throw new DomainError('INVALID_REQUEST', 'the conversation changed project or agent since this run', {
+        details: { reason: 'scope_changed' },
+      });
+    }
+  }
+
+  /**
+   * What prevents continuing a run without risking a repeated operation. A run is continued from
+   * what it recorded, so that record has to be complete.
+   */
+  private resumeBlock(run: RunDTO): RunResumeBlock | null {
+    if (run.status !== 'interrupted') return null;
+    // Offering to continue something that would be refused only leads to an error.
+    const thread = this.threads.get(run.threadId);
+    if (thread !== null) {
+      try {
+        this.assertStillCurrent(run, thread);
+      } catch (error) {
+        const reason = error instanceof DomainError ? error.details?.['reason'] : undefined;
+        if (reason === 'superseded' || reason === 'scope_changed') return reason;
+        throw error;
+      }
+    }
+    if (this.tools === null) return null;
+    // Without a transcript the model would start over, not knowing what it already did.
+    if (this.transcripts.runInfo(run.id)?.transcriptVersion == null && this.tools.hasSideEffects(run.id)) {
+      return 'side_effects';
+    }
+    const state = this.tools.runState(run.threadId, run.id);
+    return state.open ? 'unreconciled' : state.uncertain ? 'uncertain' : null;
+  }
+
+  /** Adds to listed runs what the UI may not offer for them. */
+  annotateRuns(runs: readonly RunDTO[]): RunDTO[] {
+    return runs.map((run) => {
+      const blocked = this.resumeBlock(run);
+      return blocked === null ? run : { ...run, resumeBlocked: blocked };
+    });
   }
 
   /**
@@ -1162,7 +1214,8 @@ export class ConversationRuntime {
       if (!record.finalized) {
         record.cancelRequested = true;
         record.controller.abort();
-        this.finalizeCancelled(record);
+        // Closing the app does not show that a running operation ended.
+        this.finalizeCancelled(record, record.executing);
       }
     }
     this.activeRuns.clear();

@@ -53,8 +53,17 @@ export const runUsageSchema = z.object({
   cachedInputTokens: z.number().int().nonnegative().nullable(),
   exact: z.boolean(),
   estimatedInputTokens: z.number().int().nonnegative().nullable(),
+  /** R3.1, present on runs with more than one inference: the counts above are their sum. */
+  inferenceCount: z.number().int().positive().optional(),
+  lastInputTokens: z.number().int().nonnegative().nullable().optional(),
+  /** False when some inference reported no usage, so the sums fall short. */
+  complete: z.boolean().optional(),
 });
 export type RunUsage = z.infer<typeof runUsageSchema>;
+
+/** Why an interrupted run cannot be continued. */
+export const RUN_RESUME_BLOCKS = ['side_effects', 'unreconciled', 'uncertain', 'superseded', 'scope_changed'] as const;
+export type RunResumeBlock = (typeof RUN_RESUME_BLOCKS)[number];
 
 export const runDtoSchema = z.object({
   id: entityIdSchema,
@@ -68,6 +77,11 @@ export const runDtoSchema = z.object({
   error: domainErrorDtoSchema.nullable(),
   usage: runUsageSchema.nullable(),
   durationMs: z.number().int().nonnegative().nullable(),
+  /** Set on an interrupted run that cannot be resumed without risking a repeated operation. */
+  resumeBlocked: z.enum(RUN_RESUME_BLOCKS).optional(),
+  /** Why an interrupted or failed run stopped, and what it was about. */
+  stopReason: z.string().max(64).optional(),
+  stopDetail: z.string().max(200).optional(),
 });
 export type RunDTO = z.infer<typeof runDtoSchema>;
 
@@ -90,6 +104,8 @@ export const runCancelParamsSchema = z.object({ runId: entityIdSchema }).strict(
 export const runCancelResultSchema = z.object({
   runId: entityIdSchema,
   status: runStatusSchema,
+  /** Cancellation was requested and an operation is still finishing. */
+  cancelling: z.boolean().optional(),
 });
 
 export const runResumeParamsSchema = z.object({ runId: entityIdSchema }).strict();

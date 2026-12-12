@@ -28,10 +28,12 @@ interface RunRow {
   readonly ended_at: number | null;
   readonly error_json: string | null;
   readonly usage_json: string | null;
+  readonly stop_reason: string | null;
+  readonly attempts_json: string | null;
 }
 
-const RUN_COLUMNS = `id, thread_id, trigger_message_id, model_ref_json, placement_json, status,
-  started_at, ended_at, error_json, usage_json`;
+/** Every column: a row written before a column existed reads as not having it. */
+const RUN_COLUMNS = '*';
 
 export interface RunCreateInput {
   readonly threadId: string;
@@ -57,6 +59,12 @@ export interface RunListFilter {
 /** Upper bound for `RunRepository.list` when the caller does not limit. */
 export const DEFAULT_RUN_LIST_LIMIT = 100;
 
+function stopDetailOf(json: string | null | undefined): string | undefined {
+  if (json == null) return undefined;
+  const detail = (JSON.parse(json) as { stopDetail?: unknown }).stopDetail;
+  return typeof detail === 'string' ? detail : undefined;
+}
+
 function toDto(row: RunRow): RunDTO {
   const modelRef = parseJsonColumn(modelRefSchema, row.model_ref_json, 'runs.model_ref_json');
   const placement = parseJsonColumn(runPlacementSchema, row.placement_json, 'runs.placement_json');
@@ -76,6 +84,10 @@ function toDto(row: RunRow): RunDTO {
     error,
     usage,
     durationMs,
+    ...(row.stop_reason == null ? {} : { stopReason: row.stop_reason }),
+    ...(row.stop_reason == null || stopDetailOf(row.attempts_json) === undefined
+      ? {}
+      : { stopDetail: stopDetailOf(row.attempts_json) }),
   });
   if (!parsed.success) {
     throw new CasError('E_VALIDATION', 'run row failed schema validation', parsed.error.issues);
@@ -197,6 +209,8 @@ export class RunRepository {
 
   markStreaming(runId: string, at: number = Date.now()): void {
     this.patch(runId, 'streaming', { startedAt: at });
+    // A run that is streaming again has not stopped for any reason.
+    this.driver.run('UPDATE runs SET stop_reason = NULL WHERE id = ?', [runId]);
   }
 
   markCompleted(runId: string, at: number, usage: RunUsage | null): void {
@@ -211,8 +225,12 @@ export class RunRepository {
     this.patch(runId, 'failed', { endedAt: at, error });
   }
 
-  markInterrupted(runId: string, at: number = Date.now()): void {
+  markInterrupted(runId: string, at: number = Date.now(), reason?: string, detail?: string): void {
     this.patch(runId, 'interrupted', { endedAt: at });
+    if (reason !== undefined) this.driver.run('UPDATE runs SET stop_reason = ? WHERE id = ?', [reason, runId]);
+    if (detail !== undefined) {
+      this.driver.run('UPDATE runs SET attempts_json = ? WHERE id = ?', [JSON.stringify({ stopDetail: detail }), runId]);
+    }
   }
 
   markDiscarded(runId: string, at: number = Date.now()): void {
@@ -225,14 +243,22 @@ export class RunRepository {
    * resume/discard. Returns the affected run ids.
    */
   markActiveRunsInterrupted(at: number = Date.now()): string[] {
+    // A cancellation the app did not live to finish stays a cancellation, not an offer to continue.
+    const cancelled = this.driver.all<{ id: string }>(
+      "SELECT id FROM runs WHERE status IN ('queued', 'streaming') AND stop_reason = 'cancel_requested'",
+    );
+    for (const { id } of cancelled) {
+      this.patch(id, 'cancelled', { endedAt: at });
+      this.driver.run("UPDATE runs SET stop_reason = 'cancel_unconfirmed' WHERE id = ?", [id]);
+    }
     const rows = this.driver.all<{ id: string }>("SELECT id FROM runs WHERE status IN ('queued', 'streaming')");
     if (rows.length === 0) {
-      return [];
+      return cancelled.map((run) => run.id);
     }
     this.driver.run(
-      "UPDATE runs SET status = 'interrupted', ended_at = ? WHERE status IN ('queued', 'streaming')",
+      "UPDATE runs SET status = 'interrupted', stop_reason = 'app_restart', ended_at = ? WHERE status IN ('queued', 'streaming')",
       [at],
     );
-    return rows.map((row) => row.id);
+    return [...cancelled.map((run) => run.id), ...rows.map((row) => row.id)];
   }
 }

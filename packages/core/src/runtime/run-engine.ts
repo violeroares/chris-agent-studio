@@ -1,0 +1,480 @@
+import { DomainError, fromWireToolName, type ModelEvent, type ModelRef, type ModelRequest, type RunStepPayload, type RunUsage, type StopReason, type TranscriptPart } from '@cas/protocol';
+import type { StudioEventBus } from '../event-bus';
+import type { ClockPort, LoggerPort, ResolvedProvider, RunStepStorePort, UnitOfWorkPort } from '../ports';
+import type { ContextManager, ContextPlan, ContextPlanInput } from '../context/context-manager';
+import { estimateTokens } from '../context/tokens';
+import { HEURISTIC_INFLATION } from '../context/budget';
+import type { TranscriptPort } from '../context/transcript';
+import { persisting } from '../persistence-failure';
+import type { InvokeResult, OfferedTools, ToolHost } from '../tools/tool-host';
+import type { LoopGuard } from './loop-guard';
+import { during, writing } from './run-errors';
+
+/**
+ * The model ↔ tool loop of one run (R3.1-DISENO §1). It reports how the run ended; the
+ * conversation runtime owns the run's lifecycle and records that outcome.
+ */
+
+/**
+ * Internal safety stop, not a limit the user manages (ADR-066): model calls a run may start between
+ * two decisions of the user (sending, or continuing), retries and summaries included.
+ */
+export const INFERENCE_FUSE = 500;
+
+/** Calls honored per model turn; the rest are recorded as not executed. */
+export const MAX_TOOL_CALLS_PER_ROUND = 8;
+
+interface PendingToolCall {
+  readonly id: string;
+  readonly name: string;
+  readonly arguments: string;
+}
+
+/** Mutable state of a run currently being executed (in-memory only). */
+export interface ActiveRunRecord {
+  readonly runId: string;
+  readonly threadId: string;
+  readonly modelRef: ModelRef;
+  readonly resolved: ResolvedProvider;
+  estimatedInputTokens: number;
+  readonly controller: AbortController;
+  readonly startedAt: number;
+  cancelRequested: boolean;
+  finalized: boolean;
+  stepId: string | null;
+  text: string;
+  reasoning: string;
+  usage: RunUsage | null;
+  stopReason: StopReason | null;
+  lastFlushAt: number;
+  detachShutdown: (() => void) | null;
+  /** Tools offered for this run (fixed at start), null = none. */
+  readonly offered: OfferedTools | null;
+  pendingCalls: PendingToolCall[];
+  /** What the current inference produced, in emission order. */
+  parts: TranscriptPart[];
+  /** Model turn number within the run, across resumptions. */
+  turn: number;
+  /** Usage of the finished inferences and of the current one. */
+  totals: RunUsage | null;
+  turnUsage: RunUsage | null;
+  inferences: number;
+  /** Lower bound for the next request: what the provider counted plus what was added. */
+  floorInputTokens: number | undefined;
+  /** Model calls started in this stretch, for the fuse. */
+  spent: number;
+  readonly loops: LoopGuard;
+  /** A tool is running and may still change something. */
+  executing: boolean;
+  /** Set while cancellation waits for that tool. */
+  cancelTimer: ReturnType<typeof setTimeout> | null;
+}
+
+function sum(a: number | null, b: number | null): number | null {
+  return a === null ? b : b === null ? a : a + b;
+}
+
+/**
+ * Usage of `count` inferences: the last one (`turn`) added to the previous ones (`total`). A run
+ * with one inference keeps exactly what the provider reported.
+ */
+function addUsage(total: RunUsage | null, turn: RunUsage | null, count: number): RunUsage | null {
+  if (count === 1) return turn;
+  if (turn === null) return total === null ? null : { ...total, inferenceCount: count, complete: false };
+  if (total === null) return { ...turn, inferenceCount: count, lastInputTokens: turn.inputTokens, complete: false };
+  return {
+    inputTokens: sum(total.inputTokens, turn.inputTokens),
+    outputTokens: sum(total.outputTokens, turn.outputTokens),
+    cachedInputTokens: sum(total.cachedInputTokens, turn.cachedInputTokens),
+    exact: total.exact && turn.exact,
+    estimatedInputTokens: turn.estimatedInputTokens,
+    inferenceCount: count,
+    lastInputTokens: turn.inputTokens,
+    complete: total.complete !== false,
+  };
+}
+
+export function contextInput(
+  threadId: string,
+  modelRef: ModelRef,
+  resolved: ResolvedProvider,
+  offered: OfferedTools | null = null,
+): ContextPlanInput {
+  return {
+    threadId,
+    model: { modelRef, provider: resolved.provider, modelInfo: resolved.modelInfo },
+    userMaxOutput: resolved.settings?.maxOutputTokens,
+    ...(offered !== null ? { tools: { preamble: offered.preamble, specTokens: offered.specTokens } } : {}),
+  };
+}
+
+function buildRequest(record: ActiveRunRecord, plan: ContextPlan): ModelRequest {
+  const settings = record.resolved.settings;
+  return {
+    model: record.modelRef.modelId,
+    messages: plan.messages,
+    ...(record.offered !== null ? { tools: record.offered.specs } : {}),
+    ...(plan.maxOutputTokens !== undefined ? { maxOutputTokens: plan.maxOutputTokens } : {}),
+    ...(settings?.temperature !== undefined ? { temperature: settings.temperature } : {}),
+    ...(settings?.reasoningBudgetTokens !== undefined
+      ? { reasoning: { budgetTokens: settings.reasoningBudgetTokens } }
+      : {}),
+  };
+}
+
+function partialPayload(record: ActiveRunRecord): RunStepPayload {
+  return { text: record.text, reasoning: record.reasoning };
+}
+
+export interface RunEngineOptions {
+  readonly context: ContextManager;
+  readonly tools: ToolHost | null;
+  readonly transcripts: TranscriptPort;
+  readonly uow: UnitOfWorkPort;
+  readonly runSteps: RunStepStorePort;
+  readonly bus: StudioEventBus;
+  readonly logger: LoggerPort;
+  readonly clock: ClockPort;
+  readonly partialFlushMs: number;
+}
+
+export type RunOutcome =
+  | { readonly kind: 'completed' }
+  | { readonly kind: 'cancelled' }
+  | { readonly kind: 'interrupted'; readonly reason: 'round_fuse' | 'loop_detected'; readonly detail?: string };
+
+const FUSE: RunOutcome = { kind: 'interrupted', reason: 'round_fuse' };
+
+function loopNote(count: number): string {
+  return `[Application note: you have received this same result ${String(count)} times. Do something different, or answer with what you have.]`;
+}
+
+export class RunEngine {
+  private readonly context: ContextManager;
+  private readonly tools: ToolHost | null;
+  private readonly transcripts: TranscriptPort;
+  private readonly uow: UnitOfWorkPort;
+  private readonly runSteps: RunStepStorePort;
+  private readonly bus: StudioEventBus;
+  private readonly logger: LoggerPort;
+  private readonly clock: ClockPort;
+  private readonly partialFlushMs: number;
+
+  constructor(options: RunEngineOptions) {
+    this.context = options.context;
+    this.tools = options.tools;
+    this.transcripts = options.transcripts;
+    this.uow = options.uow;
+    this.runSteps = options.runSteps;
+    this.bus = options.bus;
+    this.logger = options.logger;
+    this.clock = options.clock;
+    this.partialFlushMs = options.partialFlushMs;
+  }
+
+  flushPartial(record: ActiveRunRecord): void {
+    if (record.stepId !== null) {
+      this.runSteps.updatePayload(record.stepId, partialPayload(record));
+    }
+  }
+
+  async execute(record: ActiveRunRecord): Promise<RunOutcome> {
+    const signal = record.controller.signal;
+    const step = writing(() =>
+      this.runSteps.append({ runId: record.runId, kind: 'model_call', payload: { text: '', reasoning: '' } }),
+    );
+    record.stepId = step.id;
+    const stopped = (): boolean => record.cancelRequested || signal.aborted;
+    while (!stopped()) {
+      if (record.spent >= INFERENCE_FUSE) return FUSE;
+      record.pendingCalls = [];
+      record.parts = [];
+      record.turnUsage = null;
+      const request = await during('context', () => this.prepareRequest(record));
+      // A summary made while preparing may have used up what was left.
+      if (record.spent >= INFERENCE_FUSE) return FUSE;
+      const shown = record.text.length + record.reasoning.length;
+      try {
+        await this.streamInto(record, request);
+      } catch (error) {
+        // CONTEXTO-Y-MEMORIA §6: one compaction and one retry on a real
+        // provider overflow, only while this attempt has shown nothing.
+        const retry = await during('context', () => this.recoverFromOverflow(record, error, shown));
+        if (retry === null) {
+          throw error;
+        }
+        if (record.spent >= INFERENCE_FUSE) return FUSE;
+        await this.streamInto(record, retry);
+      }
+      this.closeInference(record);
+      if (stopped() || record.pendingCalls.length === 0 || this.tools === null) {
+        break;
+      }
+      const loop = await during('tool', () => this.runToolRound(record));
+      if (loop !== null && !stopped()) {
+        return { kind: 'interrupted', reason: 'loop_detected', detail: loop };
+      }
+    }
+    return stopped() ? { kind: 'cancelled' } : { kind: 'completed' };
+  }
+
+  private async streamInto(record: ActiveRunRecord, request: ModelRequest): Promise<void> {
+    const signal = record.controller.signal;
+    if (record.cancelRequested || signal.aborted) {
+      return;
+    }
+    record.spent += 1;
+    await during('provider', async () => {
+      for await (const event of record.resolved.provider.stream(request, signal)) {
+        if (record.cancelRequested || signal.aborted) {
+          break;
+        }
+        this.applyEvent(record, event);
+      }
+    });
+  }
+
+  /** Builds the request, compacting first when the context asks for it. */
+  private async prepareRequest(record: ActiveRunRecord): Promise<ModelRequest> {
+    const input = contextInput(record.threadId, record.modelRef, record.resolved, record.offered);
+    const bounded = { ...input, floorInputTokens: record.floorInputTokens };
+    let plan = this.context.plan(bounded);
+    if (plan.fixedOverflow) {
+      // Compacting the history cannot free what instructions and pinned memory take.
+      throw this.context.overflowError(plan, record.modelRef.modelId);
+    }
+    if (plan.needsCompaction || !plan.fits) {
+      let compacted = false;
+      try {
+        compacted =
+          (await this.context.compact({ ...input, ...this.compactionCall(record), force: !plan.fits })) !== null;
+        if (compacted) record.loops.forget();
+      } catch (error) {
+        // A preventive compaction that fails does not block a request that fits.
+        if (record.controller.signal.aborted || !plan.fits) {
+          throw error;
+        }
+        this.logger.log('warn', 'preventive compaction failed', { runId: record.runId });
+      }
+      if (compacted) record.floorInputTokens = undefined;
+      plan = this.context.plan(compacted ? input : bounded);
+    }
+    // Nothing that does not fit the window is ever sent.
+    if (!plan.fits) {
+      throw this.context.overflowError(plan, record.modelRef.modelId);
+    }
+    record.estimatedInputTokens = plan.dto.estimatedInputTokens;
+    return buildRequest(record, plan);
+  }
+
+  private async recoverFromOverflow(
+    record: ActiveRunRecord,
+    error: unknown,
+    shownBefore: number,
+  ): Promise<ModelRequest | null> {
+    if (
+      !(error instanceof DomainError) ||
+      error.code !== 'CONTEXT_OVERFLOW' ||
+      record.text.length + record.reasoning.length !== shownBefore ||
+      record.pendingCalls.length > 0 ||
+      record.controller.signal.aborted
+    ) {
+      return null;
+    }
+    const input = contextInput(record.threadId, record.modelRef, record.resolved, record.offered);
+    const compaction = await this.context.compact({ ...input, ...this.compactionCall(record), force: true });
+    if (compaction !== null) record.loops.forget();
+    if (compaction === null) {
+      return null;
+    }
+    record.floorInputTokens = undefined;
+    const plan = this.context.plan(input);
+    return plan.fits ? buildRequest(record, plan) : null;
+  }
+
+  private compactionCall(record: ActiveRunRecord): { signal: AbortSignal; onInference: () => void } {
+    return { signal: record.controller.signal, onInference: () => void (record.spent += 1) };
+  }
+
+  private closeInference(record: ActiveRunRecord): void {
+    if (record.finalized) {
+      return;
+    }
+    record.inferences += 1;
+    record.totals = addUsage(record.totals, record.turnUsage, record.inferences);
+    record.usage = record.totals;
+  }
+
+  /**
+   * Executes the calls the model asked for, in order, and appends the
+   * assistant request plus the host's results to the run's exchange.
+   */
+  private async runToolRound(record: ActiveRunRecord): Promise<string | null> {
+    const host = this.tools;
+    if (host === null) {
+      return null;
+    }
+    let loop: string | null = null;
+    const calls = record.pendingCalls;
+    record.pendingCalls = [];
+    record.turn += 1;
+    const turn = record.turn;
+    const identity = { runId: record.runId, threadId: record.threadId };
+    // T2: the turn and its calls are on disk before anything runs.
+    const planned = persisting(() =>
+      this.uow.transaction(() => {
+        const rows = calls.map((call) => host.plan({ ...identity, call, turn }));
+        let next = 0;
+        const parts = record.parts.map((part) => (part.type === 'tool_call' ? { ...part, ref: rows[next++]!.id } : part));
+        this.transcripts.append({ ...identity, kind: 'assistant', turn, parts });
+        if (record.usage !== null) this.transcripts.setUsage(record.runId, record.usage);
+        return rows;
+      }),
+    );
+    for (const row of planned) row.publish();
+    let added = record.parts.reduce(
+      (total, part) =>
+        total + estimateTokens('text' in part && typeof part.text === 'string' ? part.text : 'arguments' in part ? String(part.arguments) : ''),
+      0,
+    );
+    for (const [index, call] of calls.entries()) {
+      const toolCallId = planned[index]!.id;
+      const onRecord = (result: InvokeResult): void => {
+        this.transcripts.append({
+          ...identity,
+          kind: 'tool_result',
+          turn,
+          toolCallId,
+          parts: [
+            {
+              type: 'tool_result',
+              ref: toolCallId,
+              name: call.name,
+              text: result.text,
+              isError: result.isError,
+              ...(result.folderId === undefined ? {} : { folderId: result.folderId }),
+              ...(result.toolGroup === undefined ? {} : { toolGroup: result.toolGroup }),
+            },
+          ],
+        });
+      };
+      let result: InvokeResult;
+      if (record.cancelRequested || record.controller.signal.aborted) {
+        result = host.skip(toolCallId, call.name, 'cancelled', onRecord);
+      } else if (loop !== null) {
+        result = host.skip(toolCallId, call.name, 'paused', onRecord);
+      } else if (index >= MAX_TOOL_CALLS_PER_ROUND) {
+        result = host.skip(toolCallId, call.name, 'too_many', onRecord);
+      } else {
+        try {
+          result = await host.invoke({
+            ...identity,
+            call,
+            toolCallId,
+            onRecord,
+            signal: record.controller.signal,
+            onExecute: () => void (record.executing = true),
+            annotate: (outcome) => {
+              const verdict = record.loops.observe(outcome);
+              if (verdict.stop) loop = fromWireToolName(call.name);
+              return verdict.notice ? loopNote(verdict.count) : null;
+            },
+          });
+        } finally {
+          record.executing = false;
+        }
+      }
+      added += estimateTokens(result.text);
+    }
+    this.logger.log('debug', 'tool round finished', { runId: record.runId, turn, calls: calls.length });
+    // Cancellation gave up waiting: the run is already closed.
+    if (record.finalized) return null;
+    const counted = record.turnUsage as RunUsage | null;
+    record.floorInputTokens =
+      counted !== null && counted.exact && counted.inputTokens !== null
+        ? counted.inputTokens + Math.ceil(added * HEURISTIC_INFLATION)
+        : undefined;
+    if (record.text !== '' && !record.text.endsWith('\n')) {
+      this.applyEvent(record, { type: 'text_delta', text: '\n\n' });
+    }
+    return loop;
+  }
+
+  private applyEvent(record: ActiveRunRecord, event: ModelEvent): void {
+    switch (event.type) {
+      case 'text_delta':
+        record.text += event.text;
+        this.appendPart(record, 'text', event.text);
+        this.bus.emit('run.delta', {
+          runId: record.runId,
+          threadId: record.threadId,
+          part: 'text',
+          offset: record.text.length - event.text.length,
+          text: event.text,
+        });
+        this.maybeFlushPartial(record);
+        break;
+      case 'reasoning_delta':
+        record.reasoning += event.text;
+        this.appendPart(record, 'reasoning', event.text);
+        this.bus.emit('run.delta', {
+          runId: record.runId,
+          threadId: record.threadId,
+          part: 'reasoning',
+          offset: record.reasoning.length - event.text.length,
+          text: event.text,
+        });
+        this.maybeFlushPartial(record);
+        break;
+      case 'usage': {
+        const usage: RunUsage = {
+          inputTokens: event.inputTokens,
+          outputTokens: event.outputTokens,
+          cachedInputTokens: event.cachedInputTokens ?? null,
+          exact: event.exact,
+          estimatedInputTokens: event.exact ? null : record.estimatedInputTokens,
+        };
+        record.turnUsage = usage;
+        record.usage = addUsage(record.totals, usage, record.inferences + 1);
+        this.bus.emit('run.usage', { runId: record.runId, usage: record.usage ?? usage });
+        break;
+      }
+      case 'stop':
+        record.stopReason = event.reason;
+        break;
+      case 'tool_call':
+        // Only collected when tools were offered; a call from a model that was
+        // not offered any is ignored, never executed.
+        if (record.offered !== null) {
+          // Bounded like the request contract, so the call can always be stored and sent back.
+          const call = {
+            id: event.id.slice(0, 200) || `call_${String(record.pendingCalls.length)}`,
+            name: event.name.slice(0, 64) || 'unknown',
+            arguments: event.arguments,
+          };
+          record.pendingCalls.push(call);
+          record.parts.push({ type: 'tool_call', ref: call.id, ...call });
+        }
+        break;
+    }
+  }
+
+  private appendPart(record: ActiveRunRecord, type: 'text' | 'reasoning', text: string): void {
+    const last = record.parts.at(-1);
+    if (last !== undefined && last.type === type && 'text' in last) {
+      record.parts[record.parts.length - 1] = { type, text: `${String(last.text)}${text}` };
+    } else if (text !== '') {
+      record.parts.push({ type, text });
+    }
+  }
+
+  /** Throttled partial-output write (R1-D6): at most one per partialFlushMs. */
+  private maybeFlushPartial(record: ActiveRunRecord): void {
+    const now = this.clock.now();
+    if (now - record.lastFlushAt < this.partialFlushMs) {
+      return;
+    }
+    record.lastFlushAt = now;
+    writing(() => this.flushPartial(record));
+  }
+}

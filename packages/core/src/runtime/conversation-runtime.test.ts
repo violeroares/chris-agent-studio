@@ -576,6 +576,7 @@ interface SetupOptions {
   readonly shutdownSignal?: AbortSignal;
   readonly partialFlushMs?: number;
   readonly db?: Db;
+  readonly runSteps?: RunStepStorePort;
   /** Overrides the in-memory run store (fault-injection tests, P2 audit). */
   readonly runs?: RunStorePort;
   readonly compactions?: CompactionStorePort;
@@ -594,7 +595,7 @@ function setup(options: SetupOptions = {}): Setup {
   });
   const provider: ModelProvider = options.provider ?? new FakeProvider();
   const registry = options.registry ?? makeRegistry({ provider });
-  const runStepStore = makeRunStepStore(db);
+  const runStepStore = options.runSteps ?? makeRunStepStore(db);
   const runtimeOptions: ConversationRuntimeOptions = {
     threads: makeThreadStore(db),
     messages: makeMessageStore(db),
@@ -638,6 +639,11 @@ function payloadsOf<T extends EventTopic>(events: BusEvent[], topic: T): EventPa
   return events
     .filter((event): event is BusEvent<T> => event.topic === topic)
     .map((event) => event.payload);
+}
+
+async function until(condition: () => boolean): Promise<void> {
+  for (let i = 0; i < 500 && !condition(); i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+  expect(condition()).toBe(true);
 }
 
 async function waitFor(
@@ -1167,7 +1173,7 @@ describe('ConversationRuntime — recovery and resume', () => {
     await expectRejected(context.runtime.resumeRun(newEntityId('run')), 'VALIDATION');
   });
 
-  it('resumeRun respects the one-active-run gate', async () => {
+  it('a new message discards the paused run, which can no longer be resumed', async () => {
     const provider = new ControllableProvider({ chunkDelayMs: 10, text: 'g'.repeat(40) });
     const context = setup({ provider });
     const thread = context.runtime.createThread({});
@@ -1176,13 +1182,8 @@ describe('ConversationRuntime — recovery and resume', () => {
     const active = await context.send(thread.id, 'new question');
     await expectRejected(context.runtime.resumeRun(planted.runId), 'INVALID_REQUEST');
     context.runtime.cancelRun(active.runId);
-    const resumed = await context.runtime.resumeRun(planted.runId);
-    expect(resumed.status).toBe('streaming');
-    await waitFor(
-      context.events,
-      'run.completed',
-      (event) => payloadRunId(event) === planted.runId,
-    );
+    await expectRejected(context.runtime.resumeRun(planted.runId), 'INVALID_REQUEST');
+    expect(context.db.runs.find((run) => run.id === planted.runId)?.status).toBe('discarded');
   });
 
   it('discardRun marks interrupted runs discarded and leaves terminal runs untouched', async () => {
@@ -1818,7 +1819,7 @@ describe('ConversationRuntime — context manager (R2)', () => {
     armed = true;
     const before = context.requests.filter((request) => !isSummary(request)).length;
     const runId = await turn(context, thread.id, 'tres');
-    expect(context.db.runs.find((run) => run.id === runId)?.status).toBe('failed');
+    expect(context.db.runs.find((run) => run.id === runId)?.status).toBe('interrupted');
     expect(context.requests.filter((request) => !isSummary(request)).length - before).toBe(2);
   });
 
@@ -1864,5 +1865,82 @@ describe('ConversationRuntime — context manager (R2)', () => {
     });
     runtime.createThread({ title: 't', projectId, agentId });
     expect(created).toEqual([{ title: 't', projectId, agentId }]);
+  });
+});
+
+describe('ConversationRuntime — failure origin and partial output (R3.1)', () => {
+  /** Streams `events`, then throws `failure` on the first call only. */
+  function failingProvider(events: ModelEvent[], failure: Error): { provider: ModelProvider; requests: ModelRequest[] } {
+    const requests: ModelRequest[] = [];
+    const base = new FakeProvider();
+    const provider: ModelProvider = {
+      id: base.id,
+      kind: base.kind,
+      location: base.location,
+      listModels: (signal) => base.listModels(signal),
+      healthCheck: (signal) => base.healthCheck(signal),
+      async *stream(request, signal) {
+        requests.push(request);
+        if (requests.length > 1) {
+          yield* base.stream(request, signal);
+          return;
+        }
+        yield* events;
+        throw failure;
+      },
+    };
+    return { provider, requests };
+  }
+
+  async function failOnce(events: ModelEvent[], failure: Error) {
+    const { provider, requests } = failingProvider(events, failure);
+    const context = setup({ provider });
+    const thread = context.runtime.createThread({});
+    await context.send(thread.id, 'question');
+    const failed = await waitFor(context.events, 'run.failed');
+    return { context, thread, requests, error: expectValidPayload('run.failed', failed.payload).error };
+  }
+
+  it('attributes a provider failure to the provider without publishing its text or details', async () => {
+    const failure = new DomainError('PROVIDER_UNAVAILABLE', 'remote said SECRET', { details: { body: 'SECRET' } });
+    const { context, error } = await failOnce([], failure);
+    expect(error).toEqual({
+      code: 'PROVIDER_UNAVAILABLE',
+      message: 'Provider operation failed',
+      retryable: true,
+      details: { source: 'provider' },
+    });
+    expect(JSON.stringify({ events: context.events, db: context.db.runs, logs: context.logger.entries })).not.toContain('SECRET');
+    expect(context.db.messages.filter((message) => message.role === 'assistant')).toHaveLength(0);
+  });
+
+  it('keeps the partial text and reasoning of a failed run and leaves it out of the next context', async () => {
+    const { context, thread, requests } = await failOnce(
+      [{ type: 'reasoning_delta', text: 'thinking' }, { type: 'text_delta', text: 'half an answer' }],
+      new DomainError('CONNECTIVITY', 'socket closed'),
+    );
+    const [, partial] = context.runtime.listMessages(thread.id);
+    expect(partial).toMatchObject({ role: 'assistant', status: 'incomplete', text: 'half an answer', reasoning: 'thinking' });
+    const second = await context.send(thread.id, 'again');
+    await waitFor(context.events, 'run.completed', (event) => payloadRunId(event) === second.runId);
+    expect(JSON.stringify(requests[1]!.messages)).not.toContain('half an answer');
+  });
+
+  it('attributes a failed partial write to storage', async () => {
+    const db = makeDb();
+    const { provider } = failingProvider([{ type: 'text_delta', text: 'x' }], new Error('unused'));
+    const runSteps = makeRunStepStore(db);
+    const update = runSteps.updatePayload;
+    let failures = 1;
+    runSteps.updatePayload = (stepId, payload) => {
+      if (failures-- > 0) throw new Error('disk SECRET');
+      update(stepId, payload);
+    };
+    const context = setup({ db, provider, runSteps, partialFlushMs: 0 });
+    const thread = context.runtime.createThread({});
+    await context.send(thread.id, 'question');
+    await until(() => context.db.runs.some((run) => run.status === 'interrupted'));
+    expect(JSON.stringify(context.events)).toContain('persistence_error');
+    expect(JSON.stringify(context.events)).not.toContain('SECRET');
   });
 });

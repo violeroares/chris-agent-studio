@@ -1,8 +1,11 @@
 export * from './ports';
+export * from './persistence-failure';
 export * from './event-bus';
 export * from './context/budget';
 export * from './context/tokens';
 export * from './context/summary';
+export * from './context/transcript';
+export * from './context/history';
 export * from './context/context-manager';
 export * from './runtime/conversation-runtime';
 export * from './policy/policy-engine';
@@ -11,3 +14,5 @@ export * from './tools/ports';
 export * from './tools/permission-rules';
 export * from './tools/result-framing';
 export * from './tools/tool-host';
+export * from './runtime/loop-guard';
+export * from './tools/repeat-guard';

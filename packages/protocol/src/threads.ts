@@ -48,7 +48,7 @@ export const messageRoleSchema = z.enum(MESSAGE_ROLES);
  * it is rendered with the "Generación detenida" state and — per R1-D6 — is
  * excluded from the inference context, never presented as a full answer.
  */
-export const MESSAGE_STATUSES = ['complete', 'cancelled'] as const;
+export const MESSAGE_STATUSES = ['complete', 'cancelled', 'incomplete'] as const;
 export type MessageStatus = (typeof MESSAGE_STATUSES)[number];
 export const messageStatusSchema = z.enum(MESSAGE_STATUSES);
 

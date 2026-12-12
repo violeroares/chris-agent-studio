@@ -89,6 +89,14 @@ Cada etapa indica: **qué puede hacer Chris al terminar**, alcance, fuera de alc
 - **Aceptación**: un agente propio corrige un archivo y ejecuta una prueba en una carpeta de ejemplo con aprobaciones; deshacer restaura el estado.
 - **Pruebas**: matriz de políticas y digests; reparse points y rutas UNC/ADS; límites de salida; corpus de inyección de instrucciones.
 
+### R3.1 — Continuidad de ejecuciones de agentes
+- **Chris puede**: encargar tareas largas sin un límite visible de pasos, ver el motivo si algo se detiene y continuar sin perder el trabajo ni repetir operaciones.
+- **Alcance**: errores por origen y parcial visible; transcripción persistida; compactación dentro de la ejecución; fin del límite de 25 rondas con fusible y detección de bucles; guarda de repetición; reintentos y continuación; interfaz de estados. Diseño: `R3.1-DISENO.md`; ADR-065 a ADR-070.
+- **Etapas**: E1, E2, E4a, E3, E4b, E5, E6, E7, E8 (auditoría de Codex), E9, E10. Sin versiones intermedias.
+- **Fuera**: presupuestos de tiempo o costo, modos de permisos, mejoras de UX ajenas, R4.
+- **Depende de**: R3.
+- **Aceptación**: una tarea de más de 40 operaciones con Basalt termina, sin intervención salvo aprobaciones, y sobrevive a un cierre y continuación.
+
 ### R4 — Primer agente externo: ACP + OpenCode
 - **Chris puede**: elegir "OpenCode" como agente, que trabaja en una carpeta del proyecto usando **su propia configuración** (Basalt Local), ver su progreso y responder a sus solicitudes de permiso desde la app.
 - **Alcance**: módulo `agents/` de `@cas/tools` con cliente ACP genérico; perfil OpenCode (`opencode acp`); detección (PATH y versión); `AgentCapabilities` declaradas; mapeo de `session/update` a eventos de la app; `session/request_permission` → bandeja de aprobaciones; cancelación; reanudación si está soportada; clasificación visible de la integración.
@@ -176,3 +184,5 @@ A partir de R5, la propia app puede usarse para coordinar parte del desarrollo (
 5. Entrada a H1 y a H2.
 
 > **Estado R3** (2026-12-11): **completada y aprobada** (aceptación manual de Chris y verificación independiente de Codex sobre `0dcf21d`); integrada a `main`. Ver `docs/desarrollo/R3-PROGRESO.md` y `R3-ACEPTACION.md`.
+>
+> **Estado R3.1** (2026-12-11): diseño aprobado; E1, E2, E4a y E3 aprobadas en `feat/r3.1-agent-execution-continuity`; E4b en curso. Pendiente, después de E4b y antes de E7: **endurecimiento del cierre y la cancelación** (fallo al guardar la intención de cancelar seguido de cierre; cierre del Core Host con operaciones o procesos hijos activos; aviso de operación activa al eliminar una conversación). No son aceptables para publicar R3.1. Ver `docs/desarrollo/R3.1-PROGRESO.md`.

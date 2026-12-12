@@ -52,6 +52,8 @@ export const runStatePayloadSchema = z.object({
   status: runStatusSchema,
   modelRef: modelRefSchema.optional(),
   at: z.string().datetime(),
+  cancelling: z.boolean().optional(),
+  stopReason: z.string().max(64).optional(),
 });
 export type RunStatePayload = z.infer<typeof runStatePayloadSchema>;
 
@@ -80,6 +82,8 @@ export const runCompletedPayloadSchema = z.object({
   assistantMessageId: entityIdSchema.nullable(),
   usage: runUsageSchema.nullable(),
   durationMs: z.number().int().nonnegative(),
+  /** Cancelled without confirmation that the running operation had ended. */
+  unconfirmed: z.boolean().optional(),
 });
 export type RunCompletedPayload = z.infer<typeof runCompletedPayloadSchema>;
 

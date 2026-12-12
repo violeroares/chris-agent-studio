@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { domainErrorDtoSchema } from './domain-errors';
 import { CAS_ERROR_CODES } from './errors';
 import { entityIdSchema } from './ids';
 import {
@@ -303,12 +304,21 @@ export const threadsAssignResultSchema = z.object({ thread: threadSummarySchema 
 export const messagesListResultSchema = z.object({
   messages: z.array(messageDtoSchema),
   cancellations: z.array(z.object({ runId: entityIdSchema, triggerMessageId: entityIdSchema })).default([]),
+  /** Failed runs of the shown turns, so the cause stays next to the turn after a reload. */
+  failures: z
+    .array(z.object({ runId: entityIdSchema, triggerMessageId: entityIdSchema, error: domainErrorDtoSchema }))
+    .default([]),
+  /** The latest run was cancelled without confirming that its operation ended. */
+  unconfirmed: z.array(z.object({ runId: entityIdSchema, stillRunning: z.boolean() })).default([]),
   active: z.object({
     runId: entityIdSchema,
     ref: modelRefSchema,
     text: z.string(),
     reasoning: z.string(),
     needsReconciliation: z.boolean(),
+    startedAt: z.string().datetime().optional(),
+    /** Cancellation was requested and an operation is still finishing. */
+    cancelling: z.boolean().optional(),
   }).nullable().default(null),
 });
 export const providersDeleteResultSchema = okResultSchema;

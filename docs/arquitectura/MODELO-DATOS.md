@@ -102,6 +102,12 @@ Convenciones: `id TEXT PRIMARY KEY` (ULID con prefijo), `created_at`/`updated_at
 
 > **Estado R2**: `0006_r2_agents_projects` crea `agents` (kind `own`), `projects`, `project_folders` (única por proyecto y ruta) y `threads.project_id`/`agent_id`; `0007_r2_memory_context` crea `memories` (ámbitos `global` y `project`, estado `active`/`suggested`), `memories_fts` y `compactions`; `0008_r2_project_docs` crea `project_docs` (texto escrito en la aplicación, ADR-049); `0009_r2_memory_rejections` crea `memory_rejections` (ADR-050); `0010_r2_folders_read_only` normaliza a `read` el acceso de las carpetas ya registradas (ADR-051). Las migraciones son aditivas o conservan los datos. Los campos de VCS de las carpetas aún no existen.
 
+> **R3.1**: desde E1, `messages.status` admite `incomplete` (parcial de una ejecución fallida; la columna no tiene restricción, no hubo migración). Una versión anterior de la aplicación no puede leer esos mensajes. La migración `0013_r3_1_run_continuity` (E2) es solo aditiva: tabla `run_entries`; `runs.project_id`, `transcript_version`, `stop_reason`, `attempts_json`; `tool_calls.turn`, `call_key`; `compactions.covers_to_entry_seq`, `covers_run_id`, `scope_json`. Estados nuevos de `tool_calls`: `planned`, `not_executed` (ADR-065, ADR-071).
+
+> **R3.1 (E3)**: sin migración nueva. `runs.stop_reason` admite además `round_fuse`, `loop_detected`, `cancel_requested` (ejecución aún activa esperando a la herramienta), `cancel_unconfirmed`; `runs.attempts_json` guarda `{stopDetail}` (herramienta repetida) hasta que E5 le dé forma definitiva. La guarda de repetición lee `operation_journal` y `tool_calls`.
+>
+> **Copia previa y recuperación.** Antes de `0013`, una instalación existente se copia con `VACUUM INTO` (incluye lo que está en el WAL) a `studio.db.pre-0013`; se verifica con `integrity_check` y comparando filas por tabla. Nunca se sobrescribe una copia anterior (`-2`, `-3`, …). Si la copia falla, no se migra y la aplicación no arranca. Para volver atrás: cerrar la aplicación, apartar `studio.db`, `studio.db-wal` y `studio.db-shm`, y renombrar la copia a `studio.db`. **Se pierde todo lo escrito después de la copia** y hace falta la versión anterior de la aplicación.
+
 ## 4. Migraciones
 
 - Archivos SQL numerados en `packages/persistence/migrations/NNNN_descripcion.sql`, aplicados en transacción; tabla `schema_migrations(version, applied_at, checksum)`.

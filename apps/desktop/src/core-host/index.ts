@@ -1,4 +1,4 @@
-import { createSqlDriver, migrate, type SqlDriver } from '@cas/persistence';
+import { createSqlDriver, migrateWithBackup, type SqlDriver } from '@cas/persistence';
 import {
   APP_READY_EVENT,
   CasError,
@@ -125,7 +125,10 @@ async function initialize(
   confirmWriteAccess: WriteAccessConfirmer,
 ): Promise<void> {
   driver = await createSqlDriver({ path: dbPath, backend: resolveBackend() });
-  migrate(driver);
+  const migration = await migrateWithBackup(driver, dbPath);
+  if (migration.backupPath !== null) {
+    console.log('[core-host] database copied before migrating');
+  }
   const secretChannel = createSecretChannel(secretsPort);
   services = createCoreHostServices({
     driver,
@@ -149,8 +152,9 @@ async function initialize(
   });
   // MODELO-DATOS §5: runs left in flight by a previous shutdown become
   // interrupted so the UI can offer resume/discard.
-  services.runtime.recoverInterruptedRuns();
+  // Tool calls first: completing the transcripts needs to know how each one ended.
   await services.recoverTools();
+  services.runtime.recoverInterruptedRuns();
 }
 
 function start(): void {
@@ -194,8 +198,10 @@ function start(): void {
       bridgePort.start();
       try {
         await initialize(data.dbPath, port, secretsPort, pickFolder, confirmWriteAccess);
-      } catch {
-        console.error('[core-host] initialization failed');
+      } catch (error) {
+        // Only the app's own fixed texts are logged; a driver error may quote file content.
+        const backup = error instanceof Error && error.message.startsWith('database backup failed');
+        console.error(backup ? `[core-host] ${error.message}` : '[core-host] initialization failed');
         process.exit(1);
         return;
       }

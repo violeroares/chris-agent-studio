@@ -63,6 +63,7 @@ import {
   RunRepository,
   RunStepRepository,
   SecretRepository,
+  TranscriptRepository,
   SettingsRepository,
   ThreadRepository,
   withTransaction,
@@ -123,6 +124,8 @@ export const PROVIDER_CALL_TIMEOUT_MS = 15_000;
 
 export interface CoreHostServicesOptions {
   readonly driver: SqlDriver;
+  /** How long cancellation waits for a running tool; tests shorten it. */
+  readonly cancelGraceMs?: number;
   /** Private main↔Core Host secret channel (R1-D7). */
   readonly secretChannel: SecretChannel;
   readonly appName?: string;
@@ -186,6 +189,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
   const messagesRepo = new MessageRepository(driver);
   const runsRepo = new RunRepository(driver);
   const runStepsRepo = new RunStepRepository(driver);
+  const transcripts = new TranscriptRepository(driver);
   const providersRepo = new ProviderRepository(driver);
   const modelsRepo = new ModelRepository(driver);
   const credentialsRepo = new CredentialRepository(driver);
@@ -228,6 +232,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     compactions: workspace.compactions,
     contextSources: workspace.contextSources,
     ...(toolsService !== null ? { tools: toolsService.host } : {}),
+    ...(options.cancelGraceMs === undefined ? {} : { cancelGraceMs: options.cancelGraceMs }),
     threads: threadsRepo,
     messages: messagesRepo,
     runs: runsRepo,
@@ -235,6 +240,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     providers: registry,
     uow,
     bus,
+    transcripts,
     ...(options.logger !== undefined ? { logger: options.logger } : {}),
     ...(options.clock !== undefined ? { clock: options.clock } : {}),
     ...(options.shutdownSignal !== undefined ? { shutdownSignal: options.shutdownSignal } : {}),
@@ -346,7 +352,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     [RUN_CANCEL_METHOD]: (params) => {
       const parsed = runCancelParamsSchema.parse(params ?? {});
       const run = runtime.cancelRun(parsed.runId);
-      return { runId: run.id, status: run.status };
+      return { runId: run.id, status: run.status, ...(runtime.isCancelling(run.id) ? { cancelling: true } : {}) };
     },
     [RUN_RESUME_METHOD]: async (params) => {
       const parsed = runResumeParamsSchema.parse(params ?? {});
@@ -363,11 +369,13 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     [RUNS_LIST_METHOD]: (params) => {
       const parsed = runsListParamsSchema.parse(params ?? {});
       return {
-        runs: runsRepo.list({
-          ...(parsed.threadId !== undefined ? { threadId: parsed.threadId } : {}),
-          ...(parsed.status !== undefined ? { status: parsed.status } : {}),
-          ...(parsed.limit !== undefined ? { limit: parsed.limit } : {}),
-        }),
+        runs: runtime.annotateRuns(
+          runsRepo.list({
+            ...(parsed.threadId !== undefined ? { threadId: parsed.threadId } : {}),
+            ...(parsed.status !== undefined ? { status: parsed.status } : {}),
+            ...(parsed.limit !== undefined ? { limit: parsed.limit } : {}),
+          }),
+        ),
       };
     },
 
