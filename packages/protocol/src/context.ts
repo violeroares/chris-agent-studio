@@ -61,6 +61,11 @@ export const contextPlanDtoSchema = z.object({
   compactionThresholdPercent: z.number().int().min(1).max(100).nullable().default(null),
   /** When the compaction in force was created. */
   lastCompactionAt: z.string().datetime().nullable().default(null),
+  /**
+   * Older content kept out of the request (ADR-074): it depended on access no longer granted, or
+   * what it depended on was never recorded. Only the reasons: never the content.
+   */
+  excluded: z.object({ access: z.boolean(), unknown: z.boolean() }).default({ access: false, unknown: false }),
 });
 export type ContextPlanDTO = z.infer<typeof contextPlanDtoSchema>;
 

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { domainErrorDtoSchema } from './domain-errors';
 import { entityIdSchema } from './ids';
 import { appReadyPayloadSchema } from './methods';
-import { runPlacementSchema, runStatusSchema, runUsageSchema } from './runs';
+import { runActivitySchema, runPlacementSchema, runStatusSchema, runUsageSchema } from './runs';
 import { modelRefSchema } from './threads';
 import { approvalDtoSchema, approvalResolvedPayloadSchema, toolCallDtoSchema } from './tools';
 
@@ -24,6 +24,7 @@ export const EVENT_TOPICS = [
   'run.created',
   'run.state',
   'run.delta',
+  'run.progress',
   'run.retrying',
   'run.usage',
   'run.completed',
@@ -70,6 +71,14 @@ export const runDeltaPayloadSchema = z.object({
 });
 export type RunDeltaPayload = z.infer<typeof runDeltaPayloadSchema>;
 
+/** An inference has started: the run is generating, or going on from a reply that was cut off. */
+export const runProgressPayloadSchema = z.object({
+  runId: entityIdSchema,
+  threadId: entityIdSchema,
+  activity: runActivitySchema,
+});
+export type RunProgressPayload = z.infer<typeof runProgressPayloadSchema>;
+
 /**
  * A failed inference is about to be tried again. What it had streamed is dropped: the live text
  * goes back to the offsets given here.
@@ -77,6 +86,8 @@ export type RunDeltaPayload = z.infer<typeof runDeltaPayloadSchema>;
 export const runRetryingPayloadSchema = z.object({
   runId: entityIdSchema,
   threadId: entityIdSchema,
+  /** The delay is the one the provider asked for (Retry-After), not the app's own backoff. */
+  providerAsked: z.boolean().default(false),
   /** Retry number, from 1; the first attempt is not a retry. */
   attempt: z.number().int().positive(),
   maxRetries: z.number().int().positive(),
@@ -144,6 +155,7 @@ export const eventPayloadSchemas = {
   'run.created': runCreatedPayloadSchema,
   'run.state': runStatePayloadSchema,
   'run.delta': runDeltaPayloadSchema,
+  'run.progress': runProgressPayloadSchema,
   'run.retrying': runRetryingPayloadSchema,
   'run.usage': runUsagePayloadSchema,
   'run.completed': runCompletedPayloadSchema,

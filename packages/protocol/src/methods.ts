@@ -12,6 +12,7 @@ import {
   runResumeResultSchema,
   runsListParamsSchema,
   runsListResultSchema,
+  runActivitySchema,
 } from './runs';
 import {
   modelsListParamsSchema,
@@ -319,6 +320,8 @@ export const messagesListResultSchema = z.object({
     startedAt: z.string().datetime().optional(),
     /** Cancellation was requested and an operation is still finishing. */
     cancelling: z.boolean().optional(),
+    /** What the current inference is doing, for a view that missed the events. */
+    activity: runActivitySchema.optional(),
   }).nullable().default(null),
 });
 export const providersDeleteResultSchema = okResultSchema;

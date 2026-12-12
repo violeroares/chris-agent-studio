@@ -1155,3 +1155,139 @@ describe('ChatView — unconfirmed cancellation after a reload (R3.1 E3)', () =>
     expect(screen.queryByText('Generación detenida')).toBeNull();
   });
 });
+
+describe('ChatView: states of a run (R3.1 E6)', () => {
+  const retrying = (overrides: Record<string, unknown> = {}) => ({
+    runId: RUN_ID,
+    threadId: THREAD_ID,
+    attempt: 1,
+    maxRetries: 3,
+    delayMs: 8_000,
+    code: 'CONNECTIVITY',
+    providerAsked: false,
+    textOffset: 0,
+    reasoningOffset: 0,
+    at: new Date().toISOString(),
+    ...overrides,
+  });
+  const status = (): string => screen.getByTestId('run-status').textContent ?? '';
+  const open = async (options: FakeClientOptions = {}): Promise<FakeClient> => {
+    const client = fakeClient(options);
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    await startStreaming(client);
+    return client;
+  };
+  const progress = (client: FakeClient, kind: string): void =>
+    client.emit('run.progress', { runId: RUN_ID, threadId: THREAD_ID, activity: { kind } });
+  const delta = (client: FakeClient, part: string): void =>
+    client.emit('run.delta', { runId: RUN_ID, threadId: THREAD_ID, part, text: 'x' });
+
+  it('tells generating, reasoning and continuing apart, only as reported', async () => {
+    const client = await open({ providers: [provider], models: [model] });
+    progress(client, 'generating');
+    expect(status()).toContain('Generando');
+    delta(client, 'reasoning');
+    expect(status()).toContain('Razonando');
+    delta(client, 'text');
+    expect(status()).toContain('Generando');
+    progress(client, 'continuing');
+    expect(status()).toContain('Continuando');
+  });
+
+  it('shows the retry, its attempt and the wait until the next inference starts', async () => {
+    const client = await open({ providers: [provider], models: [model] });
+    client.emit('run.retrying', retrying());
+    expect(status()).toContain('Reintentando (1 de 3)');
+    expect(status()).toContain('no se pudo conectar');
+    expect(status()).toContain('en 8 s');
+    client.emit('run.retrying', retrying({ attempt: 2, providerAsked: true, code: 'RATE_LIMITED' }));
+    expect(status()).toContain('El proveedor pide esperar');
+    expect(status()).toContain('2 de 3');
+    progress(client, 'generating');
+    expect(status()).not.toContain('Reintentando');
+  });
+
+  it('restores a wait in progress from the snapshot', async () => {
+    const client = fakeClient({
+      providers: [provider],
+      models: [model],
+      messages: [message()],
+      active: {
+        runId: RUN_ID, ref: MODEL_REF, text: '', reasoning: '', needsReconciliation: false,
+        activity: { kind: 'retry_wait', attempt: 2, maxRetries: 3, retryAt: new Date(Date.now() + 5_000).toISOString(), code: 'TIMEOUT', providerAsked: false },
+      } as never,
+    });
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    expect(status()).toContain('Reintentando (2 de 3)');
+  });
+
+  it('shows running tools', async () => {
+    await open({
+      providers: [provider],
+      models: [model],
+      toolCalls: [{
+        id: `tcl_${'0'.repeat(25)}1`, runId: RUN_ID, threadId: THREAD_ID, projectId: `prj_${'0'.repeat(25)}1`,
+        seq: 0, toolName: 'fs.read_file', toolVersion: '1', trustLevel: 'N1', effects: ['read_fs'], status: 'running',
+        inputSummary: 'a.txt', view: null, resultText: null, resultTruncated: false, errorCode: null, approvalId: null,
+        operationDigest: null, checkpointId: null, startedAt: TS, endedAt: null, durationMs: null,
+      }],
+    });
+    await waitFor(() => expect(status()).toContain('Ejecutando herramientas'));
+  });
+
+  it('does not offer to continue before the wait is over, and dates it in the app language', async () => {
+    const until = new Date(Date.now() + 36 * 3_600_000);
+    const client = fakeClient({
+      messages: [message()],
+      interruptedRuns: [interruptedRun({ stopReason: 'provider_wait', stopDetail: until.toISOString() })],
+    });
+    renderChat(client);
+    await loadChat();
+    expect((screen.getByTestId(`resume-run-${RUN_ID}`) as HTMLButtonElement).disabled).toBe(true);
+    const day = new Intl.DateTimeFormat('es', { day: 'numeric', month: 'long' }).format(until);
+    expect(screen.getByTestId(`interrupted-run-${RUN_ID}`).textContent).toContain(day);
+  });
+
+  it('translates why a run could not be continued', async () => {
+    const client = fakeClient({ messages: [message()], interruptedRuns: [interruptedRun()] });
+    const request = client.request.bind(client);
+    client.request = (async (method: string, params?: unknown) => {
+      if (method === 'run.resume') {
+        throw Object.assign(new Error('a later message exists'), { code: 'INVALID_REQUEST', details: { reason: 'superseded' } });
+      }
+      return request(method, params);
+    }) as FakeClient['request'];
+    renderChat(client);
+    await loadChat();
+    fireEvent.click(screen.getByTestId(`resume-run-${RUN_ID}`));
+    await waitFor(() => expect(screen.getByTestId('run-action-error').textContent).toContain('hay mensajes posteriores'));
+    expect(screen.getByTestId('run-action-error').textContent).not.toContain('later message');
+  });
+
+  it.each([
+    [{ access: false, unknown: false }, null],
+    [{ access: true, unknown: false }, 'permisos'],
+    [{ access: false, unknown: true }, 'origen'],
+  ])('notes history kept out of the request (%o)', async (excluded, expected) => {
+    const client = fakeClient({
+      providers: [provider],
+      models: [model],
+      messages: [message()],
+      plan: {
+        contextWindow: 1_000, estimatedInputTokens: 10, reservedOutputTokens: null, availableInputTokens: null,
+        estimateKind: 'heuristic', sections: [], compactionId: null, needsCompaction: false,
+        compactionThresholdPercent: null, lastCompactionAt: null, excluded,
+      },
+    });
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    await waitFor(() => expect(client.requests.some((entry) => entry.method === 'context.get')).toBe(true));
+    if (expected === null) {
+      expect(screen.queryByTestId('context-excluded')).toBeNull();
+    } else {
+      await waitFor(() => expect(screen.getByTestId('context-excluded').textContent).toContain(expected));
+    }
+  });
+});

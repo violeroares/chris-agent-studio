@@ -137,6 +137,8 @@ interface Assembled {
   /** History not covered by it; partials of unfinished answers excluded. */
   readonly blocks: HistoryBlock[];
   readonly scope: TranscriptScope;
+  /** Why older content is being left out, if any is. */
+  readonly excluded: ContextPlanDTO['excluded'];
 }
 
 function textMessage(role: ModelMessage['role'], text: string): ModelMessage {
@@ -394,7 +396,7 @@ export class ContextManager {
   }
 
   plan(input: ContextPlanInput): ContextPlan {
-    const { sources, compaction, blocks: whole, scope } = this.assemble(input.threadId);
+    const { sources, compaction, blocks: whole, scope, excluded } = this.assemble(input.threadId);
     const window = input.model.modelInfo?.contextWindow ?? null;
     const records = this.operations(input.threadId);
     // Without a summary the turns themselves show what happened, unless something is unsettled.
@@ -534,6 +536,7 @@ export class ContextManager {
         needsCompaction,
         compactionThresholdPercent: window === null ? null : Math.round(COMPACTION_THRESHOLD_RATIO * 100),
         lastCompactionAt: compaction?.createdAt ?? null,
+        excluded,
       },
     };
   }
@@ -594,6 +597,10 @@ export class ContextManager {
         (memory) => memory.source === 'user' || (memory.access != null && accessAllows(memory.access, scope)),
       ),
     };
+    const excluded = { access: false, unknown: false };
+    for (const memory of loaded.memories) {
+      if (!sources.memories.includes(memory)) excluded[memory.access == null ? 'unknown' : 'access'] = true;
+    }
     const latest = this.compactions?.latest(threadId) ?? null;
     // A summary is only usable where all it was built from could be sent. One without a record of
     // that needs evidence that there was nothing to record.
@@ -607,11 +614,20 @@ export class ContextManager {
             ? accessAllows({ folderIds: [], toolGroups: [], projectIds: latest.scope.projectIds }, scope)
             : scopeAllows(latest.scope, scope)));
     const compaction = usable ? latest : null;
+    if (!usable) excluded[latest?.scope == null ? 'unknown' : 'access'] = true;
     const all = this.messages.list(threadId);
     const covered =
       compaction === null ? -1 : all.findIndex((message) => message.id === compaction.coversToMessageId);
     const tail = all.slice(covered + 1).filter((message) => message.status === 'complete');
     const resumed = compaction?.coversRunId == null || covered < 0 ? undefined : all[covered];
+    // What a summary covers was summarized without what could not be sent: it is still left out.
+    const answers = covered < 0 ? undefined : this.transcripts?.answerAccess(threadId);
+    for (const message of answers === undefined ? [] : all.slice(0, covered + 1)) {
+      if (message.role !== 'assistant' || message.status !== 'complete' || message.text === '') continue;
+      const access = answers!.get(message.runId ?? '') ?? null;
+      if (access === null) excluded.unknown = true;
+      else if (!accessAllows(access, scope)) excluded.access = true;
+    }
     // An answer can outlive its request in a summary: its run is still needed to know what of it
     // may be sent. A run is always started by the request before its answer.
     const requests = tail.map((message) => {
@@ -627,7 +643,10 @@ export class ContextManager {
       ...(this.transcripts === undefined ? {} : { answers: this.transcripts.answerAccess(threadId) }),
       ...(resumed === undefined ? {} : { resume: { trigger: resumed, afterSeq: compaction?.coversToEntrySeq ?? -1 } }),
     });
-    return { sources, known: loaded.memories, compaction, blocks, scope };
+    for (const block of blocks) {
+      if (block.excluded !== undefined) excluded[block.excluded] = true;
+    }
+    return { sources, known: loaded.memories, compaction, blocks, scope, excluded };
   }
 
   private async runCompaction(input: CompactInput): Promise<CompactionDTO | null> {

@@ -376,6 +376,7 @@ export class ConversationRuntime {
       needsReconciliation: live === undefined,
       ...(run.startedAt === null ? {} : { startedAt: run.startedAt }),
       ...(live?.cancelRequested === true ? { cancelling: true } : {}),
+      ...(live?.activity === undefined ? {} : { activity: live.activity }),
     };
     return { messages, cancellations, failures, active, unconfirmed };
   }

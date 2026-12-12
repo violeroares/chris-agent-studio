@@ -348,7 +348,10 @@ Definidos en `packages/protocol/src/tools.ts` y `tool-definition.ts`: `ToolDefin
 **R3.1 (E3, implementado):**
 
 - `RunDTO.stopReason`, `stopDetail`; `resumeBlocked`: `side_effects` (sin transcripción y con efectos), `unreconciled` (llamadas sin resultado) o `uncertain` (resultado incierto sin resolver).
-- `run.retrying` (E5): `{runId, threadId, attempt, maxRetries, delayMs, code, textOffset, reasoningOffset, at}`; el texto en vivo vuelve a esos offsets.
+- `run.retrying` (E5): `{runId, threadId, attempt, maxRetries, delayMs, code, textOffset, reasoningOffset, at}`; el texto en vivo vuelve a esos offsets. E6 agrega `providerAsked` (la espera es la que pidió el proveedor).
+- `run.progress` (E6): `{runId, threadId, activity}` al empezar cada inferencia; `activity.kind` es `generating` o `continuing`. Herramientas, aprobaciones, compactación y cancelación usan sus propios eventos.
+- `messages.list.active.activity` (E6): lo mismo, más `retry_wait` `{attempt, maxRetries, retryAt, code, providerAsked}`, para una vista abierta durante la espera.
+- `context.get.plan.excluded` (E6): `{access, unknown}`; solo dice por qué hay historial, resumen o memorias fuera de la solicitud (ADR-074), nunca el contenido.
 - Motivos nuevos (E5): `provider_transient`, `provider_wait` (con `stopDetail` = hora ISO) `output_truncated` y `content_filtered`.
 - `run.state`: `status: 'interrupted'` con `stopReason`; `cancelling: true` mientras una operación termina (el estado persistido sigue en `streaming`). `run.cancel` devuelve `cancelling`.
 - `run.completed.unconfirmed`: cancelada sin confirmar el fin de la operación; hasta entonces `chat.send` y `run.resume` rechazan con `details.reason = 'operation_still_running'`.

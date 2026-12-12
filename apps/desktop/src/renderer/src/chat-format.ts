@@ -12,6 +12,17 @@ function localeFor(language: string): string {
   return language.startsWith('en') ? 'en-US' : 'es-AR';
 }
 
+/** A moment as the app's language writes it; the day is left out when it is today. */
+export function formatMoment(iso: string, language: string, now = new Date()): string {
+  const when = new Date(iso);
+  const today = when.toDateString() === now.toDateString();
+  return new Intl.DateTimeFormat(language, {
+    ...(today ? {} : { day: 'numeric', month: 'long' }),
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(when);
+}
+
 /** Locale-aware integer formatting used by metrics and context labels. */
 export function formatCount(value: number, language: string): string {
   return new Intl.NumberFormat(localeFor(language), { maximumFractionDigits: 0 }).format(value);

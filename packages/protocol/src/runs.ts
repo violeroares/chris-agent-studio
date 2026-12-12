@@ -43,6 +43,24 @@ export const runPlacementSchema = z.object({
 export type RunPlacement = z.infer<typeof runPlacementSchema>;
 
 /**
+ * What the current inference of a run is doing, as far as the host knows it. Tools, approvals,
+ * compaction and cancellation have their own events.
+ */
+export const runActivitySchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('generating') }),
+  z.object({ kind: z.literal('continuing') }),
+  z.object({
+    kind: z.literal('retry_wait'),
+    attempt: z.number().int().positive(),
+    maxRetries: z.number().int().positive(),
+    retryAt: z.string().datetime(),
+    code: z.string().max(64),
+    providerAsked: z.boolean(),
+  }),
+]);
+export type RunActivity = z.infer<typeof runActivitySchema>;
+
+/**
  * Usage metrics: `exact` marks provider-reported counts; `estimatedInputTokens`
  * carries the runtime heuristic when no exact count is available (R1-D10:
  * exact and estimated metrics clearly differentiated, never mixed).

@@ -1,4 +1,4 @@
-import { DomainError, fromWireToolName, type ModelEvent, type ModelRef, type ModelRequest, type RunStepPayload, type RunUsage, type StopReason, type TranscriptAccess, type TranscriptPart } from '@cas/protocol';
+import { DomainError, fromWireToolName, type ModelEvent, type ModelRef, type ModelRequest, type RunActivity, type RunStepPayload, type RunUsage, type StopReason, type TranscriptAccess, type TranscriptPart } from '@cas/protocol';
 import type { StudioEventBus } from '../event-bus';
 import type { ClockPort, LoggerPort, ResolvedProvider, RunStepStorePort, UnitOfWorkPort } from '../ports';
 import type { ContextManager, ContextPlan, ContextPlanInput } from '../context/context-manager';
@@ -57,6 +57,8 @@ export interface ActiveRunRecord {
   reasoning: string;
   usage: RunUsage | null;
   stopReason: StopReason | null;
+  /** What the current inference is doing, as the interface is told. */
+  activity?: RunActivity;
   lastFlushAt: number;
   detachShutdown: (() => void) | null;
   /** Tools offered for this run (fixed at start), null = none. */
@@ -348,7 +350,9 @@ export class RunEngine {
         // A summary made while preparing may have used up what was left.
         if (record.spent >= INFERENCE_FUSE) return FUSE;
         requested = true;
+        this.progress(record);
         await this.streamInto(record, request);
+        delete record.activity;
         this.closeInference(record);
         return null;
       } catch (failure) {
@@ -387,9 +391,19 @@ export class RunEngine {
         const code = (error as DomainError).code;
         const attempt = spent.retries + 1;
         this.dropAttempt(record, mark, { retry: attempt, code, delayMs: decision.delayMs });
+        const providerAsked = ((error as DomainError).retryAfterMs ?? 0) > 0;
+        record.activity = {
+          kind: 'retry_wait',
+          attempt,
+          maxRetries: MAX_RETRIES,
+          retryAt: new Date(this.clock.now() + decision.delayMs).toISOString(),
+          code,
+          providerAsked,
+        };
         this.bus.emit('run.retrying', {
           runId: record.runId,
           threadId: record.threadId,
+          providerAsked,
           attempt,
           maxRetries: MAX_RETRIES,
           delayMs: decision.delayMs,
@@ -403,6 +417,12 @@ export class RunEngine {
         spent = { retries: attempt, timeouts: spent.timeouts + (code === 'TIMEOUT' ? 1 : 0) };
       }
     }
+  }
+
+  private progress(record: ActiveRunRecord): void {
+    const activity: RunActivity = { kind: record.continued.length > 0 ? 'continuing' : 'generating' };
+    record.activity = activity;
+    this.bus.emit('run.progress', { runId: record.runId, threadId: record.threadId, activity });
   }
 
   /**

@@ -17,6 +17,7 @@ import {
   runCancelResultSchema,
   runCreatedPayloadSchema,
   runDeltaPayloadSchema,
+  runProgressPayloadSchema,
   runRetryingPayloadSchema,
   runFailedPayloadSchema,
   runStatePayloadSchema,
@@ -26,6 +27,7 @@ import {
   type MessageDTO,
   type ProviderDTO,
   type ProviderModel,
+  type RunActivity,
   type RunDTO,
   type ThreadMode,
   type ThreadSummary,
@@ -34,7 +36,7 @@ import {
   type AgentDTO,
   type ProjectDTO,
 } from '@cas/protocol';
-import { formatContextWindow, formatCount } from '../chat-format';
+import { formatContextWindow, formatCount, formatMoment } from '../chat-format';
 import { appendLiveDelta, type LiveRunState } from '../live-runs';
 import { MarkdownBody } from '../markdown';
 import type { SettingsCategoryId } from '../settingsCategories';
@@ -42,6 +44,7 @@ import { Home } from './Home';
 import { ApprovalCard } from './tools/ApprovalCard';
 import { useApprovals, useToolCalls, useToolsStatus } from './tools/data';
 import { ToolCallGroup } from './tools/ToolCallGroup';
+import { runStatusLine } from '../run-activity';
 import { RunStatus } from './RunStatus';
 import { ConversationTools, type ConversationToolsProps } from './WorkspaceControls';
 import { AssignmentPills, ContextRing } from './workspace/composer';
@@ -338,6 +341,11 @@ export function ChatView({
   // Cancellations whose operation was not seen to end; the snapshot keeps them across reloads.
   const [unconfirmed, setUnconfirmed] = useState<{ runId: string; stillRunning: boolean }[]>([]);
   const [startedAt, setStartedAt] = useState(0);
+  // What the host last said the live run was doing.
+  const [activity, setActivity] = useState<RunActivity | null>(null);
+  const [reasoningNow, setReasoningNow] = useState(false);
+  // Moves only when a wait the provider asked for ends, so that continuing is offered then.
+  const [now, setNow] = useState(() => Date.now());
   const [draft, setDraft] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   // Interrupted runs of this thread (recovery after a crash, R1 block 6 /
@@ -393,6 +401,7 @@ export function ChatView({
         if (parsed.data.status === 'finished') reloadContext();
       }),
       client.onEvent('run.completed', () => reloadContext()),
+      client.onEvent('run.failed', () => reloadContext()),
     ];
     return () => {
       for (const off of offs) off();
@@ -581,6 +590,7 @@ export function ChatView({
         setPhase(active.cancelling === true ? 'cancelling' : 'streaming');
         setStartedAt(active.startedAt === undefined ? Date.now() : Date.parse(active.startedAt));
       }
+      setActivity((previous) => previous ?? active.activity ?? null);
       setStream((previous) => ({
         runId: active.runId,
         ref: active.ref,
@@ -682,6 +692,8 @@ export function ChatView({
         runIdRef.current = parsed.data.runId;
         activeRefRef.current = parsed.data.modelRef;
         setStream({ runId: parsed.data.runId, ref: parsed.data.modelRef, text: '', reasoning: '' });
+        setActivity(null);
+        setReasoningNow(false);
         setPhase('streaming');
         setNotice(null);
         setUnconfirmed([]);
@@ -721,6 +733,8 @@ export function ChatView({
         }
         terminalRunId.current = null;
         setStartedAt(Date.now());
+        setActivity(null);
+        setReasoningNow(false);
         runIdRef.current = parsed.data.runId;
         activeRefRef.current = parsed.data.modelRef ?? null;
         setStream((current) =>
@@ -740,6 +754,7 @@ export function ChatView({
           return;
         }
         const { part, text, offset } = parsed.data;
+        setReasoningNow(part === 'reasoning');
         setStream((current) =>
           current === null
             ? current
@@ -749,12 +764,29 @@ export function ChatView({
               },
         );
       }),
+      client.onEvent('run.progress', (raw) => {
+        const parsed = runProgressPayloadSchema.safeParse(raw);
+        if (!parsed.success || !matches(parsed.data.threadId) || parsed.data.runId !== runIdRef.current) {
+          return;
+        }
+        setActivity(parsed.data.activity);
+        setReasoningNow(false);
+      }),
       client.onEvent('run.retrying', (raw) => {
         const parsed = runRetryingPayloadSchema.safeParse(raw);
         if (!parsed.success || !matches(parsed.data.threadId) || parsed.data.runId !== runIdRef.current) {
           return;
         }
-        const { textOffset, reasoningOffset } = parsed.data;
+        const { textOffset, reasoningOffset, attempt, maxRetries, code, providerAsked, delayMs, at } = parsed.data;
+        setReasoningNow(false);
+        setActivity({
+          kind: 'retry_wait',
+          attempt,
+          maxRetries,
+          code,
+          providerAsked,
+          retryAt: new Date(Date.parse(at) + delayMs).toISOString(),
+        });
         setStream((current) =>
           current === null
             ? current
@@ -942,6 +974,29 @@ export function ChatView({
     }
   }, [client, reloadMessages, t, unconfirmedRun]);
 
+  // Why the host refused to act on a paused run, in the language of the app.
+  const runActionText = useCallback(
+    (cause: unknown, run: RunDTO): string => {
+      const details = typeof cause === 'object' && cause !== null && 'details' in cause ? (cause as { details?: Record<string, unknown> }).details : undefined;
+      const reason = details?.['reason'];
+      if (reason === 'provider_wait' && run.stopDetail) return t('stop_provider_wait', { time: formatMoment(run.stopDetail, i18n.language) });
+      if (reason === 'operation_still_running') return t('errTitleOperationRunning');
+      if (typeof reason === 'string' && i18n.exists(`resumeBlocked_${reason}`)) return t(`resumeBlocked_${reason}`);
+      return t('runActionFailed', { code: codeOf(cause) });
+    },
+    [i18n, t],
+  );
+
+  useEffect(() => {
+    const waits = (interrupted ?? []).flatMap((run) =>
+      run.stopReason === 'provider_wait' && run.stopDetail && Date.parse(run.stopDetail) > now ? [Date.parse(run.stopDetail)] : [],
+    );
+    if (waits.length === 0) return undefined;
+    // setTimeout overflows past 2^31 ms and would fire at once.
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.min(Math.max(0, Math.min(...waits) - Date.now()), 2_000_000_000));
+    return () => window.clearTimeout(timer);
+  }, [interrupted, now]);
+
   // Resume of an interrupted run (R1 block 6): the runtime re-executes the
   // same run id from the persisted history (no duplicated user message).
   const resumeInterrupted = useCallback(
@@ -963,13 +1018,15 @@ export function ChatView({
         activeRefRef.current = run.modelRef;
         setStream({ runId: run.id, ref: run.modelRef, text: '', reasoning: '' });
         setStartedAt(Date.now());
+        setActivity(null);
+        setReasoningNow(false);
         setPhase('streaming');
         setNotice(null);
       } catch (cause) {
-        setRunActionError(errorMessage(cause));
+        setRunActionError(runActionText(cause, run));
       }
     },
-    [client],
+    [client, runActionText],
   );
 
   // Discard of an interrupted run (R1 block 6): terminal history stays
@@ -984,10 +1041,10 @@ export function ChatView({
         await client.request(RUN_DISCARD_METHOD, { runId: run.id });
         setInterrupted((current) => (current ?? []).filter((candidate) => candidate.id !== run.id));
       } catch (cause) {
-        setRunActionError(errorMessage(cause));
+        setRunActionError(t('runActionFailed', { code: codeOf(cause) }));
       }
     },
-    [client],
+    [client, t],
   );
 
   // Retry of a failed run (R1 block 6): resends the last user message as a
@@ -1289,7 +1346,13 @@ export function ChatView({
                 {stream.reasoning !== '' && <ReasoningFold text={stream.reasoning} live />}
                 {stream.text !== '' && <MarkdownBody text={stream.text} />}
                 <RunStatus
-                  activity={phase === 'cancelling' ? 'runStatusCancelling' : (callsByRun.get(stream.runId) ?? []).some((call) => call.status === 'pending_approval') ? 'runStatusApproval' : 'runStatusRunning'}
+                  line={runStatusLine({
+                    cancelling: phase === 'cancelling',
+                    calls: callsByRun.get(stream.runId) ?? [],
+                    compacting,
+                    activity,
+                    reasoning: reasoningNow,
+                  })}
                   operations={(callsByRun.get(stream.runId) ?? []).length}
                   startedAt={startedAt}
                 />
@@ -1401,6 +1464,15 @@ export function ChatView({
                 : toolsStatus.reasons.map((reason) => t(`r3_unavailable_${reason}`)).join(' ')}
             </p>
           )}
+          {(contextData?.plan.excluded.access === true || contextData?.plan.excluded.unknown === true) && (
+            <p className="tools-status" role="status" data-testid="context-excluded">
+              <Icon name="info" size="xs" />
+              {[
+                contextData.plan.excluded.access ? t('contextExcludedAccess') : null,
+                contextData.plan.excluded.unknown ? t('contextExcludedUnknown') : null,
+              ].filter((part) => part !== null).join(' ')}
+            </p>
+          )}
           {unconfirmed[0] !== undefined && (
             <div className="chat-interrupted" role="status" data-testid="cancel-unconfirmed">
               <span className="chat-interrupted-text">
@@ -1422,7 +1494,7 @@ export function ChatView({
                     <span>
                       {t(STOP_KEYS[run.stopReason ?? ''] ?? 'stop_unknown', {
                         tool: run.stopDetail ?? '',
-                        time: run.stopReason === 'provider_wait' && run.stopDetail ? new Date(run.stopDetail).toLocaleTimeString() : '',
+                        time: run.stopReason === 'provider_wait' && run.stopDetail ? formatMoment(run.stopDetail, i18n.language) : '',
                       })}{' '}
                       {t(run.resumeBlocked === undefined ? 'interruptedKept' : `resumeBlocked_${run.resumeBlocked}`)}
                     </span>
@@ -1433,6 +1505,7 @@ export function ChatView({
                         type="button"
                         className="btn sec sm"
                         data-testid={`resume-run-${run.id}`}
+                        disabled={run.stopReason === 'provider_wait' && Date.parse(run.stopDetail ?? '') > now}
                         onClick={() => void resumeInterrupted(run)}
                       >
                         {t('resumeRun')}

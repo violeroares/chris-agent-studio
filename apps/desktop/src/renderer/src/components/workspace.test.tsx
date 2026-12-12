@@ -88,6 +88,7 @@ const plan = {
   needsCompaction: false,
   compactionThresholdPercent: null,
   lastCompactionAt: null,
+  excluded: { access: false, unknown: false },
 };
 const usage = { runs: 2, inputTokens: 123_456, outputTokens: 7_890, exact: true };
 const compaction = {

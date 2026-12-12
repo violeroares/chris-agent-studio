@@ -53,7 +53,11 @@ export interface HistoryBlock {
   readonly fragment?: string;
   /** The same turn with old reads replaced by a line, when that saves anything. */
   readonly reduced?: ModelMessage[];
+  /** Why something of it was left out of the request. */
+  readonly excluded?: Exclusion;
 }
+
+export type Exclusion = 'access' | 'unknown';
 
 export interface HistoryInput {
   /** Messages not covered by a compaction, complete ones only. */
@@ -272,6 +276,7 @@ export function buildHistory(input: HistoryInput): HistoryBlock[] {
         const access = turn.assistant.parts.find(isAccess);
         // Unknown access is treated as not granted: what the model wrote may repeat anything it saw.
         const turnAllowed = sameScope && access !== undefined && accessAllows(access, input.scope);
+        let excluded: Exclusion | undefined = turnAllowed ? undefined : access === undefined ? 'unknown' : 'access';
         const calls: ModelMessage['parts'] = [];
         const results: ModelMessage['parts'] = [];
         const reduced: ModelMessage['parts'] = [];
@@ -289,6 +294,7 @@ export function buildHistory(input: HistoryInput): HistoryBlock[] {
             const group = result?.toolGroup;
             const needs = { folderIds: from, toolGroups: group === undefined ? [] : [group] };
             const allowed = turnAllowed && accessAllows(needs, input.scope);
+            if (!allowed) excluded ??= 'access';
             if (allowed) {
               for (const folder of needs.folderIds) folderIds.add(folder);
               for (const name of needs.toolGroups) toolGroups.add(name);
@@ -324,6 +330,7 @@ export function buildHistory(input: HistoryInput): HistoryBlock[] {
           folderIds: [...folderIds],
           toolGroups: [...toolGroups],
           projectIds: turnAllowed ? (access.projectIds ?? []) : [],
+          ...(excluded === undefined ? {} : { excluded }),
           ...(cut ? { fragment: turn.assistant.parts.map(textOf).join('') } : {}),
           ...(saved ? { reduced: [messages[0]!, { role: 'tool' as const, parts: reduced }] } : {}),
         });
@@ -350,7 +357,9 @@ export function buildHistory(input: HistoryInput): HistoryBlock[] {
         ? { folderIds: [], toolGroups: [] }
         : (input.answers.get(message.runId ?? '') ?? null);
     if (access === null || !accessAllows(access, input.scope)) {
-      if (message.text !== '') blocks.push(messageBlock(message, WITHHELD_ANSWER_TEXT));
+      if (message.text !== '') {
+        blocks.push({ ...messageBlock(message, WITHHELD_ANSWER_TEXT), excluded: access === null ? 'unknown' : 'access' });
+      }
     } else {
       const rest = answerText(message);
       if (rest !== '') blocks.push(messageBlock(message, rest, false, access));

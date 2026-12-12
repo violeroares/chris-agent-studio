@@ -585,15 +585,53 @@ test.describe('R1 conversation flow (fake provider, isolated profile)', () => {
     await expect(paused).toContainText('pide esperar');
     await expect(paused).not.toContainText('Slow down');
 
-    // Continuing before that time is refused, and the pause stays.
-    await paused.locator('[data-testid^="resume-run-"]').click();
-    await expect(page.getByTestId('run-action-error')).toContainText('wait');
+    // Continuing is not offered before that time.
+    await expect(paused.locator('[data-testid^="resume-run-"]')).toBeDisabled();
     await expect(paused).toHaveCount(1);
 
     // Cleanup: the fake server answers normally again.
     fake.state.failStatus = null;
     fake.state.failDetail = '';
     fake.state.failRetryAfter = null;
+  });
+
+  test('a retry is shown with its wait, and a paused run is still paused after a restart', async () => {
+    fake.state.failStatus = 503;
+    fake.state.failDetail = 'busy';
+    fake.state.failRetryAfter = '4';
+    await newThreadViaSidebar();
+    await selectFirstModel();
+    await typeAndSend('Mensaje que se reintenta');
+    const threadId = await activeThreadId();
+    try {
+      const status = page.getByTestId('run-status');
+      await expect(status).toContainText('El proveedor pide esperar (reintento 1 de 3)');
+      await expect(status).toContainText(/en \d s/);
+    } finally {
+      fake.state.failStatus = null;
+      fake.state.failDetail = '';
+      fake.state.failRetryAfter = null;
+    }
+    await expect(page.locator('.msg')).toHaveCount(2);
+
+    fake.state.failStatus = 429;
+    fake.state.failRetryAfter = '600';
+    try {
+      await typeAndSend('Mensaje que queda en pausa');
+      await expect(page.getByTestId('chat-interrupted')).toContainText('pide esperar');
+    } finally {
+      fake.state.failStatus = null;
+      fake.state.failRetryAfter = null;
+    }
+    await app.close();
+    app = await launchApp(USER_DATA_DIR);
+    page = await app.firstWindow();
+    await waitForReady(page);
+    await page.getByTestId(`thread-${threadId}`).click();
+    const paused = page.getByTestId('chat-interrupted');
+    await expect(paused).toContainText('pide esperar');
+    await expect(paused.locator('[data-testid^="resume-run-"]')).toBeDisabled();
+    await expect(paused.locator('[data-testid^="discard-run-"]')).toBeEnabled();
   });
 
   test('the title menu confirms deletion during a run and history cannot reopen the deleted thread', async () => {
