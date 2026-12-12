@@ -3,6 +3,7 @@ import type { ModelRef } from '@cas/protocol';
 import type { WorkspaceClient } from './workspace/data';
 import { useTranslation } from 'react-i18next';
 import { RP_CODE_TABS, RP_CONTEXT_TAB, type RpCodeTabId } from '../panels';
+import { GitPanel } from './workspace/git-panel';
 import { Icon } from './icons';
 import { ArtifactHead, DETAIL_TITLES, DetailBody, type ArtifactView } from './projected/details';
 import type { DetailKind } from './projected/ui';
@@ -161,6 +162,11 @@ export function ContextPanel({
       <div className="rp-body">
         {detail !== null ? (
           <DetailBody kind={detail} artifactView={artifactView} />
+        ) : isCode && (codeTab === 'git' || codeTab === 'diff') && client !== null && threadId !== null ? (
+          // One view of the repository serves both tabs: a change opens its diff in place.
+          <div className="code-view" data-testid={`code-panel-${codeTab}`}>
+            <GitPanel client={client} threadId={threadId} />
+          </div>
         ) : isCode && codeTab !== 'ctx' ? (
           <CodePanelBody tab={codeTab} />
         ) : (

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -118,6 +119,13 @@ test('V2.5 screens in both themes', async () => {
   const work = join(root, 'taller');
   mkdirSync(work);
   writeFileSync(join(work, 'leeme.txt'), 'ejemplo');
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: work, stdio: 'pipe' });
+  git('init', '-b', 'main');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'user.name', 'Test');
+  git('add', '.');
+  git('commit', '-m', 'inicio');
+  writeFileSync(join(work, 'leeme.txt'), 'ejemplo con un cambio');
   const fake = await startFake();
   const app = await electron.launch({ args: [APP_ENTRY, `--user-data-dir=${join(root, 'profile')}`, '--force-device-scale-factor=1'] });
   try {
@@ -177,6 +185,13 @@ test('V2.5 screens in both themes', async () => {
       await page.getByTestId(`thread-menu-${thread.id}`).click();
       await shot('8-menu-conversacion');
       await page.keyboard.press('Escape');
+      await page.getByTestId(`thread-${thread.id}`).click();
+      await page.getByTestId('mode-code').first().click();
+      await page.getByTestId('rp-code-tab-git').click();
+      await expect(page.getByTestId('git-branch')).toHaveText('main');
+      await page.locator('.git-file', { hasText: 'leeme.txt' }).click();
+      await expect(page.getByTestId('git-diff')).toBeVisible();
+      await shot('9-git');
     }
   } finally {
     await app.close();

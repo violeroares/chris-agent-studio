@@ -1,0 +1,84 @@
+import {
+  DomainError,
+  GIT_DIFF_METHOD,
+  GIT_STATUS_METHOD,
+  GIT_SWITCH_METHOD,
+  GIT_WORKTREE_METHOD,
+  gitDiffParamsSchema,
+  gitStatusParamsSchema,
+  gitSwitchParamsSchema,
+  gitWorktreeParamsSchema,
+  type ProjectDTO,
+} from '@cas/protocol';
+import { GitService, ProcessSupervisor } from '@cas/tools';
+import type { RequestHandler } from './composition';
+
+export interface GitHandlerDeps {
+  readonly requireProject: (projectId: string) => ProjectDTO;
+  /** True while something is running in a conversation of the project. */
+  readonly busy: (projectId: string) => boolean;
+  readonly pickFolder: () => Promise<string | null>;
+}
+
+/**
+ * Repositories of the folders of a project (UX-08). Looking needs the folder to be
+ * associated; changing it needs write access and nothing running there.
+ */
+export function createGitHandlers(deps: GitHandlerDeps): { handlers: Record<string, RequestHandler>; dispose(): Promise<void> } {
+  const supervisor = new ProcessSupervisor();
+  const git = new GitService(supervisor);
+
+  const folderOf = (projectId: string, folderId: string) => {
+    const folder = deps.requireProject(projectId).folders.find((candidate) => candidate.id === folderId);
+    if (folder === undefined) throw new DomainError('VALIDATION', 'that folder is not part of the project');
+    return folder;
+  };
+  const changeable = (projectId: string, folderId: string) => {
+    const folder = folderOf(projectId, folderId);
+    if (folder.access !== 'write') {
+      throw new DomainError('INVALID_REQUEST', 'the folder is read-only: give it write access to change branches or add worktrees');
+    }
+    if (deps.busy(projectId)) {
+      throw new DomainError('INVALID_REQUEST', 'something is running in this project; stop it before changing branches');
+    }
+    return folder;
+  };
+
+  return {
+    handlers: {
+      [GIT_STATUS_METHOD]: async (params) => {
+        const { projectId } = gitStatusParamsSchema.parse(params ?? {});
+        const folders = await Promise.all(
+          deps.requireProject(projectId).folders.map(async (folder) => {
+            const base = { folderId: folder.id, path: folder.path, writable: folder.access === 'write' };
+            try {
+              return { ...base, repository: await git.status(folder.path), error: null };
+            } catch (cause) {
+              return { ...base, repository: null, error: cause instanceof Error ? cause.message : String(cause) };
+            }
+          }),
+        );
+        return { folders };
+      },
+      [GIT_DIFF_METHOD]: async (params) => {
+        const input = gitDiffParamsSchema.parse(params ?? {});
+        return { diff: await git.diff(folderOf(input.projectId, input.folderId).path, input.path) };
+      },
+      [GIT_SWITCH_METHOD]: async (params) => {
+        const input = gitSwitchParamsSchema.parse(params ?? {});
+        await git.switchBranch(changeable(input.projectId, input.folderId).path, input.branch, input.create);
+        return { ok: true };
+      },
+      [GIT_WORKTREE_METHOD]: async (params) => {
+        const input = gitWorktreeParamsSchema.parse(params ?? {});
+        const folder = changeable(input.projectId, input.folderId);
+        // The place of the new worktree is chosen in the system dialog, never sent by the renderer.
+        const target = await deps.pickFolder();
+        if (target === null) return { path: null };
+        await git.addWorktree(folder.path, target, input.branch);
+        return { path: target };
+      },
+    },
+    dispose: () => supervisor.dispose(),
+  };
+}

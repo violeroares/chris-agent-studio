@@ -76,6 +76,7 @@ import {
 } from '@cas/persistence';
 import type { SecretChannel } from '../shared/secrets';
 import { createProviderRegistry, toolCallingSupport, type ProviderFactory } from './provider-registry';
+import { createGitHandlers } from './git-handlers';
 import { createToolsService, type PermissionConfirmer, type WriteAccessConfirmer } from './tools-service';
 import { createSecretResolver } from './secrets';
 import type { FolderPicker } from './folders';
@@ -555,6 +556,13 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     ...(toolsService !== null ? toolsService.handlers() : {}),
     ...workspace.handlers({ runtime, bus, pickFolder: options.pickFolder ?? (async () => null) }),
   };
+  const git = createGitHandlers({
+    requireProject: (projectId) => workspace.requireProject(projectId),
+    busy: (projectId) =>
+      threadsRepo.list().some((thread) => thread.projectId === projectId && runsRepo.findActiveByThread(thread.id) !== null),
+    pickFolder: options.pickFolder ?? (async () => null),
+  });
+  Object.assign(handlers, git.handlers);
 
   return {
     bus,
@@ -562,6 +570,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     handlers,
     dispose: () => {
       runtime.dispose();
+      void git.dispose().catch(() => undefined);
       if (toolsService !== null) {
         void toolsService.dispose().catch(() => undefined);
       }
@@ -570,6 +579,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     shutdown: async (closeStorage) => {
       bus.clear();
       runtime.shutdown(closeStorage);
+      await git.dispose().catch(() => undefined);
       await toolsService?.dispose().catch(() => undefined);
     },
     recoverTools: async () => {

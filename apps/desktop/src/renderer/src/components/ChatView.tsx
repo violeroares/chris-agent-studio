@@ -50,6 +50,7 @@ import { runStatusLine } from '../run-activity';
 import { RunStatus } from './RunStatus';
 import { ConversationTools, type ConversationToolsProps } from './WorkspaceControls';
 import { AssignmentPills } from './workspace/composer';
+import { RepositoryPills } from './workspace/git-panel';
 import { ContextPopover } from './workspace/context-popover';
 import { ModePill } from './permissions/ModePill';
 import { useAgents, useContextPlan, useContextRefresh, useProjects } from './workspace/data';
@@ -113,7 +114,7 @@ interface ChatViewProps {
   /** false while a modal/overlay owns the keyboard (settings, sidebar overlay). */
   readonly interactive: boolean;
   /** Panel and navigation actions offered by the Work/Code conversation header. */
-  readonly toolActions?: Omit<ConversationToolsProps, 'mode'>;
+  readonly toolActions?: Omit<ConversationToolsProps, 'mode' | 'repository'>;
   readonly draftAssignment?: DraftAssignment;
   readonly onDraftAssignmentChange?: (assignment: DraftAssignment) => void;
 }
@@ -917,6 +918,7 @@ export function ChatView({
     }
   }, [messages, stream, phase, notice]);
 
+  const hasMessages = (messages?.length ?? 0) > 0;
   // Composer textarea auto-height (bounded by CSS max-height).
   useEffect(() => {
     const el = textareaRef.current;
@@ -925,7 +927,7 @@ export function ChatView({
     }
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
-  }, [draft]);
+  }, [draft, hasMessages]);
 
   const send = useCallback(async () => {
     if (client === null || sendPending.current || phase !== 'idle' || selected === undefined || unconfirmedRun !== null) {
@@ -1270,7 +1272,7 @@ export function ChatView({
   const draftView = thread === null;
   const conversation = (
     <div className={`chat chat-w-${chatWidth}${draftView ? ' chat-draft' : ''}`} data-testid="chat">
-      {!draftView && draftMode !== 'chat' && <ConversationTools {...toolActions} mode={draftMode} />}
+      {!draftView && draftMode !== 'chat' && <ConversationTools {...toolActions} mode={draftMode} repository={<RepositoryPills client={client} projectId={thread?.projectId ?? null} />} />}
       <div className="chat-scroll" ref={scrollRef} onScroll={onScroll} data-testid="chat-scroll" hidden={draftView && notice === null && loadError === null}>
         <div className="chat-col">
           {!draftView && messages === null && (
@@ -1753,6 +1755,7 @@ export function ChatView({
   return draftView ? (
     <Home mode={draftMode} noUsableModels={modelsLoaded && flatModels.length === 0}
       onOpenProviders={() => onOpenSettings('providers')}
+      repository={<RepositoryPills client={client} projectId={draftAssignment?.projectId ?? null} />}
       onSuggest={(message) => { setDraft(message); textareaRef.current?.focus(); }}>
       {conversation}
     </Home>

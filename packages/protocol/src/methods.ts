@@ -53,6 +53,16 @@ import {
 } from './threads';
 import { healthResultSchema } from './models';
 import {
+  GIT_DIFF_METHOD,
+  GIT_STATUS_METHOD,
+  GIT_SWITCH_METHOD,
+  GIT_WORKTREE_METHOD,
+  gitDiffParamsSchema,
+  gitStatusParamsSchema,
+  gitSwitchParamsSchema,
+  gitWorktreeParamsSchema,
+} from './git';
+import {
   agentsCreateParamsSchema,
   agentsDeleteParamsSchema,
   agentsListParamsSchema,
@@ -380,6 +390,10 @@ export {
 };
 
 export const METHOD_PARAMS_SCHEMAS = {
+  [GIT_STATUS_METHOD]: gitStatusParamsSchema,
+  [GIT_DIFF_METHOD]: gitDiffParamsSchema,
+  [GIT_SWITCH_METHOD]: gitSwitchParamsSchema,
+  [GIT_WORKTREE_METHOD]: gitWorktreeParamsSchema,
   [APP_INFO_METHOD]: appInfoParamsSchema,
   [SETTINGS_GET_METHOD]: settingsGetParamsSchema,
   [SETTINGS_SET_METHOD]: settingsSetParamsSchema,

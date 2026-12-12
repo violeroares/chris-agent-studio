@@ -535,3 +535,11 @@ Cada llamada guarda `textOffset`: la longitud de la respuesta cuando el modelo l
 **Decisión.** (1) El título se deriva localmente del primer mensaje (`deriveTitle`), solo mientras la conversación conserve el título de relleno (`threads.auto_title`); renombrar lo apaga. (2) Fijar y archivar son columnas aditivas (migración 0019); escribir en una conversación archivada la devuelve a la lista. (3) «Editar» y «Bifurcar» crean una conversación nueva en el mismo proyecto y agente con los mensajes hasta ese punto; cada respuesta conserva su `run_id`, y `answerAccess` aplica el acceso de ese run, así que una carpeta revocada sigue excluyendo su contenido. No se copian entradas de herramientas ni se repite ninguna operación.
 
 **Consecuencias.** Los títulos son literales, no resúmenes. La bifurcación muestra solo texto, sin las tarjetas de herramientas del original. Un título generado por modelo y las secciones personalizadas quedan para más adelante, con consentimiento explícito para el primero.
+
+## ADR-087 — Git en la interfaz: mirar siempre, cambiar solo a petición
+
+**Contexto.** UX-08: Code mostraba «Sin repositorio» y «Sin rama» como texto fijo; nunca se consultaba Git.
+
+**Decisión.** `GitService` (`@cas/tools`) ejecuta `git` por ruta absoluta (nunca buscado en la carpeta), bajo `ProcessSupervisor`, sin hooks, sin `fsmonitor` ni diffs externos. El renderer nombra proyecto y carpeta, no rutas. Cambiar de rama o crear worktrees exige acceso de escritura, que no haya nada ejecutándose en el proyecto y una acción explícita; nunca se usa `--force`. El destino de un worktree se elige en el diálogo del sistema.
+
+**Consecuencias.** Sin commit, stage, push ni descarte desde la interfaz. Los filtros `clean`/`smudge` que un repositorio tenga configurados siguen pudiendo ejecutarse al calcular estado o cambiar de rama (riesgo residual). El worktree creado no se añade solo al proyecto ni es un aislamiento de seguridad.

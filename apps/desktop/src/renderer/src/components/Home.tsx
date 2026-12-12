@@ -33,12 +33,15 @@ export function Home({
   onOpenProviders,
   children,
   onSuggest,
+  repository,
 }: {
   mode: Mode;
   noUsableModels?: boolean;
   onOpenProviders?: () => void;
   children?: ReactNode;
   onSuggest?: (message: string) => void;
+  /** What Code shows about the repository; without it, that there is none. */
+  repository?: ReactNode;
 }) {
   const { t } = useTranslation();
   const hour = new Date().getHours();
@@ -74,7 +77,7 @@ export function Home({
       )}
       {mode === 'code' && (
         <div className="row home-row" data-testid="home-code-repos">
-          <RepositoryControls />
+          {repository ?? <RepositoryControls />}
         </div>
       )}
       {children}

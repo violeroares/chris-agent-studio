@@ -10,3 +10,5 @@ export { CheckpointService, SNAPSHOT_LIMITS } from './checkpoints';
 export type { CaptureRequest, CaptureResult } from './checkpoints';
 export { isReadOnlyCommand, looksDestructive } from './command-classifier';
 export { sha256Hex, canonicalJson } from './util';
+export { GitService } from './git';
+export type { GitStatus } from './git';
