@@ -25,7 +25,7 @@ export const useTool = (id: string, name: string, args: unknown): ModelEvent[] =
   { type: 'stop', reason: 'tool_use' },
 ];
 
-export async function setup(options: { confirmWrite?: boolean; script?: Step[]; cancelGraceMs?: number; cancelRetryMs?: number; contextWindow?: number; summary?: string; maxTranscriptChars?: number; sleep?: (ms: number, signal: AbortSignal) => Promise<void> } = {}) {
+export async function setup(options: { confirmWrite?: boolean; script?: Step[]; cancelGraceMs?: number; cancelRetryMs?: number; contextWindow?: number; maxOutputTokens?: number; providerKind?: ModelProvider['kind']; summary?: string; maxTranscriptChars?: number; sleep?: (ms: number, signal: AbortSignal) => Promise<void> } = {}) {
   const driver: SqlDriver = await createSqlDriver({ path: ':memory:' });
   migrate(driver);
   const dataDir = tempDir('cas-r3-data-');
@@ -35,12 +35,12 @@ export async function setup(options: { confirmWrite?: boolean; script?: Step[]; 
   const script: Step[] = options.script ?? [];
   const provider = (): ModelProvider => ({
     id: 'scripted',
-    kind: 'openai',
+    kind: options.providerKind ?? 'openai',
     location: 'cloud',
     listModels: async () =>
       options.contextWindow === undefined
         ? []
-        : [{ id: 'scripted-model', displayName: 'scripted', contextWindow: options.contextWindow, maxOutputTokens: 1024, capabilities: [], source: 'provider_api' }],
+        : [{ id: 'scripted-model', displayName: 'scripted', contextWindow: options.contextWindow, maxOutputTokens: options.maxOutputTokens ?? 1024, capabilities: [], source: 'provider_api' }],
     healthCheck: async () => ({ ok: true }),
     async *stream(request, signal) {
       requests.push(request);

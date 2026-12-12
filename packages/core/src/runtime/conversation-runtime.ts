@@ -206,6 +206,7 @@ export class ConversationRuntime {
   private readonly cancelRetryMs: number;
   /** Runs the user cancelled whose cancellation the store has not taken yet. */
   private readonly unsavedCancels = new Set<string>();
+  private readonly manualCompactions = new Map<string, AbortController>();
   private cancelRetryTimer: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
 
@@ -353,6 +354,8 @@ export class ConversationRuntime {
     if (active !== null) {
       this.cancelRun(active.id);
     }
+    // Its summary would be stored after what was read had been removed.
+    this.manualCompactions.get(threadId)?.abort();
     this.threads.delete(threadId);
     this.emitThreadUpdated(threadId, 'deleted');
   }
@@ -734,6 +737,7 @@ export class ConversationRuntime {
       throw new DomainError('INVALID_REQUEST', `thread "${threadId}" has an active run`);
     }
     const controller = new AbortController();
+    this.manualCompactions.set(threadId, controller);
     const abort = (): void => controller.abort();
     this.shutdownSignal?.addEventListener('abort', abort, { once: true });
     try {
@@ -744,6 +748,7 @@ export class ConversationRuntime {
       });
     } finally {
       this.shutdownSignal?.removeEventListener('abort', abort);
+      this.manualCompactions.delete(threadId);
     }
   }
 
@@ -1056,6 +1061,8 @@ export class ConversationRuntime {
         if (step.status === 'running') this.runSteps.close(step.id, 'failed', endedAt);
       }
     });
+    // With an operation still running, its end completes the transcript.
+    if (this.lingering.get(run.threadId) !== runId) this.settleTranscript(runId);
     this.emitRunState(runId, run.threadId, 'cancelled', endedAt);
   }
 

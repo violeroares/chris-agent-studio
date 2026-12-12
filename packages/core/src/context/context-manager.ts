@@ -147,6 +147,19 @@ function textMessage(role: ModelMessage['role'], text: string): ModelMessage {
   return { role, parts: [{ type: 'text', text }] };
 }
 
+/** A call or its result as plain text, for a request without tool definitions. */
+function asText(message: ModelMessage): ModelMessage {
+  if (message.parts.every((part) => part.type !== 'tool_call' && part.type !== 'tool_result')) return message;
+  return {
+    role: message.role === 'tool' ? 'user' : message.role,
+    parts: message.parts.map((part) => {
+      if (part.type === 'tool_call') return { type: 'text' as const, text: `[Tool call: ${part.name}] ${part.arguments}` };
+      if (part.type === 'tool_result') return { type: 'text' as const, text: `[Tool result: ${part.name}]\n${part.text}` };
+      return part;
+    }),
+  };
+}
+
 function inflate(tokens: number): number {
   return Math.ceil(tokens * HEURISTIC_INFLATION);
 }
@@ -423,7 +436,9 @@ export class ContextManager {
     // What the provider counted included what is being left out for the first time, and nothing else.
     const newlyOut = Math.max(0, trimmedTokens - (input.trimmedTokensBefore ?? 0));
     const floor = Math.max(0, (input.floorInputTokens ?? 0) - newlyOut);
-    const history = historyMessages(blocks);
+    // Anthropic rejects calls and results in a request that defines no tool; the others take them.
+    const flat = input.tools === undefined && input.model.provider.kind === 'anthropic';
+    const history = flat ? historyMessages(blocks).map(asText) : historyMessages(blocks);
     if (input.pendingText !== undefined) {
       history.push(textMessage('user', input.pendingText));
     }
@@ -678,7 +693,20 @@ export class ContextManager {
     }
     this.bus.emit('compaction.state', { threadId: input.threadId, status: 'started' });
     try {
-      const summary = await this.summarize(input, old, compaction?.summary ?? null);
+      // A long history takes several requests: a permission lost on the way stops the rest.
+      const read = [
+        ...old,
+        ...(compaction?.scope == null
+          ? []
+          : [{ folderIds: compaction.scope.folderIds, toolGroups: compaction.scope.toolGroups ?? [], projectIds: compaction.scope.projectIds ?? [] }]),
+      ];
+      const stillAllowed = (): boolean => {
+        const now = this.scope(input.threadId);
+        return read.every((item) =>
+          accessAllows({ folderIds: [...item.folderIds], toolGroups: [...(item.toolGroups ?? [])], projectIds: [...(item.projectIds ?? [])] }, now),
+        );
+      };
+      const summary = await this.summarize(input, old, compaction?.summary ?? null, stillAllowed);
       const replaced = estimateTokens(renderSummary(summary));
       const removed =
         old.reduce((total, block) => total + blockTokens(block), 0) +
@@ -736,6 +764,7 @@ export class ContextManager {
     input: CompactInput,
     old: readonly HistoryBlock[],
     previous: CompactionSummary | null,
+    stillAllowed: () => boolean,
   ): Promise<CompactionSummary> {
     const window = input.model.modelInfo?.contextWindow ?? ASSUMED_SUMMARIZER_WINDOW;
     const output = Math.min(MAX_SUMMARY_OUTPUT_TOKENS, Math.floor(window / 4));
@@ -763,10 +792,19 @@ export class ContextManager {
       const earlier =
         summary === null ? '' : `Previous summary:\n${renderSummary(summary).slice(0, previousCap)}\n\n`;
       const request = `${earlier}Conversation to summarize:\n${transcript}`;
-      let answer = await this.askSummary(input, SUMMARIZER_INSTRUCTIONS, request, output);
+      const ask = (instructions: string): Promise<{ reply: string; ended: string | null }> => {
+        if (!stillAllowed()) {
+          throw new DomainError('CONTEXT_OVERFLOW', 'what was being summarized may no longer be sent', {
+            retryable: false,
+            details: { cause: 'access_changed' },
+          });
+        }
+        return this.askSummary(input, instructions, request, output);
+      };
+      let answer = await ask(SUMMARIZER_INSTRUCTIONS);
       // Cut at its output limit: asked once more for a shorter one. Half a summary never replaces history.
       if (answer.ended === 'max_tokens') {
-        answer = await this.askSummary(input, `${SUMMARIZER_INSTRUCTIONS}\n${SHORTER_SUMMARY}`, request, output);
+        answer = await ask(`${SUMMARIZER_INSTRUCTIONS}\n${SHORTER_SUMMARY}`);
       }
       const { reply, ended } = answer;
       // Only a finished summary may replace history.
