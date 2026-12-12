@@ -23,6 +23,7 @@ import {
   type SummaryUsage,
 } from '../ports';
 import {
+  compactionInputThreshold,
   COMPACTION_THRESHOLD_RATIO,
   DEFAULT_OUTPUT_RESERVATION,
   exceedsCompactionThreshold,
@@ -611,6 +612,11 @@ export class ContextManager {
         compactionId: compaction?.id ?? null,
         needsCompaction,
         compactionThresholdPercent: window === null ? null : Math.round(COMPACTION_THRESHOLD_RATIO * 100),
+        compactionThresholdTokens:
+          window === null
+            ? null
+            : Math.max(0, Math.floor(compactionInputThreshold(window, wanted ?? DEFAULT_OUTPUT_RESERVATION))),
+        safetyMarginTokens: window === null ? null : safetyMargin(window),
         lastCompactionAt: compaction?.createdAt ?? null,
         excluded,
       },

@@ -62,6 +62,16 @@ export function planReservation(input: ReservationInput): Reservation {
   return { reservation: undefined, reduced: false, fits: false };
 }
 
+/**
+ * The input, in tokens, above which the next request calls for a compaction: the preventive share
+ * of the window less the output reservation, which counts for a quarter of the window at most.
+ * The one source for the engine and for what the panel shows (B-07).
+ */
+export function compactionInputThreshold(contextWindow: number, reservation: number): number {
+  const reserved = Math.min(reservation, contextWindow * MAX_DEFAULT_RESERVATION_RATIO);
+  return contextWindow * COMPACTION_THRESHOLD_RATIO - reserved;
+}
+
 export function exceedsCompactionThreshold(input: {
   readonly inputTokens: number;
   readonly reservation: number;
@@ -71,6 +81,5 @@ export function exceedsCompactionThreshold(input: {
   if (window === null) {
     return false;
   }
-  const reserved = Math.min(input.reservation, window * MAX_DEFAULT_RESERVATION_RATIO);
-  return input.inputTokens + reserved > window * COMPACTION_THRESHOLD_RATIO;
+  return input.inputTokens > compactionInputThreshold(window, input.reservation);
 }

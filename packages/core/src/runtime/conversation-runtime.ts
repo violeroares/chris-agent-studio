@@ -717,9 +717,20 @@ export class ConversationRuntime {
     this.assertUsable();
     this.requireThread(threadId);
     const resolved = await this.providers.resolve(modelRef);
-    return this.context.plan(
-      contextInput(threadId, modelRef, resolved, this.engine.offerFor(threadId, resolved)),
-    ).dto;
+    // A run of this conversation on this very model works with what the provider counted for it:
+    // the same figures are shown (A-05). Planning only reads; nothing is committed.
+    const run = [...this.activeRuns.values()].find(
+      (record) =>
+        record.threadId === threadId &&
+        record.modelRef.providerId === modelRef.providerId &&
+        record.modelRef.modelId === modelRef.modelId,
+    );
+    return this.context.plan({
+      ...contextInput(threadId, modelRef, resolved, this.engine.offerFor(threadId, resolved)),
+      ...(run === undefined
+        ? {}
+        : { floorInputTokens: run.floorInputTokens, trimmedTokensBefore: run.trimmedTokens }),
+    }).dto;
   }
 
   /** "Compact now": summarizes older turns on user request. */

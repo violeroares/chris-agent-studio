@@ -69,6 +69,10 @@ export const contextPlanDtoSchema = z.object({
   needsCompaction: z.boolean(),
   /** Automatic compaction starts when input + output reservation pass this share of the window (ADR-048); null = no local threshold. */
   compactionThresholdPercent: z.number().int().min(1).max(100).nullable().default(null),
+  /** Input tokens above which the engine compacts, the output reservation already taken off. */
+  compactionThresholdTokens: z.number().int().nonnegative().nullable().optional(),
+  /** Room the engine keeps free of both input and reply. */
+  safetyMarginTokens: z.number().int().nonnegative().nullable().optional(),
   /** When the compaction in force was created. */
   lastCompactionAt: z.string().datetime().nullable().default(null),
   /**

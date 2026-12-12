@@ -491,3 +491,7 @@ Consecuencias: un pedido único muy largo ya no se recorta: se resume, con el co
 ### ADR-080 — Consumo parcial y consumo del resumidor (V2.5: A-04)
 
 `threadUsage` distingue `exact` (estimado o no) de `complete` (si falta alguna cifra). Cada solicitud al resumidor, termine o no en un resumen, se registra en `summarizer_usage` (migración `0016`, aditiva). La interfaz marca un total incompleto con «≥» y una nota. **Límite:** los resúmenes anteriores a esta versión no quedaron registrados y no se cuentan.
+
+### ADR-081 — Plan visible igual al efectivo y umbral único (V2.5: A-05, B-07)
+
+`context.get` aplica `floorInputTokens` y `trimmedTokensBefore` de la ejecución viva cuando coinciden conversación, proveedor y modelo; solo lee. Así la fila «ajuste por conteo del proveedor» aparece cuando corresponde. El DTO publica `compactionThresholdTokens` (la misma función que decide compactar, reserva ya descontada) y `safetyMarginTokens`; la interfaz no recalcula el umbral. Tras terminar o pausar la ejecución no hay mínimo: la cifra vuelve a ser la estimación calibrada.
