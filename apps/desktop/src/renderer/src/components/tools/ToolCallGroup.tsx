@@ -31,10 +31,10 @@ const LATEST_ROWS = 30;
 const EARLIER_ROWS = 50;
 
 /**
- * Whether each run's group is open, as the user left it. Kept outside the component: a run's group
+ * Whether each group is open, as the user left it. Kept outside the component: a run's group
  * is drawn again elsewhere when its answer arrives.
  */
-const openByRun = new Map<string, boolean>();
+const openByGroup = new Map<string, boolean>();
 
 const repeatKey = (call: ToolCallDTO): string => `${call.toolName}\n${call.inputSummary}`;
 
@@ -67,7 +67,7 @@ function CallRow({ call, repeats }: { call: ToolCallDTO; repeats: number }) {
         <Icon name={TOOL_ICON[call.toolName] ?? 'tools'} size="sm" />
         <span className="tool-verb">{verb}</span>
         <span className="tool-target mono" title={target}>
-          {target}
+          {shortTarget(target)}
         </span>
         {repeats > 1 && (
           <span className="tag dash" title={t('r3_toolsRepeated', { n: repeats })}>
@@ -116,24 +116,64 @@ function CallRow({ call, repeats }: { call: ToolCallDTO; repeats: number }) {
   );
 }
 
-/** The tool activity of one run, grouped like the V2.4 prototype's tools block. */
+type Action = 'read' | 'list' | 'search' | 'write' | 'command' | 'other';
+const ACTION_OF: Readonly<Record<string, Action>> = {
+  'fs.read_file': 'read',
+  'fs.list': 'list',
+  'fs.search': 'search',
+  'fs.write_file': 'write',
+  'fs.edit': 'write',
+  'terminal.run': 'command',
+};
+
+/**
+ * One line saying what happened, in the order it first happened. Only what really ran is counted as
+ * done; what failed, was refused or is still going is said apart.
+ */
+function summarize(t: ReturnType<typeof useTranslation>['t'], calls: readonly ToolCallDTO[]): string {
+  const done = new Map<Action, number>();
+  let failed = 0;
+  let pending = 0;
+  for (const call of calls) {
+    if (call.status === 'succeeded') {
+      const action = ACTION_OF[call.toolName] ?? 'other';
+      done.set(action, (done.get(action) ?? 0) + 1);
+    } else if (call.status === 'planned' || call.status === 'pending_approval' || call.status === 'running') {
+      pending += 1;
+    } else {
+      failed += 1;
+    }
+  }
+  const parts = [...done].map(([action, count]) => t(`r3_did_${action}`, { count }));
+  if (pending > 0) parts.push(t('r3_didPending', { count: pending }));
+  if (failed > 0) parts.push(t('r3_didFailed', { count: failed }));
+  const text = parts.join(', ');
+  return text === '' ? '' : text[0]!.toUpperCase() + text.slice(1);
+}
+
+/** A long absolute path is shortened to its end; the full one is in the detail of the call. */
+export function shortTarget(target: string): string {
+  if (!/^([A-Za-z]:\\|\\\\|\/)/.test(target) || target.length <= 48) return target;
+  return `…\\${target.split(/[\\/]/).filter((part) => part !== '').slice(-2).join('\\')}`;
+}
+
+/** Consecutive tool activity of a run, as one quiet line that opens into its operations. */
 export function ToolCallGroup({ calls }: { calls: readonly ToolCallDTO[] }) {
   const { t } = useTranslation();
-  const runId = calls[0]?.runId ?? '';
+  // Groups of one run are told apart by where in the answer they happened.
+  const runId = `${calls[0]?.runId ?? ''}:${calls[0]?.textOffset ?? ''}`;
   const [choice, setChoice] = useState<{ runId: string; open: boolean } | null>(null);
   const [filter, setFilter] = useState<Kind | null>(null);
   /** First row drawn once the user asked for earlier ones; until then the latest are followed. */
   const [from, setFrom] = useState<number | null>(null);
   if (calls.length === 0) return null;
-  const files = calls.filter((call) => call.toolName.startsWith('fs.')).length;
-  const commands = calls.filter((call) => call.toolName === 'terminal.run').length;
   // Something that waits for the user opens the group once; nothing closes it but the user.
   const waiting = calls.some((call) => call.status === 'pending_approval');
-  if (waiting && !openByRun.has(runId)) openByRun.set(runId, true);
-  const open = (choice?.runId === runId ? choice.open : openByRun.get(runId)) ?? false;
+  if (waiting && !openByGroup.has(runId)) openByGroup.set(runId, true);
+  const open = (choice?.runId === runId ? choice.open : openByGroup.get(runId)) ?? false;
   const toggle = (event: MouseEvent): void => {
     event.preventDefault();
-    openByRun.set(runId, !open);
+    openByGroup.set(runId, !open);
     setChoice({ runId, open: !open });
   };
 
@@ -164,13 +204,7 @@ export function ToolCallGroup({ calls }: { calls: readonly ToolCallDTO[] }) {
   return (
     <details className="tool-group" open={open} data-testid="tool-group">
       <summary onClick={toggle}>
-        <Icon name="tools" size="sm" />
-        <b>{t('r3_toolsGroup')}</b>
-        <span className="muted">
-          {[files > 0 ? t('r3_toolsSummaryFiles', { n: files }) : null, commands > 0 ? t('r3_toolsSummaryCommands', { n: commands }) : null]
-            .filter((part) => part !== null)
-            .join(' · ')}
-        </span>
+        <span className="tool-summary">{summarize(t, calls)}</span>
         <Icon name="chevD" size="xs" />
       </summary>
       {counts.size > 1 && (

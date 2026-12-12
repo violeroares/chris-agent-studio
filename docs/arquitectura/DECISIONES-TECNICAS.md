@@ -515,3 +515,7 @@ Consecuencias: un pedido único muy largo ya no se recorta: se resume, con el co
 El preámbulo de herramientas y la descripción de `terminal.run` piden usar `fs.*` para leer, buscar, listar y editar, y reservar la terminal para lo demás. Es una instrucción al modelo, no un bloqueo: los comandos legítimos siguen disponibles.
 
 UX-03: la confirmación de escritura sigue siendo el diálogo nativo de `main`; un modal propio pasaría la decisión a un renderer que no es frontera de confianza. UX-05: las reglas reutilizables siguen siendo exactas (una vez, conversación, siempre por proyecto, denegar); las familias de comandos y los comandos que escriben quedan pendientes de decisión (ADR-082).
+
+### ADR-084 — Actividad de herramientas en orden y razonamiento plegado (V2.5: UX-10, UX-11, UX-13, UX-14)
+
+Cada llamada guarda `textOffset`: la longitud de la respuesta cuando el modelo la pidió (migración 0018, aditiva). La interfaz parte la respuesta en esos puntos y agrupa las llamadas consecutivas; las conversaciones anteriores, sin posición, muestran un único grupo al principio. El grupo es una línea que resume lo que de verdad se ejecutó, está plegado salvo que haya una aprobación pendiente, respeta lo que el usuario abrió y tiene altura máxima. No se muestran «+N −N»: no hay un dato fiable de líneas añadidas y quitadas. El razonamiento está plegado también mientras llega; no se cambia lo que se guarda ni lo que se envía al proveedor.

@@ -301,7 +301,7 @@ describe('ChatView', () => {
     await loadChat();
     expect(screen.getByText('Hola')).toBeTruthy();
     expect(screen.getByText('Listo')).toBeTruthy();
-    expect(screen.getByText('Razonamiento')).toBeTruthy();
+    expect(screen.getByText('Razonamiento completado')).toBeTruthy();
     expect(screen.getByText('pensando un poco')).toBeTruthy();
     const metrics = screen.getByTestId(`tokens-${MSG_ASSISTANT}`);
     expect(metrics.textContent).toContain('42 tokens');
@@ -895,7 +895,7 @@ describe('R1-UX1-B.3 V2.4 conversation surface', () => {
     });
     renderChat(client);
     await loadChat();
-    const label = screen.getByText('Razonamiento');
+    const label = screen.getByText('Razonamiento completado');
     const fold = label.closest('.rsn');
     const button = label.closest('button');
     expect(fold?.classList.contains('open')).toBe(false);

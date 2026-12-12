@@ -638,7 +638,7 @@ export class RunEngine {
     // T2: the turn and its calls are on disk before anything runs.
     const planned = persisting(() =>
       this.uow.transaction(() => {
-        const rows = calls.map((call) => host.plan({ ...identity, call, turn }));
+        const rows = calls.map((call) => host.plan({ ...identity, call, turn, textOffset: record.text.length }));
         let next = 0;
         const parts = record.parts.map((part) => (part.type === 'tool_call' ? { ...part, ref: rows[next++]!.id } : part));
         record.stored += this.transcripts.append({

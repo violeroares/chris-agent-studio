@@ -246,7 +246,12 @@ export class ToolHost {
       : { raw, error: null };
   }
 
-  private createRow(params: Pick<InvokeParams, 'runId' | 'threadId' | 'call'>, status: 'planned' | 'running', turn?: number): ToolCallDTO {
+  private createRow(
+    params: Pick<InvokeParams, 'runId' | 'threadId' | 'call'>,
+    status: 'planned' | 'running',
+    turn?: number,
+    textOffset?: number,
+  ): ToolCallDTO {
     const name = fromWireToolName(params.call.name);
     const tool = this.tools.get(name);
     const { raw, error } = this.parse(params.call.arguments);
@@ -262,6 +267,7 @@ export class ToolHost {
       status,
       inputSummary: summary,
       ...(turn === undefined ? {} : { turn }),
+      ...(textOffset === undefined ? {} : { textOffset }),
       callKey: this.callKey(params.call),
     });
   }
@@ -282,8 +288,10 @@ export class ToolHost {
    * Records a call of a model turn before anything runs (R3.1-DISENO §4, T2). The caller publishes
    * it once its transaction commits, so a rolled back turn leaves nothing on screen.
    */
-  plan(params: Pick<InvokeParams, 'runId' | 'threadId' | 'call'> & { readonly turn: number }): { readonly id: string; publish(): void } {
-    const row = this.createRow(params, 'planned', params.turn);
+  plan(
+    params: Pick<InvokeParams, 'runId' | 'threadId' | 'call'> & { readonly turn: number; readonly textOffset?: number },
+  ): { readonly id: string; publish(): void } {
+    const row = this.createRow(params, 'planned', params.turn, params.textOffset);
     return { id: row.id, publish: () => this.publish(row) };
   }
 

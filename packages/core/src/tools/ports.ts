@@ -39,6 +39,7 @@ export interface ToolCallStorePort {
     readonly endedAt?: number | null;
     readonly turn?: number;
     readonly callKey?: string;
+    readonly textOffset?: number;
   }): ToolCallDTO;
   update(
     id: string,

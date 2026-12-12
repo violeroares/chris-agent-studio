@@ -49,6 +49,7 @@ const effectsSchema = z.array(toolEffectSchema);
 // ---------------------------------------------------------------- tool calls
 
 interface ToolCallRow {
+  readonly text_offset: number | null;
   readonly id: string;
   readonly run_id: string;
   readonly thread_id: string;
@@ -70,8 +71,8 @@ interface ToolCallRow {
   readonly ended_at: number | null;
 }
 
-const TOOL_CALL_COLUMNS = `id, run_id, thread_id, seq, tool_name, tool_version, trust_level, effects_json, status, input_summary,
-  view_json, result_text, result_truncated, error_code, approval_id, operation_digest, checkpoint_id, started_at, ended_at`;
+// Every column: a profile being upgraded may not have the newest ones yet.
+const TOOL_CALL_COLUMNS = '*';
 
 function toToolCall(row: ToolCallRow): ToolCallDTO {
   return validate(
@@ -81,6 +82,7 @@ function toToolCall(row: ToolCallRow): ToolCallDTO {
       runId: row.run_id,
       threadId: row.thread_id,
       seq: row.seq,
+      textOffset: row.text_offset ?? null,
       toolName: row.tool_name,
       toolVersion: row.tool_version,
       trustLevel: row.trust_level,
@@ -103,6 +105,7 @@ function toToolCall(row: ToolCallRow): ToolCallDTO {
 }
 
 export interface ToolCallCreateInput {
+  readonly textOffset?: number;
   readonly runId: string;
   readonly threadId: string;
   readonly providerCallId: string;
@@ -140,8 +143,8 @@ export class ToolCallRepository {
     const next = this.driver.get<{ next: number }>('SELECT COALESCE(MAX(seq), -1) + 1 AS next FROM tool_calls WHERE run_id = ?', [input.runId]);
     this.driver.run(
       `INSERT INTO tool_calls (id, run_id, thread_id, seq, provider_call_id, tool_name, tool_version, trust_level, effects_json,
-         status, input_summary, result_text, error_code, started_at, ended_at, turn, call_key)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         status, input_summary, result_text, error_code, started_at, ended_at, turn, call_key, text_offset)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         input.runId,
@@ -160,6 +163,7 @@ export class ToolCallRepository {
         input.endedAt ?? null,
         input.turn ?? null,
         input.callKey ?? null,
+        input.textOffset ?? null,
       ],
     );
     return this.require(id);

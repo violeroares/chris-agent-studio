@@ -133,6 +133,8 @@ export const toolCallDtoSchema = z.object({
   runId: entityIdSchema,
   threadId: entityIdSchema,
   seq: z.number().int().nonnegative(),
+  /** Length of the run's answer when the model asked for the call; null for older rows. */
+  textOffset: z.number().int().nonnegative().nullable().optional(),
   toolName: z.string().min(1).max(64),
   toolVersion: z.string().max(32),
   trustLevel: trustLevelSchema,

@@ -204,3 +204,32 @@ fieldset.field {
   width: 16px;
   height: 16px;
 }
+
+/* V2.5 (UX-10, UX-11, UX-14): tool activity is a quiet line, not a card; long lists scroll inside. */
+.tool-group,
+.t-dark .tool-group {
+  border: 0;
+  background: transparent;
+  margin: 4px 0 12px;
+}
+.tool-group > summary {
+  padding: 4px 0;
+  font-size: 13.5px;
+}
+.tool-group > summary:hover {
+  color: var(--ink);
+}
+.tool-summary {
+  min-width: 0;
+}
+.tool-rows {
+  max-height: 340px;
+  overflow: auto;
+  border: 1px solid var(--line2);
+  border-radius: var(--r-md);
+  margin-top: 6px;
+}
+.rsn-b {
+  max-height: 280px;
+  overflow: auto;
+}

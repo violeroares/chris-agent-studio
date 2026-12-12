@@ -448,4 +448,9 @@ CREATE INDEX idx_summarizer_usage_thread ON summarizer_usage (thread_id);`,
   PRIMARY KEY (scope, target_id)
 );`,
   },
+  {
+    // UX-10: where in the answer each call happened, so the chat can show them in order. Additive.
+    id: '0018_r3_tool_call_position',
+    sql: `ALTER TABLE tool_calls ADD COLUMN text_offset INTEGER NULL;`,
+  },
 ];

@@ -35,6 +35,7 @@ import {
   compactionStatePayloadSchema,
   type AgentDTO,
   type ProjectDTO,
+  type ToolCallDTO,
 } from '@cas/protocol';
 import { formatContextWindow, formatCount, formatMoment } from '../chat-format';
 import { appendLiveDelta, type LiveRunState } from '../live-runs';
@@ -44,6 +45,7 @@ import { Home } from './Home';
 import { ApprovalCard } from './tools/ApprovalCard';
 import { useApprovals, useToolCalls, useToolsStatus } from './tools/data';
 import { ToolCallGroup } from './tools/ToolCallGroup';
+import { timeline } from './tools/timeline';
 import { runStatusLine } from '../run-activity';
 import { RunStatus } from './RunStatus';
 import { ConversationTools, type ConversationToolsProps } from './WorkspaceControls';
@@ -231,8 +233,8 @@ function codeOf(cause: unknown): string {
 }
 
 /**
- * Reasoning fold (V2.4 `.rsn`): open while the reasoning is streaming
- * (shimmer label + caret), collapsed otherwise; a cancelled run keeps its
+ * Reasoning fold (V2.4 `.rsn`): collapsed by default, also while it streams
+ * (shimmer label); a cancelled run keeps its
  * partial reasoning labelled as interrupted. The contract carries no
  * reasoning duration, so no seconds are rendered (registered deviation).
  */
@@ -247,8 +249,8 @@ function ReasoningFold({
 }): ReactElement {
   const { t } = useTranslation();
   const regionId = useId();
-  const [userOpen, setUserOpen] = useState(false);
-  const open = live || userOpen;
+  // Collapsed unless the person opens it (UX-13); what they open stays open.
+  const [open, setOpen] = useState(false);
   const label = live
     ? t('reasoningLive')
     : stopped
@@ -260,7 +262,7 @@ function ReasoningFold({
         type="button"
         aria-expanded={open}
         aria-controls={regionId}
-        onClick={() => setUserOpen((current) => !current)}
+        onClick={() => setOpen((current) => !current)}
       >
         <Icon name="chevR" size="xs" />
         <Icon name="bulb" size="sm" />
@@ -277,6 +279,21 @@ function ReasoningFold({
         {live ? <span className="cursor" aria-hidden="true" /> : null}
       </div>
     </div>
+  );
+}
+
+/** The answer and the tool activity of its run, in the order they happened (UX-10). */
+function TimelineBody({ text, calls }: { readonly text: string; readonly calls: readonly ToolCallDTO[] }): ReactElement {
+  return (
+    <>
+      {timeline(text, calls).map((segment) =>
+        segment.kind === 'text' ? (
+          <MarkdownBody key={`text-${segment.from}`} text={segment.text} />
+        ) : (
+          <ToolCallGroup key={`calls-${segment.calls[0]!.id}`} calls={segment.calls} />
+        ),
+      )}
+    </>
   );
 }
 
@@ -1279,12 +1296,17 @@ export function ChatView({
                       stopped={message.status === 'cancelled'}
                     />
                   )}
-                  {/* One block per run, under its last answer (a continued run has several). */}
-                  {message.runId !== null && message.runId !== stream?.runId &&
-                    !messageList.slice(index + 1).some((later) => later.runId === message.runId) && (
-                      <ToolCallGroup calls={callsByRun.get(message.runId) ?? []} />
-                    )}
-                  <MarkdownBody text={message.text} />
+                  {/* The calls of a run go with its last answer (a continued run has several), between the
+                      pieces of text they happened between. */}
+                  <TimelineBody
+                    text={message.text}
+                    calls={
+                      message.runId !== null && message.runId !== stream?.runId &&
+                      !messageList.slice(index + 1).some((later) => later.runId === message.runId)
+                        ? (callsByRun.get(message.runId) ?? [])
+                        : []
+                    }
+                  />
                   {message.status === 'cancelled' && (
                     <div className="stopnote" role="status" data-testid={`stopped-${message.id}`}>
                       <Icon name="stop" size="xs" />
@@ -1346,9 +1368,8 @@ export function ChatView({
                 aria-label={t('assistantResponse', { model: modelLabel(stream.ref) })}
                 aria-busy="true"
               >
-                <ToolCallGroup calls={callsByRun.get(stream.runId) ?? []} />
                 {stream.reasoning !== '' && <ReasoningFold text={stream.reasoning} live />}
-                {stream.text !== '' && <MarkdownBody text={stream.text} />}
+                <TimelineBody text={stream.text} calls={callsByRun.get(stream.runId) ?? []} />
                 <RunStatus
                   line={runStatusLine({
                     cancelling: phase === 'cancelling',
