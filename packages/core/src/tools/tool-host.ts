@@ -266,6 +266,11 @@ export class ToolHost {
     });
   }
 
+  /** What identifies a call for the loop guard. */
+  callKeyFor(name: string, args: string): string {
+    return this.callKey({ id: '', name, arguments: args });
+  }
+
   /** Tool and normalized arguments. */
   private callKey(call: InvokeParams['call']): string {
     const { raw, error } = this.parse(call.arguments);

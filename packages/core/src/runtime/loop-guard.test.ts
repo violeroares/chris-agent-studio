@@ -62,3 +62,35 @@ describe('LoopGuard across compactions', () => {
     }
   });
 });
+
+describe('LoopGuard when old results are left out', () => {
+  it('lets an omitted result be read again without counting it as repeated, a limited number of times', () => {
+    const guard = new LoopGuard();
+    expect(seen(guard, 'a').count).toBe(1);
+    guard.release('a');
+    expect(seen(guard, 'a').count).toBe(1);
+    guard.release('a');
+    expect(seen(guard, 'a')).toMatchObject({ count: 1, stop: false });
+  });
+
+  it('releases only what was left out', () => {
+    const guard = new LoopGuard();
+    seen(guard, 'a');
+    seen(guard, 'b');
+    guard.release('a');
+    expect(seen(guard, 'b').count).toBe(2);
+  });
+
+  it('ends a cycle that only goes round because the same result keeps being left out', () => {
+    const guard = new LoopGuard();
+    let stoppedAt = 0;
+    for (let i = 1; i <= 40 && stoppedAt === 0; i += 1) {
+      if (seen(guard, 'a').stop) stoppedAt = i;
+      // New work in between hides the cycle from the count of calls with nothing new.
+      seen(guard, `new${String(i)}`);
+      guard.release('a');
+    }
+    expect(stoppedAt).toBeGreaterThan(0);
+    expect(stoppedAt).toBeLessThanOrEqual(8);
+  });
+});

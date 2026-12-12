@@ -29,6 +29,7 @@ import {
   planReservation,
   safetyMargin,
 } from './budget';
+import { applyRetention, retentionBudget, type Omission } from './retention';
 import { frameSummary, mergeSummaries, parseSummary, renderSummary, SUMMARIZER_INSTRUCTIONS } from './summary';
 import { estimateMessagesTokens, estimateTokens } from './tokens';
 import { transportFailure } from '../transport-failure';
@@ -54,6 +55,16 @@ const MAX_SUGGESTIONS_PER_COMPACTION = 5;
 const KEPT_TOOL_TURNS = 2;
 /** Conversations whose transcript entries are kept in memory between inferences. */
 const CACHED_THREADS = 4;
+/** Conversations whose omissions are remembered between inferences and across a pause. */
+const REMEMBERED_THREADS = 32;
+/**
+ * A measured count corrects the estimate only within these bounds, with a little room on top:
+ * outside them the figure is more likely another way of counting than a better one.
+ */
+const CALIBRATION_MIN = 0.75;
+const CALIBRATION_MAX = 2;
+const CALIBRATION_IMPLAUSIBLE = 0.4;
+const CALIBRATION_HEADROOM = 1.03;
 /** What the summarizer reads of one tool result or argument document. */
 const SUMMARIZED_PART_CHARS = 4_000;
 
@@ -79,6 +90,8 @@ export interface ContextPlanInput {
   readonly floorInputTokens?: number | undefined;
   /** Tokens already left out of the last request: what the floor was counted without. */
   readonly trimmedTokensBefore?: number | undefined;
+  /** A summary was tried and the request still does not fit: recent results may give way. */
+  readonly lastResort?: boolean | undefined;
 }
 
 export interface ContextPlan {
@@ -100,9 +113,11 @@ export interface ContextPlan {
   readonly access: TranscriptAccess;
   /** The parts of an unfinished reply that close the request, in order. */
   readonly continued: readonly string[];
-  /** Old turns sent with their reads left out, and the tokens that saved. */
-  readonly trimmed: number;
+  /** Old results left out of the request, and the tokens that saved. */
+  readonly omissions: readonly Omission[];
   readonly trimmedTokens: number;
+  /** The heuristic size of the request before any correction: what a measured count is compared with. */
+  readonly rawInputTokens: number;
 }
 
 export interface CompactInput extends ContextPlanInput {
@@ -359,6 +374,10 @@ export class ContextManager {
   private readonly entries = new Map<string, Map<string, RunTranscript['entries']>>();
   private readonly scope: (threadId: string) => TranscriptScope;
   private readonly running = new Map<string, Promise<unknown>>();
+  /** Results left out of the last request sent, per conversation. */
+  private readonly omitted = new Map<string, ReadonlySet<string>>();
+  /** Factor from estimated to counted tokens, per model. */
+  private readonly factors = new Map<string, number>();
 
   constructor(options: ContextManagerOptions) {
     this.messages = options.messages;
@@ -392,22 +411,21 @@ export class ContextManager {
     return runs;
   }
 
-  /**
-   * The blocks as they are sent. Old reads give way to a line once the request passes the preventive
-   * threshold, before anything is summarized; the last tool rounds stay whole.
-   */
-  private trim(blocks: readonly HistoryBlock[], over: boolean): { blocks: readonly HistoryBlock[]; trimmed: number } {
-    if (!over) return { blocks, trimmed: 0 };
-    // Parts of a reply are not tool rounds.
-    const turns = blocks.flatMap((block, index) => (block.kind === 'turn' && block.fragment === undefined ? [index] : []));
-    const old = new Set(turns.slice(0, -KEPT_TOOL_TURNS));
-    let trimmed = 0;
-    const next = blocks.map((block, index) => {
-      if (!old.has(index) || block.reduced === undefined) return block;
-      trimmed += 1;
-      return { ...block, messages: block.reduced };
-    });
-    return { blocks: next, trimmed };
+  /** Takes a plan as sent. Returns what it left out for the first time and is nowhere else in it. */
+  commit(threadId: string, plan: ContextPlan): readonly Omission[] {
+    const before = this.omitted.get(threadId);
+    this.omitted.delete(threadId);
+    if (plan.omissions.length === 0) return [];
+    this.omitted.set(threadId, new Set(plan.omissions.map((omission) => omission.key)));
+    if (this.omitted.size > REMEMBERED_THREADS) this.omitted.delete(this.omitted.keys().next().value!);
+    return plan.omissions.filter((omission) => !omission.superseded && before?.has(omission.key) !== true);
+  }
+
+  /** What a provider counted for a request whose heuristic size is known. */
+  calibrate(model: ContextModel, rawTokens: number, countedTokens: number): void {
+    if (rawTokens <= 0 || countedTokens < rawTokens * CALIBRATION_IMPLAUSIBLE) return;
+    const ratio = Math.min(CALIBRATION_MAX, Math.max(CALIBRATION_MIN, countedTokens / rawTokens));
+    this.factors.set(`${model.modelRef.providerId}:${model.modelRef.modelId}`, ratio * CALIBRATION_HEADROOM);
   }
 
   plan(input: ContextPlanInput): ContextPlan {
@@ -422,31 +440,11 @@ export class ContextManager {
       userLimit: input.userMaxOutput,
       modelMaxOutput: input.model.modelInfo?.maxOutputTokens,
     }).reservation;
-    const over = exceedsCompactionThreshold({
-      inputTokens: Math.max(
-        inflate(estimateMessagesTokens(historyMessages(whole)) + (input.tools?.specTokens ?? 0) + estimateTokens(input.tools?.preamble ?? '')),
-        // The floor was counted on a request already trimmed: put that back to decide.
-        input.floorInputTokens === undefined ? 0 : input.floorInputTokens + (input.trimmedTokensBefore ?? 0),
-      ),
-      reservation: userLimit ?? DEFAULT_OUTPUT_RESERVATION,
-      contextWindow: window,
-    });
-    const { blocks, trimmed } = this.trim(whole, over);
-    const trimmedTokens = inflate(estimateMessagesTokens(historyMessages(whole)) - estimateMessagesTokens(historyMessages(blocks)));
-    // What the provider counted included what is being left out for the first time, and nothing else.
-    const newlyOut = Math.max(0, trimmedTokens - (input.trimmedTokensBefore ?? 0));
-    const floor = Math.max(0, (input.floorInputTokens ?? 0) - newlyOut);
-    // Anthropic rejects calls and results in a request that defines no tool; the others take them.
-    const flat = input.tools === undefined && input.model.provider.kind === 'anthropic';
-    const history = flat ? historyMessages(blocks).map(asText) : historyMessages(blocks);
-    if (input.pendingText !== undefined) {
-      history.push(textMessage('user', input.pendingText));
-    }
-    const lastRequest = blocks.findLast(isRequest)?.messages[0];
-    const query = input.pendingText ?? (lastRequest === undefined ? '' : messageText(lastRequest));
     const instructions = instructionsText(sources);
     const summaryText = compaction === null ? '' : frameSummary(compaction.summary);
     const wantedReservation = userLimit;
+    const lastRequest = whole.findLast(isRequest)?.messages[0];
+    const query = input.pendingText ?? (lastRequest === undefined ? '' : messageText(lastRequest));
     // Pinned memory always goes in and is counted first; the rest of the memory
     // only gets what is left of the window, so it never crowds out the turn.
     const pinned = pinnedMemories(sources.memories);
@@ -475,14 +473,52 @@ export class ContextManager {
     // Only the user's own configuration is a system instruction; the model-written
     // summary goes with the conversation, in the user role (H5.2).
     const system = [instructions, toolsText, memoryText].filter((part) => part !== '').join('\n\n');
-    const conversation = withSummary(history, [summaryText, factsText].filter((part) => part !== '').join('\n\n'));
-    const messages = system === '' ? conversation : [textMessage('system', system), ...conversation];
+    const prefaceText = [summaryText, factsText].filter((part) => part !== '').join('\n\n');
 
-    // The tool definitions travel outside the messages and count too.
-    const inputTokens = Math.max(
-      inflate(estimateMessagesTokens(messages) + (input.tools?.specTokens ?? 0)),
-      floor,
-    );
+    // The estimate of a whole request: everything but the history does not change with what is left out.
+    const factor =
+      this.factors.get(`${input.model.modelRef.providerId}:${input.model.modelRef.modelId}`) ?? HEURISTIC_INFLATION;
+    const fixed =
+      estimateMessagesTokens([
+        ...(system === '' ? [] : [textMessage('system', system)]),
+        ...(input.pendingText === undefined ? [] : [textMessage('user', input.pendingText)]),
+      ]) +
+      estimateTokens(prefaceText) +
+      // The tool definitions travel outside the messages and count too.
+      (input.tools?.specTokens ?? 0);
+    const raw = (blocks: readonly HistoryBlock[]): number => fixed + estimateMessagesTokens(historyMessages(blocks));
+    const wholeTokens = raw(whole);
+    const committed = this.omitted.get(input.threadId) ?? new Set<string>();
+    const savedBy = (blocks: readonly HistoryBlock[]): number => Math.ceil((wholeTokens - raw(blocks)) * factor);
+    // What the provider counted included what is being left out for the first time, and nothing else.
+    const floorFor = (blocks: readonly HistoryBlock[]): number =>
+      Math.max(0, (input.floorInputTokens ?? 0) - Math.max(0, savedBy(blocks) - (input.trimmedTokensBefore ?? 0)));
+    const measure = (blocks: readonly HistoryBlock[]): number =>
+      Math.max(Math.ceil(raw(blocks) * factor), floorFor(blocks));
+
+    const pendingBlocks = withPending(whole, input.pendingText);
+    const requests = pendingBlocks.flatMap((block, index) => (isRequest(block) ? [index] : []));
+    const summarizable = this.compactions !== undefined && cutCandidates(pendingBlocks).length > 0;
+    const { blocks, omissions } = applyRetention({
+      blocks: whole,
+      protectedFrom: requests.at(-2) ?? requests.at(-1) ?? 0,
+      committed,
+      budget: window === null ? null : retentionBudget(window, userLimit ?? DEFAULT_OUTPUT_RESERVATION),
+      measure,
+      factor,
+      lastResort: input.lastResort === true || !summarizable,
+    });
+    const rawInputTokens = raw(blocks);
+    const trimmedTokens = savedBy(blocks);
+    // Anthropic rejects calls and results in a request that defines no tool; the others take them.
+    const flat = input.tools === undefined && input.model.provider.kind === 'anthropic';
+    const history = flat ? historyMessages(blocks).map(asText) : historyMessages(blocks);
+    if (input.pendingText !== undefined) {
+      history.push(textMessage('user', input.pendingText));
+    }
+    const conversation = withSummary(history, prefaceText);
+    const messages = system === '' ? conversation : [textMessage('system', system), ...conversation];
+    const inputTokens = measure(blocks);
     const reservation = planReservation({
       inputTokens,
       contextWindow: window,
@@ -547,8 +583,9 @@ export class ContextManager {
         ],
         ...(projectIds.length === 0 ? {} : { projectIds }),
       },
-      trimmed,
+      omissions,
       trimmedTokens,
+      rawInputTokens,
       maxOutputTokens: reservation.reservation,
       fits: reservation.fits && !fixedOverflow,
       needsCompaction,
@@ -765,6 +802,8 @@ export class ContextManager {
         tokensBefore,
         tokensAfter: Math.max(0, tokensBefore - inflate(removed - replaced)),
       });
+      // What was left out is now summarized: the rest is measured afresh.
+      this.omitted.delete(input.threadId);
       this.suggest(input.threadId, { ...sources, memories: known }, summary, {
         folderIds: [...folderIds],
         toolGroups: [...toolGroups],

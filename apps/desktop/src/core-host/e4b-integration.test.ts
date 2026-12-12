@@ -112,21 +112,39 @@ describe('R3.1 E4b: old results give way before anything is summarized', () => {
   const files = (count: number): Record<string, string> =>
     Object.fromEntries(Array.from({ length: count }, (_, i) => [`f${String(i)}.txt`, big(`FILE-${String(i)}-END`)]));
 
-  it('replaces them in the request only, keeping the last two rounds, the request and every pair', async () => {
-    const { ctx, thread } = await workspace([...reads(12), () => say('done')], { contextWindow: 24_000, summary: '{"narrative":"s"}' }, files(12));
+  it('leaves out only the oldest reads of earlier requests, in the request and nowhere else', async () => {
+    const { ctx, thread } = await workspace(
+      [...reads(4), () => say('one'), read('f4.txt', 'r4'), () => say('two'), read('f5.txt', 'r5'), read('f6.txt', 'r6'), () => say('done')],
+      { contextWindow: 24_000, summary: '{"narrative":"s"}' },
+      files(7),
+    );
     ctx.answerApprovals('allow_once');
+    await ctx.runUntilSettled(thread.id, 'first');
+    await ctx.runUntilSettled(thread.id, 'second');
     const run = await ctx.runUntilSettled(thread.id, 'LITERAL-REQUEST');
     expect(run.status).toBe('completed');
     const last = ctx.requests.at(-1)!;
     expect(sent(last)).toContain('omitted by the application to save context');
     expect(sent(last)).not.toContain('FILE-0-END row 0001');
-    expect(sent(last)).toContain('FILE-11-END row 0001');
-    expect(sent(last)).toContain('FILE-10-END row 0001');
+    // The previous request and the current one stay whole, and so does the newest of what is older.
+    for (const kept of [3, 4, 5, 6]) expect(sent(last)).toContain(`FILE-${String(kept)}-END row 0001`);
     expect(sent(last)).toContain('LITERAL-REQUEST');
     for (const request of ctx.requests) expectValidPairs(request.messages);
-    // Trimming alone was enough: no summary was asked for.
+    // Omitting was enough: no summary was asked for.
     expect(ctx.requests.every((request) => request.tools !== undefined)).toBe(true);
     expect(JSON.stringify(ctx.driver.all('SELECT content_json FROM run_entries'))).toContain('FILE-0-END row 0001');
+  });
+
+  it('summarizes rather than leaving out reads of the request being worked on', async () => {
+    const { ctx, thread } = await workspace([...reads(12), () => say('done')], { contextWindow: 24_000, summary: '{"narrative":"s"}' }, files(12));
+    ctx.answerApprovals('allow_once');
+    const run = await ctx.runUntilSettled(thread.id, 'LITERAL-REQUEST');
+    expect(run.status).toBe('completed');
+    expect(ctx.requests.some((request) => request.tools === undefined)).toBe(true);
+    for (const request of ctx.requests) {
+      expectValidPairs(request.messages);
+      expect(sent(request)).not.toContain('omitted by the application');
+    }
     expect(ctx.driver.all("SELECT 1 AS n FROM operation_journal WHERE phase = 'intent'")).toHaveLength(12);
   });
 

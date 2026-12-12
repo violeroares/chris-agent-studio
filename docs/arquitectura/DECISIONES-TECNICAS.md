@@ -466,3 +466,13 @@ Chris autorizó aprovechar el margen transparente sin rediseñar la marca. Los S
 El ICO original define el directorio de tamaños. En lugar de copiar sus píxeles, `graphics:generate` y `graphics:check` usan el Electron fijado por el repositorio, sin iniciar Studio, con ventana oculta y perfil temporal. Para 16, 20, 24 y 32 px usan `icono-app-pequeno.svg`, y para 40, 48, 64 y 256 px usan `icono-app.svg`. Se versiona el ICO generado en `apps/desktop/build/icon.ico`. Si cambia el rasterizador, revisar visualmente el resultado antes de actualizar su huella de prueba.
 
 El desarrollo, el ejecutable y las superficies NSIS siguen apuntando al mismo ICO. Tras empaquetar, comprobar el ejecutable y el instalador con `tools/scripts/verify-windows-icons.mjs`. Este ajuste no cambia la identidad de Windows ni la ubicación del perfil.
+
+### ADR-077 — Omisión de resultados por presupuesto real (R3.1, E10.2)
+
+Fecha: 2026-12-12. Estado: aprobada por Chris para implementación; pendiente de validar con Basalt.
+
+Contexto: en la primera ejecución real (E10), la omisión se decidía con el tamaño del historial **sin recortar**, que solo crece. Superado el umbral, quedaban enteras solo las dos últimas rondas para siempre: 469 de 542 resultados omitidos, 392 relecturas de archivos ya leídos y ninguna compactación.
+
+Decisión: se decide con la solicitud efectiva; se omite lo mínimo, por tandas estables y con protección del pedido actual y el previo (la referencia es la poda de OpenCode 1.18.22); lo que no se puede omitir se resume; la estimación se calibra con el consumo informado. Detalle en `R3.1-DISENO.md` §6 y §8.
+
+Consecuencias: un pedido único muy largo ya no se recorta: se resume, con el costo de las solicitudes del resumidor. El razonamiento sigue sin reenviarse; se evaluará después de medir esta política. La privacidad no cambia: nunca se genera aviso para un resultado retenido, así que no revela rutas revocadas.

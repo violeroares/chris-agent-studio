@@ -75,11 +75,11 @@ export const WORKSPACE_ES = {
   r2_lastCompaction: "Última compactación {{when}}",
   r2_noCompactionYet: "Sin compactaciones",
   r2_cumulative: "Consumo acumulado",
-  r2_cumulativeNote: "Informado por el proveedor; no es el contexto ocupado.",
+  r2_cumulativeNote: "Consumo de todas las ejecuciones de la conversación, incluidas las pausadas o canceladas; no es el contexto ocupado.",
   r2_totalTokens: "Total",
   r2_memoriesCount: "Memorias usadas ({{n}})",
   r2_filesCount: "Archivos en contexto ({{n}})",
-  r2_contextUsed: "Contexto: {{n}} % usado",
+  r2_contextUsed: "Uso del contexto: {{n}} % de la ventana del modelo",
 };
 
 export const WORKSPACE_EN = {
@@ -157,9 +157,9 @@ export const WORKSPACE_EN = {
   r2_lastCompaction: "Last compaction {{when}}",
   r2_noCompactionYet: "No compactions yet",
   r2_cumulative: "Cumulative usage",
-  r2_cumulativeNote: "Reported by the provider; not the context in use.",
+  r2_cumulativeNote: "Spent by every run of the conversation, paused and cancelled ones included; not the context in use.",
   r2_totalTokens: "Total",
   r2_memoriesCount: "Memories used ({{n}})",
   r2_filesCount: "Files in context ({{n}})",
-  r2_contextUsed: "Context: {{n}}% used",
+  r2_contextUsed: "Context use: {{n}}% of the model window",
 };

@@ -68,18 +68,21 @@ import { inspectFolder, PickedFolders, type FolderPicker } from './folders';
 const SUGGESTION_TITLE_LENGTH = 80;
 const MEMORY_CONTENT_LENGTH = 4_000;
 
-/** Adds up what each completed answer reported; estimates are flagged, never mixed in silently. */
+/**
+ * Adds up what every run spent, however it ended. A run keeps one running total across retries and
+ * resumptions, so nothing is counted twice. Estimates and gaps are flagged, never mixed in silently.
+ */
 export function threadUsage(runs: readonly RunDTO[]): ThreadUsageDTO {
   const usage: ThreadUsageDTO = { runs: 0, inputTokens: null, outputTokens: null, exact: true };
   for (const run of runs) {
-    const reported = run.status === 'completed' ? run.usage : null;
+    const reported = run.usage;
     if (reported === null) continue;
     const input = reported.inputTokens ?? reported.estimatedInputTokens;
     if (input === null && reported.outputTokens === null) continue;
     usage.runs += 1;
     if (input !== null) usage.inputTokens = (usage.inputTokens ?? 0) + input;
     if (reported.outputTokens !== null) usage.outputTokens = (usage.outputTokens ?? 0) + reported.outputTokens;
-    if (!reported.exact || reported.inputTokens === null) usage.exact = false;
+    if (!reported.exact || reported.inputTokens === null || reported.outputTokens === null) usage.exact = false;
   }
   return usage;
 }

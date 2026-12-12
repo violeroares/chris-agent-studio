@@ -458,7 +458,7 @@ describe('composer assignment', () => {
 
   it('shows the context ring with the share in use and hides it without a window', () => {
     show(<ContextRing plan={plan} />);
-    expect(screen.getByTestId('context-ring').getAttribute('aria-label')).toBe('Contexto: 28 % usado');
+    expect(screen.getByTestId('context-ring').getAttribute('aria-label')).toBe('Uso del contexto: 28 % de la ventana del modelo');
     cleanup();
     show(<ContextRing plan={{ ...plan, contextWindow: null }} />);
     expect(screen.queryByTestId('context-ring')).toBeNull();
@@ -468,6 +468,29 @@ describe('composer assignment', () => {
 describe('context panel', () => {
   const panel = (client = fakeClient()) =>
     show(<ContextBody hasConversation client={client} threadId={thread.id} modelRef={modelRef} />);
+
+  it('refreshes while it is open, grouping a burst of events into one request', async () => {
+    const handlers = new Map<string, Set<(payload: unknown) => void>>();
+    const client = {
+      ...fakeClient(),
+      onEvent: (event: string, handler: (payload: unknown) => void) => {
+        const set = handlers.get(event) ?? new Set();
+        handlers.set(event, set.add(handler));
+        return () => set.delete(handler);
+      },
+    };
+    const emit = (event: string) => handlers.get(event)?.forEach((handler) => handler({}));
+    const asked = () => client.request.mock.calls.filter(([method]) => method === 'context.get').length;
+    const view = panel(client);
+    await waitFor(() => expect(asked()).toBe(1));
+    for (let i = 0; i < 20; i += 1) emit(i % 2 === 0 ? 'run.usage' : 'tool.call');
+    await waitFor(() => expect(asked()).toBe(2), { timeout: 3_000 });
+    // A pause, a cancellation and the end arrive as run events too.
+    emit('run.state');
+    await waitFor(() => expect(asked()).toBe(3), { timeout: 3_000 });
+    view.unmount();
+    expect([...handlers.values()].every((set) => set.size === 0)).toBe(true);
+  });
 
   it('shows the tokens the provider reported, and no cost', async () => {
     panel();
@@ -562,13 +585,12 @@ describe('context panel', () => {
       expect(screen.getByText(/no es el contexto ocupado/)).toBeTruthy();
     });
 
-    it('folds the memories and the files with their counts', async () => {
+    it('folds the memories with their count, and shows no file count while nothing measures it', async () => {
       panel();
       await screen.findByTestId('context-rows');
       expect(screen.getByTestId('context-memories').tagName).toBe('DETAILS');
-      const files = within(screen.getByTestId('context-files'));
-      expect(files.getByText('Archivos en contexto')).toBeTruthy();
-      expect(files.getByText('0')).toBeTruthy();
+      expect(screen.queryByTestId('context-files')).toBeNull();
+      expect(screen.queryByText('Archivos en contexto')).toBeNull();
       expect(within(screen.getByTestId('context-memories')).getByText('Memorias usadas')).toBeTruthy();
       expect(screen.getByTestId('context-memories').querySelector('summary svg')).not.toBeNull(); // chevron
     });

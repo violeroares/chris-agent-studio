@@ -41,6 +41,24 @@
 .tool-row + .tool-row {
   border-top: 1px solid var(--line2);
 }
+.tool-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--line2);
+}
+.tool-filters [aria-pressed='true'] {
+  color: var(--ink);
+  background: var(--line2);
+}
+.tool-earlier {
+  margin: 6px 10px;
+}
+.tool-path {
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+}
 .tool-verb {
   font-weight: 600;
   color: var(--ink);

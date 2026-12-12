@@ -102,6 +102,31 @@ export const useContextPlan = (
     contextGetResultSchema,
   );
 
+/** Everything that changes what a conversation's next request holds, or what it has spent. */
+const CONTEXT_EVENTS = ['run.usage', 'run.state', 'run.completed', 'run.failed', 'tool.call', 'compaction.created'] as const;
+/** Bursts of events are answered with one request. */
+export const CONTEXT_REFRESH_MS = 1_500;
+
+/** Reloads while events of a run arrive: at most once per interval, and once after the last one. */
+export function useContextRefresh(client: WorkspaceClient | null, threadId: string | null, reload: () => void): void {
+  useEffect(() => {
+    const events = client as (WorkspaceClient & { onEvent?: (event: string, handler: () => void) => () => void }) | null;
+    if (events?.onEvent === undefined || threadId === null) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = (): void => {
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        reload();
+      }, CONTEXT_REFRESH_MS);
+    };
+    const offs = CONTEXT_EVENTS.map((event) => events.onEvent!(event, schedule));
+    return () => {
+      clearTimeout(timer);
+      for (const off of offs) off();
+    };
+  }, [client, threadId, reload]);
+}
+
 export interface ModelOption {
   readonly ref: ModelRef;
   readonly label: string;

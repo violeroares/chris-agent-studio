@@ -989,7 +989,7 @@ describe('ChatView — agent, project and context (R2)', () => {
       needsCompaction: true,
     };
     renderChat(fakeClient({ plan }), { modelRef: MODEL_REF });
-    expect((await screen.findByTestId('context-ring')).getAttribute('aria-label')).toBe('Contexto: 85 % usado');
+    expect((await screen.findByTestId('context-ring')).getAttribute('aria-label')).toBe('Uso del contexto: 85 % de la ventana del modelo');
   });
 
   it('says when the context is being compacted', async () => {

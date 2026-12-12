@@ -157,3 +157,75 @@ describe('ToolCallGroup', () => {
     expect(screen.getByTestId('tool-group').hasAttribute('open')).toBe(true);
   });
 });
+
+describe('ToolCallGroup in a long run', () => {
+  const many = (count: number, over: (i: number) => Partial<ToolCallDTO> = () => ({})) =>
+    Array.from({ length: count }, (_, i) =>
+      call({ id: `tcl_${String(i).padStart(26, '0')}`, seq: i, inputSummary: `{"path":"src/f${String(i)}.ts"}`, ...over(i) }),
+    );
+  const group = () => screen.getByTestId('tool-group');
+  const rows = () => screen.queryAllByTestId(/^tool-call-/);
+  const toggle = () => fireEvent.click(group().querySelector(':scope > summary')!);
+  const tree = (calls: ToolCallDTO[]) => (
+    <I18nextProvider i18n={i18n}>
+      <ToolCallGroup calls={calls} />
+    </I18nextProvider>
+  );
+
+  it('stays folded or unfolded as the user left it while operations start and finish', () => {
+    const running = (n: number) => many(n, (i) => ({ runId: 'run_fold', ...(i === n - 1 ? { status: 'running' as const, resultText: null } : {}) }));
+    const view = render(tree(running(2)));
+    expect(group().hasAttribute('open')).toBe(false);
+    toggle();
+    expect(group().hasAttribute('open')).toBe(true);
+    view.rerender(tree(many(3, () => ({ runId: 'run_fold' }))));
+    expect(group().hasAttribute('open')).toBe(true);
+    toggle();
+    view.rerender(tree(running(4)));
+    expect(group().hasAttribute('open')).toBe(false);
+  });
+
+  it('keeps the choice when the run moves to another message and the group is drawn again', () => {
+    const calls = many(3, () => ({ runId: 'run_remembered' }));
+    const first = render(tree(calls));
+    toggle();
+    first.unmount();
+    render(tree(calls));
+    expect(group().hasAttribute('open')).toBe(true);
+  });
+
+  it('draws the latest operations, in order, and the earlier ones on request', () => {
+    render(tree(many(130, () => ({ runId: 'run_long' }))));
+    expect(rows()).toHaveLength(30);
+    expect(rows().at(-1)!.textContent).toContain('src/f129.ts');
+    expect(rows()[0]!.textContent).toContain('src/f100.ts');
+    fireEvent.click(screen.getByTestId('tool-earlier'));
+    expect(rows()).toHaveLength(80);
+    expect(rows()[0]!.textContent).toContain('src/f50.ts');
+    fireEvent.click(screen.getByTestId('tool-earlier'));
+    expect(rows()).toHaveLength(130);
+    expect(screen.queryByTestId('tool-earlier')).toBeNull();
+  });
+
+  it('separates reads, searches and listings, and says which operations are repeated', () => {
+    const calls = [
+      call({ id: 'r1', runId: 'run_kinds' }),
+      call({ id: 'r2', runId: 'run_kinds' }),
+      call({ id: 's1', runId: 'run_kinds', toolName: 'fs.search', inputSummary: '{"query":"x"}' }),
+      call({ id: 'l1', runId: 'run_kinds', toolName: 'fs.list', inputSummary: '{"path":"."}' }),
+    ];
+    render(tree(calls));
+    expect(screen.getByTestId('tool-call-r2').textContent).toContain('×2');
+    expect(screen.getByTestId('tool-call-s1').textContent).not.toContain('×');
+    fireEvent.click(screen.getByTestId('tool-filter-search'));
+    expect(rows().map((row) => row.getAttribute('data-testid'))).toEqual(['tool-call-s1']);
+    fireEvent.click(screen.getByTestId('tool-filter-all'));
+    expect(rows()).toHaveLength(4);
+  });
+
+  it('shows the whole path of a file in the detail of its row', () => {
+    const target = `C:\\work\\${'deep\\'.repeat(20)}file.ts`;
+    render(tree([call({ runId: 'run_path', view: { title: 'x', target, cwd: null, lines: [], preview: null, warnings: [] } })]));
+    expect(screen.getByTestId('tool-path').textContent).toBe(target);
+  });
+});

@@ -8,6 +8,8 @@ export const LOOP_NOTICE_AT = 3;
 export const LOOP_STOP_AT = 5;
 /** Calls in a row that brought nothing new. */
 export const LOOP_STALE_CALLS = 8;
+/** Times one call is counted afresh because its result was left out of the request. */
+export const LOOP_RELEASES_PER_CALL = 2;
 
 export interface LoopObservation {
   /** Tool and normalized arguments. */
@@ -31,6 +33,8 @@ export class LoopGuard {
   private readonly known = new Set<string>();
   /** Results already read once more after a summary; doing it again is not new. */
   private readonly refreshed = new Set<string>();
+  /** How often each call was released because its result was left out. */
+  private readonly released = new Map<string, number>();
   private epoch = 0;
   private stale = 0;
 
@@ -40,6 +44,19 @@ export class LoopGuard {
    */
   forget(): void {
     this.inContext.clear();
+  }
+
+  /**
+   * The result of this call was left out of the request: reading it once more is fair. Only so many
+   * times, or a result that keeps being left out would be read for ever.
+   */
+  release(callKey: string): void {
+    const times = this.released.get(callKey) ?? 0;
+    if (times >= LOOP_RELEASES_PER_CALL) return;
+    this.released.set(callKey, times + 1);
+    for (const key of this.inContext.keys()) {
+      if (key.startsWith(`${callKey}|`)) this.inContext.delete(key);
+    }
   }
 
   observe(observation: LoopObservation): LoopVerdict {
@@ -54,7 +71,10 @@ export class LoopGuard {
     } else {
       this.stale += 1;
     }
-    if (observation.mutated) this.epoch += 1;
+    if (observation.mutated) {
+      this.epoch += 1;
+      this.released.clear();
+    }
     return { count, notice: count >= LOOP_NOTICE_AT, stop: count >= LOOP_STOP_AT || this.stale >= LOOP_STALE_CALLS };
   }
 }

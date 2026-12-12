@@ -48,7 +48,7 @@ import { runStatusLine } from '../run-activity';
 import { RunStatus } from './RunStatus';
 import { ConversationTools, type ConversationToolsProps } from './WorkspaceControls';
 import { AssignmentPills, ContextRing } from './workspace/composer';
-import { useAgents, useContextPlan, useProjects } from './workspace/data';
+import { useAgents, useContextPlan, useContextRefresh, useProjects } from './workspace/data';
 import { Icon } from './icons';
 import { Menu, type MenuEntry } from './Menu';
 
@@ -379,6 +379,8 @@ export function ChatView({
   const agents = useAgents(client).data?.agents ?? [];
   const projects = useProjects(client).data?.projects ?? [];
   const { data: contextData, reload: reloadContext } = useContextPlan(client, threadId, modelRef);
+  // The ring follows a run while it goes, not only when it ends.
+  useContextRefresh(client, threadId, reloadContext);
   const [compacting, setCompacting] = useState(false);
   // R3: tool activity of the conversation, pending approvals and tool availability.
   const toolCalls = useToolCalls(client, threadId);

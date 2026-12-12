@@ -71,9 +71,8 @@ describe('ContextPanel', () => {
 
   it('shows distinct context and memory sections for an active conversation', () => {
     renderPanel({ hasConversation: true });
-    expect(screen.getByTestId('context-structure').textContent).toContain(
-      'No hay fuentes adicionales.',
-    );
+    expect(screen.getByTestId('context-memories')).toBeTruthy();
+    expect(screen.getByTestId('context-usage')).toBeTruthy();
   });
 });
 

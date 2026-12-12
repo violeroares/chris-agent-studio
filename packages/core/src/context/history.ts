@@ -19,10 +19,6 @@ export const OMITTED_RESULT_TEXT = 'Omitted by the application: this result belo
 /** Reads shorter than this are not worth leaving out of old history. */
 const REDUCIBLE_CHARS = 1_000;
 
-function reducedText(name: string, chars: number): string {
-  return `[Result omitted by the application to save context: ${name}, ${String(chars)} characters. Call it again if you still need it.]`;
-}
-
 /** The host's request to go on with a reply that reached the output limit. It carries no content. */
 export const CONTINUE_REPLY_TEXT =
   '[Application note: your previous reply was cut off by the output limit. Continue exactly where it stopped, without repeating what you already wrote and without any introduction.]';
@@ -33,6 +29,17 @@ export const WITHHELD_ANSWER_TEXT =
 
 export const MISSING_RESULT_TEXT =
   'No result was recorded for this call: do not assume it happened, and do not repeat it without verifying.';
+
+/** A read whose result can be left out of a request: repeating it is harmless. */
+export interface ReducibleResult {
+  /** The persisted result: its run and reference. */
+  readonly key: string;
+  /** Its place in the block's tool message. */
+  readonly index: number;
+  readonly name: string;
+  readonly arguments: string;
+  readonly chars: number;
+}
 
 /** A piece of history that is kept or summarized whole. */
 export interface HistoryBlock {
@@ -51,8 +58,8 @@ export interface HistoryBlock {
   readonly projectIds?: readonly string[];
   /** For a part of a reply that is being continued: its text, as sent. */
   readonly fragment?: string;
-  /** The same turn with old reads replaced by a line, when that saves anything. */
-  readonly reduced?: ModelMessage[];
+  /** The results of the turn that may be left out. */
+  readonly reducible?: readonly ReducibleResult[];
   /** Why something of it was left out of the request. */
   readonly excluded?: Exclusion;
 }
@@ -279,8 +286,7 @@ export function buildHistory(input: HistoryInput): HistoryBlock[] {
         let excluded: Exclusion | undefined = turnAllowed ? undefined : access === undefined ? 'unknown' : 'access';
         const calls: ModelMessage['parts'] = [];
         const results: ModelMessage['parts'] = [];
-        const reduced: ModelMessage['parts'] = [];
-        let saved = false;
+        const reducible: ReducibleResult[] = [];
         const folderIds = new Set<string>(turnAllowed ? access.folderIds : []);
         const toolGroups = new Set<string>(turnAllowed ? access.toolGroups : []);
         for (const part of turn.assistant.parts) {
@@ -314,10 +320,17 @@ export function buildHistory(input: HistoryInput): HistoryBlock[] {
               text: !allowed ? OMITTED_RESULT_TEXT : (result?.text ?? MISSING_RESULT_TEXT),
               isError: !allowed || result === undefined || result.isError,
             };
+            // Never one that is withheld: its notice would name what may no longer be seen.
+            if (allowed && result?.replayable === true && answer.text.length > REDUCIBLE_CHARS) {
+              reducible.push({
+                key: `${run.runId}:${part.ref}`,
+                index: results.length,
+                name: part.name,
+                arguments: part.arguments,
+                chars: answer.text.length,
+              });
+            }
             results.push(answer);
-            const old = allowed && result?.replayable === true && answer.text.length > REDUCIBLE_CHARS;
-            saved ||= old;
-            reduced.push(old ? { ...answer, text: reducedText(part.name, answer.text.length) } : answer);
           }
           // Reasoning and provider data are kept in storage and never sent.
         }
@@ -338,7 +351,7 @@ export function buildHistory(input: HistoryInput): HistoryBlock[] {
           projectIds: turnAllowed ? (access.projectIds ?? []) : [],
           ...(excluded === undefined ? {} : { excluded }),
           ...(cut ? { fragment: turn.assistant.parts.map(textOf).join('') } : {}),
-          ...(saved ? { reduced: [messages[0]!, { role: 'tool' as const, parts: reduced }] } : {}),
+          ...(reducible.length === 0 ? {} : { reducible }),
         });
       }
       if (all.length > 0) {

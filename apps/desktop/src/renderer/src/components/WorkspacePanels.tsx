@@ -7,7 +7,7 @@ import { Illustration } from './Illustrations';
 import type { ModelRef } from '@cas/protocol';
 import { MEMORY_LIST_METHOD, contextCompactResultSchema, memoryListResultSchema } from '@cas/protocol';
 import { BudgetCard, formatTokens, Tokens, tokensToThreshold } from './workspace/budget';
-import { compactContext, useContextPlan, useRemote, useThreads, type WorkspaceClient } from './workspace/data';
+import { compactContext, useContextPlan, useContextRefresh, useRemote, useThreads, type WorkspaceClient } from './workspace/data';
 import { NA, Soon, SoonIcon } from './projected/ui';
 import { RepositoryControls } from './WorkspaceControls';
 
@@ -232,6 +232,7 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
 }) {
   const { t, i18n } = useTranslation();
   const context = useContextPlan(client, threadId, modelRef);
+  useContextRefresh(client, threadId, context.reload);
   const usage = context.data?.usage;
   const remaining = context.data === undefined ? null : tokensToThreshold(context.data.plan);
   const projectId = useThreads(client).data?.threads.find((thread) => thread.id === threadId)?.projectId;
@@ -339,15 +340,6 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
             ))}
           </ul>
         )}
-      </details>
-      <details className="ctx-fold" data-testid="context-files">
-        <summary>
-          <Icon name="chevR" size="xs" />
-          <span className="grow">{t('v24_filesInContext')}</span>
-          <span className="n">0</span>
-        </summary>
-        <p className="muted">{t('wsEmptyContext')}</p>
-        <Soon label="projectedAttach" icon="clip" />
       </details>
       {onOpenMemory !== undefined && (
         <div className="after-list">

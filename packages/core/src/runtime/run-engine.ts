@@ -83,9 +83,10 @@ export interface ActiveRunRecord {
   continued: readonly string[];
   /** Parts this execution has asked to be continued. */
   chain: string[];
-  /** Old turns the last request left their reads out of, and the tokens that saved. */
-  trimmed: number;
+  /** Tokens the last request saved by leaving old results out. */
   trimmedTokens: number;
+  /** Heuristic size of the last request, to compare with what the provider counts. */
+  rawInputTokens: number;
   /** Characters of transcript the run has stored. */
   stored: number;
   /** A tool is running and may still change something. */
@@ -352,6 +353,8 @@ export class RunEngine {
           plan = duringSync('context', () => this.currentPlan(record));
         }
         compacted = false;
+        // Nothing left to summarize and still too big: recent results give way rather than stopping.
+        if (!plan.fits && !plan.fixedOverflow) plan = duringSync('context', () => this.currentPlan(record, true));
         if (!plan.fits) throw this.context.overflowError(plan, record.modelRef.modelId);
         this.adopt(record, plan);
         const request = buildRequest(record, plan);
@@ -523,9 +526,10 @@ export class RunEngine {
     return contextInput(record.threadId, record.modelRef, record.resolved, record.offered);
   }
 
-  private currentPlan(record: ActiveRunRecord): ContextPlan {
+  private currentPlan(record: ActiveRunRecord, lastResort = false): ContextPlan {
     return this.context.plan({
       ...this.currentInput(record),
+      lastResort,
       floorInputTokens: record.floorInputTokens,
       trimmedTokensBefore: record.trimmedTokens,
     });
@@ -580,8 +584,10 @@ export class RunEngine {
     record.access = plan.access;
     record.continued = plan.continued;
     // What was just left out may be read once more without counting as going round.
-    if (plan.trimmed > record.trimmed) record.loops.forget();
-    record.trimmed = plan.trimmed;
+    for (const omission of this.context.commit(record.threadId, plan)) {
+      if (this.tools !== null) record.loops.release(this.tools.callKeyFor(omission.name, omission.arguments));
+    }
+    record.rawInputTokens = plan.rawInputTokens;
     record.trimmedTokens = plan.trimmedTokens;
   }
 
@@ -771,6 +777,16 @@ export class RunEngine {
           estimatedInputTokens: event.exact ? null : record.estimatedInputTokens,
         };
         record.turnUsage = usage;
+        if (usage.exact && usage.inputTokens !== null) {
+          const { provider, modelInfo } = record.resolved;
+          // Anthropic reports what came from its cache apart from the rest of the input.
+          const cached = provider.kind === 'anthropic' ? (usage.cachedInputTokens ?? 0) : 0;
+          this.context.calibrate(
+            { modelRef: record.modelRef, provider, modelInfo },
+            record.rawInputTokens,
+            usage.inputTokens + cached,
+          );
+        }
         record.usage = addUsage(record.totals, usage, record.inferences + 1);
         this.bus.emit('run.usage', { runId: record.runId, usage: record.usage ?? usage });
         break;
