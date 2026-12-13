@@ -50,6 +50,14 @@ describe('PlanService: creating', () => {
     expect(plan()).toMatchObject({ number: 1, anchorRunId: 'run_1', anchorOffset: 7 });
   });
 
+  it('accepts refs named like the keys they will get, and refuses them when they would mislead', () => {
+    const { create, plan } = make();
+    expect(create([{ ref: 't1', title: 'uno' }, { ref: 't2', title: 'dos', after: ['t1'] }]).ok).toBe(true);
+    expect(plan().data.tasks.map((t) => t.after)).toEqual([[], ['t1']]);
+    const other = make();
+    expect(other.create([{ ref: 't2', title: 'uno' }, { title: 'dos' }]).ok).toBe(false);
+  });
+
   it('supersedes the active plan only when it is named, so a retry does nothing', () => {
     const { create, plan, store } = make();
     create();

@@ -135,7 +135,8 @@ function addTasks(draft: Draft, tasks: readonly NewTask[]): { keys: string[]; re
     draft.emit({ kind: 'task_added', task: key, parent, title: task.title, before });
     keys.push(key);
     if (task.ref !== undefined) {
-      if (refs.has(task.ref) || /^t\d+$/.test(task.ref)) throw new Refused(`The ref "${task.ref}" is used twice or looks like a task key.`);
+      // A ref shaped like a key is fine when it is the key the task gets; otherwise it would mislead.
+      if (refs.has(task.ref) || (task.ref !== key && /^t\d+$/.test(task.ref))) throw new Refused(`The ref "${task.ref}" is used twice or looks like a task key.`);
       refs.set(task.ref, key);
     }
   }

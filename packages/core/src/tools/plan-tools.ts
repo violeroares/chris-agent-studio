@@ -41,13 +41,13 @@ function planTool<Input>(
 export const PLAN_TOOL_LIST: readonly PlanTool[] = [
   planTool(
     PLAN_CREATE_TOOL,
-    'Start the work plan of this conversation. "replaces" is the number of the active plan to set aside, 0 if there is none. A task may be a subtask ("parent") or wait for others ("after"), named by "ref".',
+    'Start the work plan of this conversation. "replaces" is the number of the active plan to set aside, 0 if there is none. Each item of "tasks" has "title" and optionally "ref" (a name you choose), "parent" (the "ref" it is a subtask of) and "after" (refs it waits for); no other fields. Example: {"replaces":0,"title":"Report","tasks":[{"ref":"a","title":"Read the notes"},{"title":"Write the report","after":["a"]}]}',
     planCreateInputSchema,
     (service, context, input) => service.create(context, input),
   ),
   planTool(
     PLAN_UPDATE_TOOL,
-    'Change the plan as work goes on: task status, title, order, dependencies or evidence, new or removed tasks, or close it. "v" is the version you last saw. Blocked, failed, skipped and reopened tasks need a "reason".',
+    'Change the plan as work goes on. "plan" is its number and "v" the version you last saw. "changes" items have "task" (a key such as "t1") and any of "status" (pending, in_progress, completed, blocked, failed, skipped), "title", "reason", "evidence", "before", "after"; blocked, failed, skipped and reopened tasks need a "reason". "add" items have "title" and optionally "ref", "parent", "after", "before"; "remove" lists keys; "close" is "completed" or "abandoned". Example: {"plan":1,"v":1,"changes":[{"task":"t1","status":"completed","evidence":"read 3 files"},{"task":"t2","status":"in_progress"}]}',
     planUpdateInputSchema,
     (service, context, input) => service.update(context, input),
   ),
@@ -68,7 +68,7 @@ export const PLAN_INSTRUCTIONS = [
 ].join('\n');
 
 /** What was wrong with the arguments, in words a model can act on. */
-export function invalidArguments(error: z.ZodError): string {
+export function invalidArguments(error: z.ZodError, description?: string): string {
   const issues = error.issues.slice(0, 3).map((issue) => `${issue.path.join('.') || 'arguments'}: ${issue.message}`);
-  return `Invalid arguments. ${issues.join('; ')}.`;
+  return `Invalid arguments. ${issues.join('; ')}.${description === undefined ? '' : ` ${description}`}`;
 }

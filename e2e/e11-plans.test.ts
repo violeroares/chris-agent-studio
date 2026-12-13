@@ -35,6 +35,40 @@ async function call<T = unknown>(page: Page, method: string, params: unknown): P
   ) as Promise<T>;
 }
 
+/** Text in the plan cards whose contrast with what is behind it is under WCAG AA (4.5:1). */
+function lowContrast(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+    const rgba = (color: string): number[] => {
+      canvas.clearRect(0, 0, 1, 1);
+      canvas.fillStyle = color;
+      canvas.fillRect(0, 0, 1, 1);
+      return [...canvas.getImageData(0, 0, 1, 1).data];
+    };
+    const over = (top: number[], under: number[]) => [0, 1, 2].map((i) => top[i]! * (top[3]! / 255) + under[i]! * (1 - top[3]! / 255));
+    const background = (element: Element | null): number[] => {
+      if (element === null) return [255, 255, 255];
+      const own = rgba(getComputedStyle(element).backgroundColor);
+      return own[3] === 255 ? own.slice(0, 3) : over(own, background(element.parentElement));
+    };
+    const luminance = (color: number[]) =>
+      color.slice(0, 3).reduce((sum, channel, i) => {
+        const c = channel / 255;
+        return sum + [0.2126, 0.7152, 0.0722][i]! * (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+      }, 0);
+    const found: string[] = [];
+    for (const element of document.querySelectorAll('.plan-card *')) {
+      const text = [...element.childNodes].filter((node) => node.nodeType === 3).map((node) => node.textContent).join('').trim();
+      if (text === '') continue;
+      const behind = background(element);
+      const [a, b] = [luminance(over(rgba(getComputedStyle(element).color), behind)), luminance(behind)];
+      const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      if (ratio < 4.5) found.push(`${text.slice(0, 30)} ${ratio.toFixed(2)}`);
+    }
+    return found;
+  });
+}
+
 interface Wire {
   messages: { role: string; content: unknown }[];
   tools?: { function: { name: string } }[];
@@ -265,7 +299,7 @@ test('a plan is followed in the conversation through approval, stop and restart'
       for (const lang of ['es', 'en'] as const) {
         await call(page, 'settings.set', { key: 'theme', value: theme });
         await call(page, 'settings.set', { key: 'lang', value: lang });
-        for (const [width, height, zoom] of [[1280, 860, 1], [1000, 700, 1], [1280, 800, 1.5]] as const) {
+        for (const [width, height, zoom] of [[1280, 860, 1], [1000, 700, 1], [1280, 800, 1.5], [1280, 800, 2]] as const) {
           await page.reload();
           await expect(page.getByTestId('status')).toHaveAttribute('data-status', 'ready');
           await app!.evaluate(
@@ -282,6 +316,7 @@ test('a plan is followed in the conversation through approval, stop and restart'
           await again.scrollIntoViewIfNeeded();
           const spill = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
           expect.soft(spill, `${theme} ${lang} ${String(width)}@${String(zoom)}`).toBeLessThanOrEqual(0);
+          if (zoom === 1) expect.soft(await lowContrast(page), `${theme} ${lang}: text under 4.5:1`).toEqual([]);
           await shot(`plan-7-${theme}-${lang}-${String(width)}x${String(zoom * 100)}`);
         }
       }

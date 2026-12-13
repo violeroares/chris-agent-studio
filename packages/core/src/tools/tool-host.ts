@@ -430,7 +430,7 @@ export class ToolHost {
   private invokePlan(tool: PlanTool, params: InvokeParams, row: ToolCallDTO, parseError: string | null, raw: unknown, finish: Finish): InvokeResult {
     if (parseError !== null) return finish('failed', 'INVALID_ARGUMENTS', `Invalid arguments: ${parseError}.`, true);
     const input = tool.inputSchema.safeParse(raw);
-    if (!input.success) return finish('failed', 'INVALID_ARGUMENTS', invalidArguments(input.error), true);
+    if (!input.success) return finish('failed', 'INVALID_ARGUMENTS', invalidArguments(input.error, tool.description), true);
     const current = transcriptScope(this.scopes.resolve(params.threadId));
     const result = persisting(() =>
       tool.run(
