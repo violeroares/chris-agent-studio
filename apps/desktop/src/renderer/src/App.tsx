@@ -59,7 +59,7 @@ import { APPEARANCE_PREFS_DEFAULTS, applyAppearance, stepZoom, type AppearancePr
 import { connectBridge } from './bridge';
 import { useProjects } from './components/workspace/data';
 import { BottomPanel } from './components/BottomPanel';
-import { clearQueue } from './components/message-queue';
+import { clearQueue, reconcileQueues } from './components/message-queue';
 import { ChatView, type DraftAssignment } from './components/ChatView';
 import { ConnectionError } from './components/ConnectionError';
 import { ConversationDialog, type DeleteChoices } from './components/ConversationDialog';
@@ -530,6 +530,7 @@ export function App() {
       try {
         const list = await fetchThreads(client, '');
         if (!cancelled) {
+          reconcileQueues(list.map((thread) => thread.id));
           setAllThreads(list);
           setActionError(null);
         }

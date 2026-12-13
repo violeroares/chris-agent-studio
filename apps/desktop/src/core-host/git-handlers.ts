@@ -71,11 +71,12 @@ export function createGitHandlers(deps: GitHandlerDeps): { handlers: Record<stri
       },
       [GIT_WORKTREE_METHOD]: async (params) => {
         const input = gitWorktreeParamsSchema.parse(params ?? {});
-        const folder = changeable(input.projectId, input.folderId);
+        changeable(input.projectId, input.folderId);
         // The place of the new worktree is chosen in the system dialog, never sent by the renderer.
         const target = await deps.pickFolder();
         if (target === null) return { path: null };
-        await git.addWorktree(folder.path, target, input.branch);
+        // The dialog can stay open for long: access and activity are asked again.
+        await git.addWorktree(changeable(input.projectId, input.folderId).path, target, input.branch);
         return { path: target };
       },
     },

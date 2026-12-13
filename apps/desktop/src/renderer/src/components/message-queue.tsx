@@ -11,7 +11,8 @@ export interface QueuedMessage {
 }
 
 export const QUEUE_LIMIT = 10;
-const key = (threadId: string): string => `cas.queue.${threadId}`;
+const PREFIX = 'cas.queue.';
+const key = (threadId: string): string => `${PREFIX}${threadId}`;
 
 function read(threadId: string | null): QueuedMessage[] {
   if (threadId === null) return [];
@@ -31,6 +32,17 @@ function read(threadId: string | null): QueuedMessage[] {
 /** A deleted conversation leaves nothing it had typed behind. */
 export function clearQueue(threadId: string): void {
   window.localStorage.removeItem(key(threadId));
+}
+
+/**
+ * Removes the queues of conversations that no longer exist: the app may have closed between deleting
+ * one and clearing its queue. `threadIds` must be every conversation, archived ones included.
+ */
+export function reconcileQueues(threadIds: readonly string[]): void {
+  const alive = new Set(threadIds.map(key));
+  for (const name of Object.keys(window.localStorage)) {
+    if (name.startsWith(PREFIX) && !alive.has(name)) window.localStorage.removeItem(name);
+  }
 }
 
 /** The queue of one conversation, kept on this computer so a restart does not lose what was typed. */

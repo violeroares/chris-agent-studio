@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { clearQueue, QUEUE_LIMIT, useMessageQueue } from './message-queue';
+import { clearQueue, QUEUE_LIMIT, reconcileQueues, useMessageQueue } from './message-queue';
 
 describe('message queue', () => {
   beforeEach(() => window.localStorage.clear());
@@ -23,6 +23,13 @@ describe('message queue', () => {
     act(() => void queue.result.current.add('uno', null));
     clearQueue('a');
     expect(window.localStorage.getItem('cas.queue.a')).toBeNull();
+  });
+
+  it('drops at startup the queues of conversations that are gone, and nothing else', () => {
+    for (const thread of ['a', 'gone']) window.localStorage.setItem(`cas.queue.${thread}`, '[]');
+    window.localStorage.setItem('cas.other', 'x');
+    reconcileQueues(['a', 'b']);
+    expect(Object.keys(window.localStorage).sort()).toEqual(['cas.other', 'cas.queue.a']);
   });
 
   it('refuses past its limit and ignores a damaged store', () => {
