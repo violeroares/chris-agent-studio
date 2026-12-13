@@ -44,6 +44,7 @@ import type { ToolHost } from '../tools/tool-host';
 
 import { PERSISTENCE_ERROR_REASON } from '../persistence-failure';
 import { LoopGuard } from './loop-guard';
+import type { MetricsSink } from './inference-meter';
 import { deriveTitle } from './thread-title';
 import { contextInput, RunEngine, type ActiveRunRecord, type RetryOptions } from './run-engine';
 import { publicRunError, stopReasonFor } from './run-errors';
@@ -96,6 +97,8 @@ export interface ConversationRuntimeOptions {
   /** Aborting it cancels every in-flight run (app shutdown). */
   readonly shutdownSignal?: AbortSignal;
   readonly partialFlushMs?: number;
+  /** Receives the engine's measurements (numbers only). */
+  readonly metrics?: MetricsSink;
   readonly cancelGraceMs?: number;
   /** How often a cancellation that could not be saved is tried again. */
   readonly cancelRetryMs?: number;
@@ -318,6 +321,7 @@ export class ConversationRuntime {
       logger: this.logger,
       clock: this.clock,
       partialFlushMs: this.partialFlushMs,
+      metrics: options.metrics,
       maxTranscriptChars: options.maxTranscriptChars,
       retry: options.retry,
     });
@@ -615,7 +619,7 @@ export class ConversationRuntime {
       stored: 0,
       executing: false,
       cancelTimer: null,
-      ...(pendingParts === undefined ? {} : { pendingParts }),
+      ...(pendingParts === undefined ? {} : { pendingParts, triggerMessageId: persisted.userMessage.id }),
     };
     this.attachShutdown(record);
     this.activeRuns.set(record.runId, record);
@@ -1281,6 +1285,7 @@ export class ConversationRuntime {
         details: { reason: 'model_incompatible' },
       });
     }
+    this.context.resumed(run.threadId, run.triggerMessageId);
     const preview = this.context.plan(contextInput(run.threadId, modelRef, resolved, offered));
     if (!preview.fits && (preview.fixedOverflow || !this.context.canCompact(run.threadId))) {
       throw this.context.overflowError(preview, modelRef.modelId);

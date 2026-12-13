@@ -214,3 +214,7 @@ Pendiente:
 - Límite actual de 500 llamadas al modelo por ejecución (`round_fuse`): revisar si basta para trabajos de horas.
 - Observado en las capturas E2E: el plan puede mostrar «Finalizado con pendientes» mientras otra ejecución sigue generando (no investigado).
 - Adjuntos: el trabajo parcial compila, sin interfaz ni habilitación.
+
+## Rendimiento del motor (rama feat/runtime-performance)
+
+- Ver los pendientes y el plan de medición real en `docs/desarrollo/RENDIMIENTO-MOTOR.md` (adjuntos de peticiones anteriores, razonamiento del resumidor, resumen con prefijo, planificador por proveedor).

@@ -679,8 +679,12 @@ export class ToolHost {
     }
     this.update(row.id, { authorizedBy: decision.via });
 
-    if (this.alreadyApplied(params, tool, prepared)) {
+    const applied = this.alreadyApplied(params, tool, prepared);
+    if (applied === 'all') {
       return finish('succeeded', null, 'No change: this edit was already applied and the file still contains it, so it was not applied a second time.', false, { view: prepared.view });
+    }
+    if (applied !== null) {
+      return finish('failed', 'INVALID_ARGUMENTS', `Nothing was changed: ${applied} of these changes was already applied and the file still contains it. Send only the others.`, true, { view: prepared.view });
     }
     // Not a permission: the model is told once that the same command may already have happened.
     if (this.interruptedBefore(params, tool, prepared)) {
@@ -766,14 +770,24 @@ export class ToolHost {
   }
 
   /** The same edit already succeeded and its text is still there: applying it again would double it. */
-  private alreadyApplied(params: InvokeParams, tool: ToolDefinition, prepared: PreparedOperation): boolean {
-    if (prepared.classification.effectPresent !== true) return false;
-    const { path, intentSha256 } = prepared.canonical;
-    return this.journal.priorOperations(params.threadId, params.runId, tool.name).some((prior) => {
-      if (prior.outcome !== 'succeeded' || prior.canonicalJson === null) return false;
-      const before = JSON.parse(prior.canonicalJson) as { [name: string]: JsonValue };
-      return before['path'] === path && before['intentSha256'] === intentSha256;
-    });
+  private alreadyApplied(params: InvokeParams, tool: ToolDefinition, prepared: PreparedOperation): 'all' | number | null {
+    if (prepared.classification.effectPresent !== true) return null;
+    // An operation of several changes names each one, so it can be matched change by change.
+    const listOf = (canonical: { readonly [name: string]: JsonValue }, key: string): JsonValue[] => {
+      const list = canonical[key];
+      return Array.isArray(list) ? list : [canonical['intentSha256'] ?? null];
+    };
+    const { path } = prepared.canonical;
+    const done = new Set(
+      this.journal.priorOperations(params.threadId, params.runId, tool.name).flatMap((prior) => {
+        if (prior.outcome !== 'succeeded' || prior.canonicalJson === null) return [];
+        const before = JSON.parse(prior.canonicalJson) as { [name: string]: JsonValue };
+        return before['path'] === path ? listOf(before, 'intents') : [];
+      }),
+    );
+    const repeated = listOf(prepared.canonical, 'presentIntents').filter((intent) => done.has(intent)).length;
+    if (repeated === 0) return null;
+    return repeated === listOf(prepared.canonical, 'intents').length ? 'all' : repeated;
   }
 
   private hiddenFiles(scope: ToolScope): (relativePath: string) => boolean {

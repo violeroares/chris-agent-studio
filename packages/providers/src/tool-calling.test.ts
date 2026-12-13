@@ -145,14 +145,14 @@ describe('tool calling: Anthropic', () => {
     const provider = new AnthropicProvider({ baseUrl: 'https://fake.local/v1', fetchImpl });
     const events = await collect(provider.stream(request, new AbortController().signal));
     const body = bodies[0] as { tools: unknown[]; messages: { role: string; content: unknown }[] };
-    expect(body.tools[0]).toEqual({ name: 'fs__read_file', description: 'Read', input_schema: { type: 'object', properties: {} } });
+    expect(body.tools[0]).toEqual({ name: 'fs__read_file', description: 'Read', input_schema: { type: 'object', properties: {} }, cache_control: { type: 'ephemeral' } });
     expect(body.messages[1]).toEqual({
       role: 'assistant',
       content: [{ type: 'tool_use', id: 'call_1', name: 'fs__read_file', input: { path: 'a.txt' } }],
     });
     expect(body.messages[2]).toEqual({
       role: 'user',
-      content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'hello', is_error: false }],
+      content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'hello', is_error: false, cache_control: { type: 'ephemeral' } }],
     });
     expect(events).toContainEqual({ type: 'tool_call', id: 'toolu_1', name: 'fs__read_file', arguments: '{"path":"a.txt"}' });
     expect(events).toContainEqual({ type: 'stop', reason: 'tool_use' });

@@ -48,6 +48,7 @@ export function buildToolsPreamble(
     'You can use tools to work with the files and commands of the user\'s project.',
     'Every operation is checked and may need the user\'s approval; a denial is final for that call, do not try to work around it.',
     RESULT_RULE,
+    'Each reply costs a whole request: ask for independent reads and searches together, up to 8 calls per reply.',
     ...(offered.files && offered.terminal
       ? ['To read, search, list or edit files use the fs__ tools, not the terminal: they are more precise, need less approval and can be undone. Use terminal__run only for what they cannot do, such as running tests, builds or version control.']
       : []),

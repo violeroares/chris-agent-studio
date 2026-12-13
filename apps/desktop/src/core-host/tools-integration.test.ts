@@ -65,6 +65,31 @@ describe('tools end to end', () => {
     expect(existsSync(join(folder, 'new.txt'))).toBe(false);
   });
 
+  it('does not apply a second time a change that was part of an earlier batch', async () => {
+    const folder = tempDir();
+    writeFileSync(join(folder, 'a.txt'), 'A\nB\n');
+    const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
+    const once = 'A\nxx\nB\nyy\n';
+    const insertX = { oldText: 'A\n', newText: 'A\nxx\n' };
+    const insertY = { oldText: 'B\n', newText: 'B\nyy\n' };
+    const ctx = await setup({
+      script: [
+        () => useTool('c1', 'fs__edit', { path: 'a.txt', ...insertX, expectedSha256: sha('A\nB\n'), moreEdits: [insertY] }),
+        () => useTool('c2', 'fs__edit', { path: 'a.txt', ...insertX, expectedSha256: sha(once) }),
+        () => useTool('c3', 'fs__edit', { path: 'a.txt', ...insertY, expectedSha256: sha(once), moreEdits: [{ oldText: 'xx', newText: 'zz' }] }),
+        () => say('done'),
+      ],
+    });
+    const { thread } = await ctx.project(folder, 'write');
+    ctx.answerApprovals('allow_once');
+    expect((await ctx.runUntilSettled(thread.id, 'edit')).status).toBe('completed');
+    expect(readFileSync(join(folder, 'a.txt'), 'utf8')).toBe(once);
+    const calls = await ctx.toolCalls(thread.id);
+    expect(calls.map((call) => call.status)).toEqual(['succeeded', 'succeeded', 'failed']);
+    expect(calls[1]!.resultText).toContain('already applied');
+    expect(calls[2]!.resultText).toContain('1 of these changes');
+  });
+
   it('a denial leaves the file untouched and tells the model', async () => {
     const folder = tempDir();
     const ctx = await setup({ script: [() => useTool('c1', 'fs__write_file', { path: 'x.txt', content: 'x' }), () => say('ok')] });

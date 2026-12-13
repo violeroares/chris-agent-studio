@@ -766,3 +766,25 @@ Cada llamada guarda `textOffset`: la longitud de la respuesta cuando el modelo l
 **Garantías y límites.** La terminal se ejecuta con los permisos del usuario de Windows y sin sandbox. Las reglas de comandos y el disyuntor de borrado son lectura de texto: evitan errores, no contienen a un proceso. Las herramientas de archivos sí están confinadas a las carpetas concedidas. No hay modo Auto. Las reglas de sesión se pierden al reiniciar.
 
 **Preparado para equipos de agentes** (no implementados): permisos efectivos por agente, herencia que solo restringe, reglas por proyecto, revocación inmediata, decisión registrada por llamada y aprobaciones por ejecución, que no bloquean otras ejecuciones.
+
+## ADR-110 — Prefijo estable, métricas del motor y caché por proveedor (rendimiento)
+
+**Contexto.** Un servidor local reutiliza la caché KV solo mientras cada petición prolonga la anterior. Basalt, además, guarda por hueco tres puntos de reanudación (fin del sistema y las dos últimas peticiones): cualquier cambio anterior obliga a releer casi todo. CAS reescribía texto ya enviado.
+
+**Decisión.**
+
+1. **Lo ya enviado no se reescribe.** El registro de operaciones del host (al inicio de la conversación) se genera una vez por resumen y alcance; las operaciones posteriores se ven en los turnos. Se regenera si cambia lo que está sin resolver (resultado desconocido), el resumen o los permisos.
+2. **La nota de la aplicación se queda donde se envió.** Cada petición del usuario conserva su nota en las peticiones siguientes; nunca se le añade ni se le quita después. Un cambio de alcance la descarta.
+3. **Los adjuntos ocupan el lugar de su mensaje** en todas las peticiones de la ejecución (antes se duplicaban en la primera y desaparecían desde la segunda).
+4. **Anthropic pide caché** (`cache_control` en la última herramienta, en el sistema y al final de la conversación).
+5. **Contrato de uso único:** `inputTokens` es toda la entrada; `cachedInputTokens`, `cacheCreationInputTokens` y `reasoningOutputTokens` son partes de las cifras y solo aparecen si el proveedor las informa.
+6. **Métricas del motor**, solo números e identificadores, desactivadas salvo que alguien las pida (`CAS_PERF_LOG=<archivo>`, una línea JSON por petición y por compactación).
+7. **Lecturas sin pérdidas silenciosas:** `fs.read_file` corta en una línea e indica `startLine` para continuar.
+
+**Descartado.** Ejecutar herramientas en paralelo (las lecturas tardan milisegundos y el coste está en las peticiones al modelo; se pide agrupar llamadas en una respuesta). Devolver el razonamiento al historial (la plantilla lo admite, pero aumenta el contexto; con los puntos de reanudación de Basalt omitirlo solo cuesta reprocesar la última respuesta). Resumir con el prefijo de la conversación (ahorraría una lectura por compactación; cambia el contrato del resumidor).
+
+**Límites.** La nota y el registro fijados viven en memoria: tras reiniciar la aplicación se regeneran y la primera petición relee. La omisión de resultados antiguos y la compactación siguen invalidando la caché, a propósito y por lotes. Los adjuntos de peticiones anteriores (imágenes y texto de documentos) no se vuelven a enviar, así que la siguiente petición del usuario relee desde ese mensaje.
+
+**Preparación para equipos de agentes** (no implementados). Falta, antes de ellos: un planificador de peticiones por proveedor (límite de concurrencia; un servidor con un hueco no admite alternar conversaciones sin pagar la relectura), identificador de sesión hacia el proveedor para la afinidad de hueco, presupuesto de tokens por equipo, y reparto de resultados por referencia en lugar de copiar historiales. Las cachés por conversación del `ContextManager` (4 transcripciones, 32 estados) habrá que dimensionarlas por agentes activos.
+
+**Ampliación de ADR-110 (2026-12-13).** `fs.edit` admite `moreEdits` (hasta 7 cambios más del mismo archivo, todos o ninguno; una operación, un `operationDigest`). Las métricas opcionales cubren además herramientas, coste de los resúmenes y duración de cada ejecución; el archivo de `CAS_PERF_LOG` se limita a 10 MB más el anterior. Un lote solo se acepta si la aprobación muestra todos sus cambios enteros. Sobre la nota del plan hay tres excepciones al punto 2: las peticiones sin herramientas no la llevan; una petición nueva sin plan lo dice si antes se envió una nota; y al reanudar, la petición que fue sin nota o diciendo que no había plan toma la vigente.

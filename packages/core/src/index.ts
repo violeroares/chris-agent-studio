@@ -1,3 +1,4 @@
+export type { CompactionMetrics, EngineMetrics, InferenceMetrics, MetricsSink, RunMetrics, ToolMetrics } from './runtime/inference-meter';
 export * from './ports';
 export * from './persistence-failure';
 export * from './event-bus';

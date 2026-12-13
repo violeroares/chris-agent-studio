@@ -135,3 +135,7 @@ Las definiciones de herramientas ofrecidas y el preámbulo que declara los resul
 **R3.1 (E3):** un resumen registra también los grupos de herramientas con que se obtuvo lo resumido; si el agente pierde un grupo, sus resultados se omiten y el resumen se ignora. Los avisos de bucle van fuera del marco del resultado.
 
 **R3.1 (E4b, ADR-072 y ADR-073):** antes de resumir se dejan fuera de la solicitud las lecturas antiguas. Cada turno recuerda de qué carpetas y grupos dependía; si alguno se revoca, no se vuelve a enviar su texto, argumentos ni resultados. Las operaciones con efectos se informan al modelo desde el diario en un bloque de datos. Las entradas de la transcripción se leen de forma incremental. **ADR-074:** la respuesta final y las memorias sugeridas también dependen de los accesos con que se produjeron; si se revocan, siguen visibles pero no se envían. Las memorias escritas por el usuario no cambian.
+
+## Prefijo estable entre peticiones (ADR-110)
+
+El plan se reconstruye en cada petición, pero lo ya enviado no cambia: el registro del host se fija por resumen y alcance, la nota de la aplicación queda en la petición con la que se envió y los adjuntos ocupan el lugar de su mensaje. Solo la omisión de resultados antiguos, la compactación, un cambio de permisos o una operación sin resolver reescriben el principio. Cifras y límites: `docs/desarrollo/RENDIMIENTO-MOTOR.md`.

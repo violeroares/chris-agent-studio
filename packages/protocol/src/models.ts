@@ -127,7 +127,12 @@ export const modelEventSchema = z.discriminatedUnion('type', [
     type: z.literal('usage'),
     inputTokens: z.number().int().nonnegative(),
     outputTokens: z.number().int().nonnegative(),
+    /** Part of `inputTokens` read from the provider's cache. */
     cachedInputTokens: z.number().int().nonnegative().optional(),
+    /** Part of `inputTokens` the provider wrote to its cache, when it says so. */
+    cacheCreationInputTokens: z.number().int().nonnegative().optional(),
+    /** Part of `outputTokens` spent reasoning, when the provider says so. */
+    reasoningOutputTokens: z.number().int().nonnegative().optional(),
     exact: z.boolean(),
   }),
   z.object({ type: z.literal('stop'), reason: z.enum(STOP_REASONS) }),

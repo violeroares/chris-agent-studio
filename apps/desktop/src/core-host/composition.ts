@@ -1,5 +1,5 @@
 import { version as desktopVersion } from '../../package.json';
-import type { ClockPort, LoggerPort, UnitOfWorkPort } from '@cas/core';
+import type { ClockPort, LoggerPort, MetricsSink, UnitOfWorkPort } from '@cas/core';
 import { ConversationRuntime, StudioEventBus, type ConversationRuntimeOptions } from '@cas/core';
 import {
   APP_INFO_METHOD,
@@ -183,6 +183,8 @@ export interface CoreHostServicesOptions {
   /** A run outside the installed application (DEV-01). */
   readonly development?: boolean;
   readonly logger?: LoggerPort;
+  /** Engine measurements, for performance work; numbers only. */
+  readonly metrics?: MetricsSink;
   readonly clock?: ClockPort;
   /** Aborting it cancels every in-flight run (app shutdown). */
   readonly shutdownSignal?: AbortSignal;
@@ -321,6 +323,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     ...(options.cancelGraceMs === undefined ? {} : { cancelGraceMs: options.cancelGraceMs }),
     ...(options.maxTranscriptChars === undefined ? {} : { maxTranscriptChars: options.maxTranscriptChars }),
     ...(options.retry === undefined ? {} : { retry: options.retry }),
+    ...(options.metrics === undefined ? {} : { metrics: options.metrics }),
     ...(options.cancelRetryMs === undefined ? {} : { cancelRetryMs: options.cancelRetryMs }),
     threads: threadsRepo,
     messages: messagesRepo,

@@ -631,3 +631,18 @@ describe('openai-compatible: contract suite', () => {
     },
   ]);
 });
+describe('openai-compatible: usage details', () => {
+  it('reports the reasoning part of the output without adding it again', async () => {
+    const body = JSON.stringify({
+      choices: [{ message: { content: 'x' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 100, completion_tokens: 40, prompt_tokens_details: { cached_tokens: 90 }, completion_tokens_details: { reasoning_tokens: 30 } },
+    });
+    const provider = new OpenAICompatibleProvider({
+      baseUrl: 'http://127.0.0.1:1/v1',
+      fetchImpl: async () => ({ ok: true, status: 200, headers: { 'content-type': 'application/json' }, body: null, json: async () => JSON.parse(body) as unknown, text: async () => body }),
+    });
+    const events = [];
+    for await (const event of provider.stream({ model: 'm', messages: [{ role: 'user', parts: [{ type: 'text', text: 'q' }] }] }, new AbortController().signal)) events.push(event);
+    expect(events).toContainEqual({ type: 'usage', inputTokens: 100, outputTokens: 40, cachedInputTokens: 90, reasoningOutputTokens: 30, exact: true });
+  });
+});

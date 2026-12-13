@@ -82,7 +82,7 @@ export function leanSpec<Spec extends { readonly inputSchema: Record<string, unk
 /** Fixed text: nothing that changes between requests goes in the instructions. */
 export const PLAN_INSTRUCTIONS = [
   'Use a work plan (plan__create) for work with several stages: changes across files or components, audits and research, work that needs implementation and then validation, or work likely to span several runs. Do not plan for simple questions or direct answers.',
-  'Mark a task in_progress before starting it, and update it as soon as it is done, blocked or failed, not only at the end. Add tasks you discover. Never mark as completed what you did not do.',
+  'Mark a task in_progress before starting it, and update it as soon as it is done, blocked or failed, not only at the end. Send the update in the same reply as the calls of the next step. Add tasks you discover. Never mark as completed what you did not do.',
   'After an interruption or a summary, read the plan before continuing and do not add tasks that already exist.',
 ].join('\n');
 

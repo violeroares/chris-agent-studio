@@ -1,6 +1,7 @@
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { EngineMetrics } from '@cas/core';
 import { createSqlDriver, migrate, type SqlDriver } from '@cas/persistence';
 import type { ApprovalDTO, ModelEvent, ModelProvider, ModelRequest, ProjectDTO, ProviderDTO, RunDTO, ThreadSummary, ToolCallDTO } from '@cas/protocol';
 import { createCoreHostServices, type CoreHostServices } from './composition';
@@ -25,7 +26,7 @@ export const useTool = (id: string, name: string, args: unknown): ModelEvent[] =
   { type: 'stop', reason: 'tool_use' },
 ];
 
-export async function setup(options: { confirmTrust?: boolean; confirmWrite?: boolean; confirmPermissions?: boolean; script?: Step[]; cancelGraceMs?: number; cancelRetryMs?: number; contextWindow?: number; maxOutputTokens?: number; providerKind?: ModelProvider['kind']; summary?: string; maxTranscriptChars?: number; sleep?: (ms: number, signal: AbortSignal) => Promise<void> } = {}) {
+export async function setup(options: { metrics?: (entry: EngineMetrics) => void; confirmTrust?: boolean; confirmWrite?: boolean; confirmPermissions?: boolean; script?: Step[]; cancelGraceMs?: number; cancelRetryMs?: number; contextWindow?: number; maxOutputTokens?: number; providerKind?: ModelProvider['kind']; summary?: string; maxTranscriptChars?: number; sleep?: (ms: number, signal: AbortSignal) => Promise<void> } = {}) {
   const driver: SqlDriver = await createSqlDriver({ path: ':memory:' });
   migrate(driver);
   const dataDir = tempDir('cas-r3-data-');
@@ -59,6 +60,7 @@ export async function setup(options: { confirmTrust?: boolean; confirmWrite?: bo
     },
   });
   const create = (): CoreHostServices => createCoreHostServices({
+    ...(options.metrics === undefined ? {} : { metrics: options.metrics }),
     ...(options.cancelGraceMs === undefined ? {} : { cancelGraceMs: options.cancelGraceMs }),
     ...(options.cancelRetryMs === undefined ? {} : { cancelRetryMs: options.cancelRetryMs }),
     ...(options.maxTranscriptChars === undefined ? {} : { maxTranscriptChars: options.maxTranscriptChars }),

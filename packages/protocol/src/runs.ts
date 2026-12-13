@@ -71,6 +71,9 @@ export const runUsageSchema = z.object({
   cachedInputTokens: z.number().int().nonnegative().nullable(),
   exact: z.boolean(),
   estimatedInputTokens: z.number().int().nonnegative().nullable(),
+  /** Parts of the counts above, present only when the provider reports them. */
+  cacheCreationInputTokens: z.number().int().nonnegative().optional(),
+  reasoningOutputTokens: z.number().int().nonnegative().optional(),
   /** R3.1, present on runs with more than one inference: the counts above are their sum. */
   inferenceCount: z.number().int().positive().optional(),
   lastInputTokens: z.number().int().nonnegative().nullable().optional(),

@@ -87,7 +87,7 @@ export interface ContextPlanInput {
   readonly threadId: string;
   readonly model: ContextModel;
   /** User text of the turn being sent, when it is not persisted yet. */
-  readonly pendingText?: string;
+  readonly pendingText?: string | undefined;
   /**
    * The full parts of the pending turn (0.0.8): images as multimodal parts,
    * documents as extracted text. When present they replace `pendingText` in
@@ -95,6 +95,11 @@ export interface ContextPlanInput {
    * and an approximation for images (E6).
    */
   readonly pendingParts?: readonly ModelMessagePart[] | undefined;
+  /**
+   * The persisted message the pending parts belong to. While it is in the history they take its
+   * place, so the request is sent once and the same way on every inference of the run.
+   */
+  readonly pendingMessageId?: string | undefined;
   readonly userMaxOutput?: number | undefined;
   /**
    * R3: the tools offered to the model. The preamble goes in the system message
@@ -141,12 +146,50 @@ export interface ContextPlan {
   readonly trimmedTokens: number;
   /** The heuristic size of the request before any correction: what a measured count is compared with. */
   readonly rawInputTokens: number;
+  /** What a later request has to repeat exactly; kept by `commit`. */
+  readonly stable: StableContext;
+}
+
+/** Text the application adds to a request, remembered so that it is not rewritten later. */
+export interface StableContext {
+  readonly facts: FactsSnapshot | null;
+  /** The note each request message was sent with (empty: sent without one). */
+  readonly notes: Notes | null;
+}
+
+interface FactsSnapshot {
+  /** The summary and the scope it was rendered for. */
+  readonly basis: string;
+  /** The unsettled operations it names: a change in them has to be shown. */
+  readonly unsettled: string;
+  readonly text: string;
+  readonly access: TranscriptAccess;
+}
+
+interface Notes {
+  readonly basis: string;
+  readonly byMessage: ReadonlyMap<string, string>;
+}
+
+/** Follows a plan note once there is no plan: taking it back would rewrite what was sent. */
+const NO_PLAN_NOTE = '[Note from the app, not from the user: there is no active work plan now; disregard the earlier notes about one.]';
+
+/** Attaches to each request message the note it was, or is now being, sent with. */
+function annotate(blocks: readonly HistoryBlock[], notes: ReadonlyMap<string, string>): HistoryBlock[] {
+  return blocks.map((block) => {
+    const note = block.kind === 'message' && block.messageId !== null ? notes.get(block.messageId) : undefined;
+    return note === undefined || note === '' || block.messages[0]?.role !== 'user'
+      ? block
+      : { ...block, messages: withNote(block.messages, note) };
+  });
 }
 
 export interface CompactInput extends ContextPlanInput {
   readonly signal: AbortSignal;
   /** Called before each model call a summary needs. */
   readonly onInference?: () => void;
+  /** What each of those calls cost, as the provider reported it. */
+  readonly onUsage?: (usage: SummaryUsage & { readonly cachedInputTokens: number | null }) => void;
   /** Manual request or overflow recovery: compact even below the threshold. */
   readonly force?: boolean;
 }
@@ -425,6 +468,8 @@ export class ContextManager {
   private readonly running = new Map<string, Promise<unknown>>();
   /** Results left out of the last request sent, per conversation. */
   private readonly omitted = new Map<string, ReadonlyMap<string, boolean>>();
+  /** The host record and the notes as last sent, per conversation. */
+  private readonly stable = new Map<string, StableContext>();
   /** Factor from estimated to counted tokens, per model. */
   private readonly factors = new Map<string, number>();
 
@@ -463,6 +508,9 @@ export class ContextManager {
 
   /** Takes a plan as sent. Returns what it left out for the first time and is nowhere else in it. */
   commit(threadId: string, plan: ContextPlan): readonly Omission[] {
+    this.stable.delete(threadId);
+    this.stable.set(threadId, plan.stable);
+    if (this.stable.size > REMEMBERED_THREADS) this.stable.delete(this.stable.keys().next().value!);
     const before = this.omitted.get(threadId);
     this.omitted.delete(threadId);
     if (plan.omissions.length === 0) return [];
@@ -478,12 +526,62 @@ export class ContextManager {
     this.factors.set(`${model.modelRef.providerId}:${model.modelRef.modelId}`, ratio * CALIBRATION_HEADROOM);
   }
 
+  /**
+   * An interrupted run is going on: if its request went without a note, or saying there was no
+   * plan, it takes the one that holds now, which rereads from there once.
+   */
+  resumed(threadId: string, messageId: string): void {
+    const state = this.stable.get(threadId);
+    const sent = state?.notes?.byMessage.get(messageId);
+    if (state?.notes == null || (sent !== '' && sent !== NO_PLAN_NOTE)) return;
+    const byMessage = new Map(state.notes.byMessage);
+    byMessage.delete(messageId);
+    this.stable.set(threadId, { ...state, notes: { ...state.notes, byMessage } });
+  }
+
   plan(input: ContextPlanInput): ContextPlan {
-    const { sources, compaction, blocks: whole, scope, excluded } = this.assemble(input.threadId);
+    const assembled = this.assemble(input.threadId);
+    const { sources, compaction, scope, excluded } = assembled;
+    let whole: HistoryBlock[] = assembled.blocks;
+    // Parts of a request already in the history take its place.
+    const parts = input.pendingParts;
+    if (parts !== undefined && parts.length > 0 && whole.some((block) => block.kind === 'message' && block.messageId === input.pendingMessageId)) {
+      whole = whole.map((block) =>
+        block.kind === 'message' && block.messageId === input.pendingMessageId
+          ? { ...block, messages: [{ role: 'user' as const, parts: [...parts] }] }
+          : block,
+      );
+      input = { ...input, pendingParts: undefined, pendingText: undefined };
+    }
+    const basis = JSON.stringify([compaction?.id ?? null, scope]);
+    const previous = this.stable.get(input.threadId);
+    // The note goes with the request it was first sent with and stays there.
+    const noteBasis = JSON.stringify(scope);
+    const notes = new Map(previous?.notes?.basis === noteBasis ? previous.notes.byMessage : []);
+    const note = input.tools?.note ?? '';
+    const pendingNote = input.pendingText !== undefined || (input.pendingParts?.length ?? 0) > 0;
+    const lastRequestId = whole.findLast(isRequest)?.messageId ?? null;
+    if (!pendingNote && input.tools !== undefined && lastRequestId !== null && !notes.has(lastRequestId)) {
+      // The last note the model can still read says what it believes about the plan.
+      const believed = whole.map((block) => (block.kind === 'message' && block.messageId !== null ? notes.get(block.messageId) : undefined)).findLast((sent) => sent !== undefined && sent !== '');
+      notes.set(lastRequestId, note === '' && believed !== undefined && believed !== NO_PLAN_NOTE ? NO_PLAN_NOTE : note);
+    }
+    // Without tools there is no plan to read: the notes wait for a request that has them.
+    if (input.tools !== undefined) whole = annotate(whole, notes);
     const window = input.model.modelInfo?.contextWindow ?? null;
     const records = this.operations(input.threadId);
     // Without a summary the turns themselves show what happened, unless something is unsettled.
-    const factsText = compaction !== null || hasUnsettled(records) ? renderFacts(records, scope) : '';
+    // It stands at the start of the request, so it is rendered once per summary and scope: later
+    // operations are in the turns that follow. A change in what is unsettled renews it.
+    const unsettled = JSON.stringify(records.filter((record) => hasUnsettled([record])));
+    const kept = previous?.facts;
+    const facts: FactsSnapshot | null =
+      compaction === null && !hasUnsettled(records)
+        ? null
+        : kept != null && kept.basis === basis && kept.unsettled === unsettled && kept.text !== ''
+          ? kept
+          : { basis, unsettled, text: renderFacts(records, scope), access: factsAccess(records, scope) };
+    const factsText = facts?.text ?? '';
     const userLimit = planReservation({
       inputTokens: 0,
       contextWindow: window,
@@ -493,7 +591,7 @@ export class ContextManager {
     const instructions = instructionsText(sources);
     const summaryText = compaction === null ? '' : frameSummary(compaction.summary);
     const wantedReservation = userLimit;
-    const lastRequest = whole.findLast(isRequest)?.messages[0];
+    const lastRequest = assembled.blocks.findLast(isRequest)?.messages[0];
     const query = input.pendingText ?? (lastRequest === undefined ? '' : messageText(lastRequest));
     // Pinned memory always goes in and is counted first; the rest of the memory
     // only gets what is left of the window, so it never crowds out the turn.
@@ -540,7 +638,7 @@ export class ContextManager {
       estimateTokens(prefaceText) +
       // The tool definitions travel outside the messages and count too.
       (input.tools?.specTokens ?? 0) +
-      estimateTokens(input.tools?.note ?? '');
+      (pendingNote ? estimateTokens(note) : 0);
     const raw = (blocks: readonly HistoryBlock[]): number => fixed + estimateMessagesTokens(historyMessages(blocks));
     const wholeTokens = raw(whole);
     const committed = this.omitted.get(input.threadId) ?? new Map<string, boolean>();
@@ -574,7 +672,8 @@ export class ContextManager {
       history.push(textMessage('user', input.pendingText));
     }
     const conversation = withSummary(history, prefaceText);
-    const noted = withNote(conversation, input.tools?.note ?? null);
+    // A request that is not stored yet takes its note here; stored ones carry theirs already.
+    const noted = pendingNote ? withNote(conversation, input.tools?.note ?? null) : conversation;
     const messages = system === '' ? noted : [textMessage('system', system), ...noted];
     const inputTokens = measure(blocks);
     const reservation = planReservation({
@@ -614,7 +713,7 @@ export class ContextManager {
     const calibratedInputTokens = Math.ceil(rawInputTokens * factor);
     fitSections(sections, calibratedInputTokens);
     // Everything restricted the request holds: what is answered from it depends on all of it.
-    const named = factsText === '' ? [] : [factsAccess(records, scope)];
+    const named = facts === null || facts.text === '' ? [] : [facts.access];
     // A project's memory, written or derived, keeps what was answered with it in that project.
     const remembered = memories.map((memory) => ({
       folderIds: memory.access?.folderIds ?? [],
@@ -656,6 +755,7 @@ export class ContextManager {
       omissions,
       trimmedTokens,
       rawInputTokens,
+      stable: { facts, notes: notes.size === 0 ? null : { basis: noteBasis, byMessage: notes } },
       maxOutputTokens: reservation.reservation,
       fits: reservation.fits && !fixedOverflow,
       needsCompaction,
@@ -882,6 +982,7 @@ export class ContextManager {
       });
       // What was left out is now summarized: the rest is measured afresh.
       this.omitted.delete(input.threadId);
+      this.stable.delete(input.threadId);
       this.suggest(input.threadId, { ...sources, memories: known }, summary, {
         folderIds: [...folderIds],
         toolGroups: [...toolGroups],
@@ -993,6 +1094,7 @@ export class ContextManager {
     let reply = '';
     let ended: string | null = null;
     let usage: SummaryUsage = { inputTokens: null, outputTokens: null, exact: false };
+    let cachedInputTokens: number | null = null;
     input.onInference?.();
     try {
       for await (const event of input.model.provider.stream(
@@ -1007,6 +1109,7 @@ export class ContextManager {
           reply += event.text;
         } else if (event.type === 'usage') {
           usage = { inputTokens: event.inputTokens, outputTokens: event.outputTokens, exact: event.exact };
+          cachedInputTokens = event.cachedInputTokens ?? null;
         } else if (event.type === 'stop') {
           ended = event.reason;
           if (ended === 'content_filter' || ended === 'other') break;
@@ -1016,6 +1119,7 @@ export class ContextManager {
       throw transportFailure(error);
     } finally {
       // Spent whether or not it ends in a summary.
+      input.onUsage?.({ ...usage, cachedInputTokens });
       try {
         this.compactions?.recordUsage?.(input.threadId, usage);
       } catch {

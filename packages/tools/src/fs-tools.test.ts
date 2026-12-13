@@ -39,6 +39,16 @@ describe('fs.read_file', () => {
     expect(output.truncated).toBe(true);
   });
 
+  it('cuts a large file at a line and says where to go on, so nothing is lost unsaid', async () => {
+    sb.write('large.txt', Array.from({ length: 1000 }, (_, i) => `l${i + 1} ${'x'.repeat(60)}`).join('\n'));
+    const first = (await run('fs.read_file', { path: 'large.txt' })).output;
+    expect(first.text.length).toBeLessThan(23_000);
+    const next = Number(/continue with startLine (\d+)/.exec(first.text)![1]);
+    expect(first.text).toContain(`\nl${next - 1} `);
+    const second = (await run('fs.read_file', { path: 'large.txt', startLine: next })).output;
+    expect(second.text).toContain(`\nl${next} `);
+  });
+
   it('refuses binary files and oversized files', async () => {
     writeFileSync(join(sb.root, 'b.bin'), Buffer.from([1, 2, 0, 3]));
     await expect(run('fs.read_file', { path: 'b.bin' })).rejects.toThrow(/binary/);
@@ -262,6 +272,60 @@ describe('fs.edit', () => {
     await expect(run('fs.edit', { path: 'a.txt', oldText: 'x', newText: 'z', expectedSha256: sha256Hex('stale') })).rejects.toThrow(/does not match/);
     await run('fs.edit', { path: 'a.txt', oldText: 'x', newText: 'z', expectedSha256: hash, replaceAll: true });
     expect(readFileSync(join(sb.root, 'a.txt'), 'utf8')).toBe('z\nz\n');
+  });
+
+  it('applies several changes of one file in one call, in order, all or none', async () => {
+    const original = 'one\ntwo\nthree\n';
+    const file = sb.write('m.txt', original);
+    const hash = sha256Hex(original);
+    const first = { path: 'm.txt', oldText: 'one', newText: 'uno', expectedSha256: hash };
+    await expect(run('fs.edit', { ...first, moreEdits: [{ oldText: 'missing', newText: 'x' }] })).rejects.toThrow(/edit 2 of 2 \(nothing was changed\)/);
+    expect(readFileSync(file, 'utf8')).toBe(original);
+    const { prepared } = await run('fs.edit', { ...first, moreEdits: [{ oldText: 'uno\ntwo', newText: 'uno\ndos' }, { oldText: 'three', newText: 'tres' }] });
+    expect(readFileSync(file, 'utf8')).toBe('uno\ndos\ntres\n');
+    expect(prepared.view.preview).toContain('+ uno');
+    expect(prepared.view.preview).toContain('+ tres');
+    expect(prepared.canonical['replacements']).toBe(3);
+  });
+
+  it('shows both sides of a single change whole when they fit', async () => {
+    sb.write('long.txt', 'a');
+    const { prepared } = await run('fs.edit', { path: 'long.txt', oldText: 'a', newText: 'n\n'.repeat(19) + 'end', expectedSha256: sha256Hex('a') });
+    expect(prepared.view.preview).toContain('+ end');
+    expect(prepared.view.preview).not.toContain('cut here');
+  });
+
+  it('keeps both sides in view and says what it cuts', async () => {
+    const old = 'o'.repeat(20_000);
+    sb.write('wide.txt', old);
+    const added = `THE_NEW_TEXT\n${'n\n'.repeat(10_000)}`;
+    const { prepared } = await run('fs.edit', { path: 'wide.txt', oldText: old, newText: added, expectedSha256: sha256Hex(old) });
+    const preview = prepared.view.preview!;
+    expect(preview).toContain('+ THE_NEW_TEXT');
+    expect(preview).toMatch(/- \[cut here: \d+ more characters in 1 line not shown\]/);
+    expect(preview).toMatch(/\+ \[cut here: \d+ more characters in \d+ lines not shown\]/);
+    expect(preview.length).toBeLessThanOrEqual(8_000);
+  });
+
+  it('takes a batch only if the approval can show every change whole', async () => {
+    const original = 'a\nb\n';
+    const file = sb.write('big.txt', original);
+    const hidden = `${'x'.repeat(100)}\n`.repeat(20) + 'LAST_LINE';
+    const edit = { path: 'big.txt', oldText: 'a', newText: hidden, expectedSha256: sha256Hex(original) };
+    const { prepared } = await run('fs.edit', { ...edit, moreEdits: [{ oldText: 'b', newText: 'B' }] });
+    expect(prepared.view.preview).toContain('LAST_LINE');
+    sb.write('big.txt', original);
+    await expect(run('fs.edit', { ...edit, newText: 'y'.repeat(9_000), moreEdits: [{ oldText: 'b', newText: 'B' }] })).rejects.toThrow(/do not fit in one approval/);
+    expect(readFileSync(file, 'utf8')).toBe(original);
+  });
+
+  it('tells apart two batches that differ only in a later change', async () => {
+    const original = 'a b c';
+    sb.write('i.txt', original);
+    const tool = tools['fs.edit'] as ToolDefinition;
+    const intent = async (last: string): Promise<unknown> =>
+      (await tool.prepare({ path: 'i.txt', oldText: 'a', newText: 'A', expectedSha256: sha256Hex(original), moreEdits: [{ oldText: 'b', newText: last }] }, sb.context())).canonical['intentSha256'];
+    expect(await intent('B')).not.toBe(await intent('BB'));
   });
 
   it('matches CRLF files when the model wrote LF', async () => {

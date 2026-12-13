@@ -571,6 +571,7 @@ function toUsageEvent(usage: unknown): ModelEvent | null {
     inputTokens: number;
     outputTokens: number;
     cachedInputTokens?: number;
+    reasoningOutputTokens?: number;
     exact: boolean;
   } = {
     type: 'usage',
@@ -583,6 +584,13 @@ function toUsageEvent(usage: unknown): ModelEvent | null {
     const cached = (details as Record<string, unknown>)['cached_tokens'];
     if (typeof cached === 'number') {
       event.cachedInputTokens = cached;
+    }
+  }
+  const spent = record['completion_tokens_details'];
+  if (spent !== null && typeof spent === 'object') {
+    const reasoning = (spent as Record<string, unknown>)['reasoning_tokens'];
+    if (typeof reasoning === 'number') {
+      event.reasoningOutputTokens = reasoning;
     }
   }
   return event;

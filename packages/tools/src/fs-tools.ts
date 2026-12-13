@@ -40,6 +40,8 @@ export interface FileToolsOptions {
 
 const SKIPPED_DIRECTORIES = new Set(['.git', 'node_modules']);
 const LIST_MAX_ENTRIES = 500;
+/** Characters of a file in one result: below the cap of any tool result, header and footer included. */
+const READ_RESULT_CHARS = 22_000;
 const SEARCH_MAX_FILES = 20_000;
 const SEARCH_BUDGET_MS = 10_000;
 
@@ -211,7 +213,7 @@ export function createReadTool(options: FileToolsOptions): ToolDefinition {
     name: 'fs.read_file',
     version: '1.0.0',
     description:
-      'Read a UTF-8 text file (up to 2 MB). Returns the content and its sha256, which fs.edit and fs.write_file need as expectedSha256.',
+      'Read a UTF-8 text file (up to 2 MB). Returns the content and its sha256, which fs.edit and fs.write_file need as expectedSha256. Use startLine and maxLines to read only the part you need.',
     group: 'files',
     inputSchema: readSchema,
     effects: ['read_fs'],
@@ -242,10 +244,22 @@ export function createReadTool(options: FileToolsOptions): ToolDefinition {
       const buffer = await readWhole(guard, resolved);
       const text = decodeText(buffer);
       const all = text.split('\n');
-      const slice = all.slice(startLine - 1, startLine - 1 + maxLines);
-      const more = startLine - 1 + maxLines < all.length;
+      const wanted = all.slice(startLine - 1, startLine - 1 + maxLines);
+      // Cut at a line, saying where to go on: cut later, the rest would be lost without a way to ask for it.
+      let size = 0;
+      let count = 0;
+      while (count < wanted.length && (count === 0 || size + wanted[count]!.length < READ_RESULT_CHARS)) {
+        size += wanted[count]!.length + 1;
+        count += 1;
+      }
+      const left = Math.max(0, all.length - (startLine - 1 + count));
+      let body = wanted.slice(0, count).join('\n');
+      // One line longer than a whole reply: cut here, or the line that says how to go on would be lost.
+      const clipped = body.length > READ_RESULT_CHARS;
+      if (clipped) body = `${body.slice(0, READ_RESULT_CHARS)}\n… line ${startLine} is ${body.length} characters; only its start is shown`;
       const header = `${resolved.absolute} · ${all.length} lines · ${buffer.length} bytes · sha256 ${sha256Hex(buffer)}`;
-      return { text: `${header}\n\n${slice.join('\n')}${more ? `\n… ${all.length - (startLine - 1 + maxLines)} more lines` : ''}`, truncated: more };
+      const footer = left === 0 ? '' : `\n… ${left} more lines; continue with startLine ${startLine + count}`;
+      return { text: `${header}\n\n${body}${footer}`, truncated: clipped || left > 0 };
     },
   };
 }
@@ -568,15 +582,74 @@ export function createWriteTool(options: FileToolsOptions): ToolDefinition {
 
 // ---------------------------------------------------------------- fs.edit
 
+const replacementShape = {
+  oldText: z.string().min(1).max(200_000),
+  newText: z.string().max(200_000),
+  replaceAll: z.boolean().optional(),
+};
+
+/** Few enough that the approval can show something of each. */
+const MAX_MORE_EDITS = 7;
+/** What an approval can hold of a change. A single one is cut to it; a batch must fit whole. */
+const EDIT_PREVIEW_CHARS = 7_800;
+
 const editSchema = z
   .object({
     path: pathArg,
-    oldText: z.string().min(1).max(200_000),
-    newText: z.string().max(200_000),
+    ...replacementShape,
     expectedSha256: hexHash,
-    replaceAll: z.boolean().optional(),
+    moreEdits: z.array(z.object(replacementShape).strict()).min(1).max(MAX_MORE_EDITS).optional(),
   })
   .strict();
+
+interface Applied {
+  readonly text: string;
+  readonly replacements: number;
+  readonly preview: string;
+  /** An insertion next to its own anchor that is already there: applying it again would double it. */
+  readonly effectPresent: boolean;
+}
+
+/** One side of a change, marked line by line. Past `max` it is cut and says how much is missing. */
+function side(text: string, mark: string, max: number): string {
+  const whole = `${mark}${text.split('\n').join(`\n${mark}`)}`;
+  if (whole.length <= max) return whole;
+  const shown = whole.slice(0, max - 100);
+  const lines = whole.slice(shown.length).split('\n').length;
+  return `${shown}…\n${mark}[cut here: ${whole.length - shown.length} more characters in ${lines} ${lines === 1 ? 'line' : 'lines'} not shown]`;
+}
+
+/** One replacement on `text`. `label` says which one failed when there are several. */
+function replace(
+  text: string,
+  change: { readonly oldText: string; readonly newText: string; readonly replaceAll?: boolean | undefined },
+  label: string,
+  room: number,
+): Applied {
+  let { oldText, newText } = change;
+  if (!text.includes(oldText) && text.includes('\r\n') && !oldText.includes('\r\n')) {
+    // The file uses CRLF and the model wrote LF: match on the file's own line endings.
+    oldText = oldText.replace(/\n/g, '\r\n');
+    newText = newText.replace(/\r?\n/g, '\r\n');
+  }
+  const occurrences = countOccurrences(text, oldText);
+  if (occurrences === 0) {
+    const applied = newText !== '' && text.includes(newText) ? '; the file already contains newText, so this edit seems to be applied: read the file before editing again' : '';
+    throw new DomainError('VALIDATION', `${label}oldText was not found in the file${applied}`, { retryable: false });
+  }
+  if (occurrences > 1 && change.replaceAll !== true) {
+    throw new DomainError('VALIDATION', `${label}oldText appears ${occurrences} times; make it unique or set replaceAll`, { retryable: false });
+  }
+  return {
+    text: change.replaceAll === true ? text.split(oldText).join(newText) : text.replace(oldText, () => newText),
+    replacements: change.replaceAll === true ? occurrences : 1,
+    // Each side has its own room, so a long old text never pushes the new one out of view.
+    preview: `${side(oldText, '- ', room)}\n${side(newText, '+ ', room)}`,
+    // Every `oldText` already sits inside a `newText`.
+    effectPresent:
+      newText.includes(oldText) && newText !== oldText && text.includes(newText) && occurrences === countOccurrences(text, newText) * countOccurrences(newText, oldText),
+  };
+}
 
 function countOccurrences(haystack: string, needle: string): number {
   let count = 0;
@@ -594,7 +667,7 @@ export function createEditTool(options: FileToolsOptions): ToolDefinition {
     name: 'fs.edit',
     version: '1.0.0',
     description:
-      'Replace an exact piece of text in an existing file. oldText must appear exactly once (or set replaceAll). expectedSha256 is the sha256 from fs.read_file, so the edit is rejected if the file changed.',
+      'Replace an exact piece of text in an existing file. oldText must appear exactly once (or set replaceAll). expectedSha256 is the sha256 from fs.read_file, so the edit is rejected if the file changed. To change several places of the same file, add the others in moreEdits: they apply in order, all or none. Use it only for small changes: together they must fit in one approval (about 7000 characters).',
     group: 'files',
     inputSchema: editSchema,
     effects: ['write_fs'],
@@ -612,51 +685,51 @@ export function createEditTool(options: FileToolsOptions): ToolDefinition {
         throw new DomainError('VALIDATION', 'expectedSha256 does not match the current file; read it again', { retryable: false });
       }
       const text = decodeText(buffer);
-      let oldText = args.oldText;
-      let newText = args.newText;
-      if (!text.includes(oldText) && text.includes('\r\n') && !oldText.includes('\r\n')) {
-        // The file uses CRLF and the model wrote LF: match on the file's own line endings.
-        oldText = oldText.replace(/\n/g, '\r\n');
-        newText = newText.replace(/\r?\n/g, '\r\n');
+      const changes = [args, ...(args.moreEdits ?? [])];
+      // One change gets half the view per side; in a batch nothing is cut, and the sum is checked below.
+      const room = changes.length === 1 ? EDIT_PREVIEW_CHARS / 2 - 1 : Number.MAX_SAFE_INTEGER;
+      const applied: Applied[] = [];
+      let updated = text;
+      for (const [index, change] of changes.entries()) {
+        const done = replace(updated, change, changes.length === 1 ? '' : `edit ${index + 1} of ${changes.length} (nothing was changed): `, room);
+        applied.push(done);
+        updated = done.text;
       }
-      const occurrences = countOccurrences(text, oldText);
-      if (occurrences === 0) {
-        const applied = newText !== '' && text.includes(newText) ? '; the file already contains newText, so this edit seems to be applied: read the file before editing again' : '';
-        throw new DomainError('VALIDATION', `oldText was not found in the file${applied}`, { retryable: false });
+      const replacements = applied.reduce((total, done) => total + done.replacements, 0);
+      const preview = applied.map((done) => done.preview).join('\n\n');
+      if (changes.length > 1 && preview.length > EDIT_PREVIEW_CHARS) {
+        throw new DomainError('VALIDATION', 'these changes do not fit in one approval, so nothing was changed; send them as separate fs.edit calls', { retryable: false });
       }
-      if (occurrences > 1 && args.replaceAll !== true) {
-        throw new DomainError('VALIDATION', `oldText appears ${occurrences} times; make it unique or set replaceAll`, { retryable: false });
-      }
-      const updated = args.replaceAll === true ? text.split(oldText).join(newText) : text.replace(oldText, () => newText);
       const data = Buffer.from(updated, 'utf8');
       if (data.length > MAX_READ_BYTES) throw new DomainError('VALIDATION', 'the edited file would exceed the size limit', { retryable: false });
       const newSha = sha256Hex(data);
+      const intentOf = (change: (typeof changes)[number]): string => sha256Hex(Buffer.from(JSON.stringify([change.oldText, change.newText, change.replaceAll === true]), 'utf8'));
+      const intents = changes.map(intentOf);
       return {
         canonical: {
           path: resolved.absolute,
           existingSha256: currentSha,
           newSha256: newSha,
-          replacements: args.replaceAll === true ? occurrences : 1,
+          replacements,
           bytes: data.length,
           // The change asked for, whatever the file holds: the result hash differs when it is doubled.
-          intentSha256: sha256Hex(Buffer.from(JSON.stringify([args.oldText, args.newText, args.replaceAll === true]), 'utf8')),
+          intentSha256: changes.length === 1 ? intents[0]! : sha256Hex(Buffer.from(JSON.stringify(intents), 'utf8')),
+          ...(changes.length === 1 ? {} : { intents, presentIntents: intents.filter((_, index) => applied[index]!.effectPresent) }),
         },
         view: view({
           title: 'Edit file',
           target: resolved.absolute,
           lines: [
-            { label: 'replacements', value: String(args.replaceAll === true ? occurrences : 1) },
+            { label: 'replacements', value: String(replacements) },
             { label: 'change', value: lineDiffSummary(text, updated) },
             { label: 'diff', value: lineCounts(text, updated) },
           ],
-          preview: clip(`- ${oldText.split('\n').slice(0, 12).join('\n- ')}\n+ ${newText.split('\n').slice(0, 12).join('\n+ ')}`, 4_000),
+          preview,
           warnings: warningsFor(resolved, ['overwrites_existing']),
         }),
         classification: {
           ...writeClassification(resolved),
-          // An insertion next to its own anchor: every `oldText` already sits inside a `newText`.
-          effectPresent:
-            newText.includes(oldText) && newText !== oldText && text.includes(newText) && occurrences === countOccurrences(text, newText) * countOccurrences(newText, oldText),
+          effectPresent: applied.some((done) => done.effectPresent),
         },
         handle: { resolved, data, existingSha: currentSha, newSha },
       };

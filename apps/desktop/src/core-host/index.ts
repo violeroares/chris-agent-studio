@@ -27,6 +27,7 @@ import {
   type CoreHostServices,
   type RequestHandler,
 } from './composition';
+import { createPerfLog, type PerfLog } from './perf-log';
 import { createFilePicker, type FilePicker } from './file-picker';
 
 /**
@@ -56,6 +57,7 @@ interface ParentPort {
 let bridgePort: ChildPort | null = null;
 let driver: SqlDriver | null = null;
 let services: CoreHostServices | null = null;
+let measurements: PerfLog | null = null;
 let handlers: Record<string, RequestHandler> = {};
 
 function emitReady(): void {
@@ -141,7 +143,11 @@ async function initialize(
     driver,
     blobsDir: join(dirname(dbPath), 'blobs'),
   });
+  // Opt-in measurements of the engine (numbers only), one JSON line each, for performance work.
+  const perfLog = createPerfLog(process.env['CAS_PERF_LOG']);
+  measurements = perfLog;
   services = createCoreHostServices({
+    ...(perfLog === null ? {} : { metrics: perfLog.sink }),
     driver,
     secretChannel,
     pickFolder,
@@ -236,6 +242,7 @@ function start(): void {
     } else if (data.type === CORE_HOST_SHUTDOWN_TYPE) {
       try {
         await services?.shutdown(() => driver?.close());
+        await measurements?.flush();
       } finally {
         process.exit(0);
       }
