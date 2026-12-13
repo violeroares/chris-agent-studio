@@ -227,7 +227,7 @@ Registrado al cerrar CAS 0.0.9. Nada de esto se implementa en 0.0.9; son tareas 
 | Gestión eficiente del contexto en ejecuciones prolongadas | Estrategias de retención, resumen progresivo y límites por tipo de contenido para trabajos de horas |
 | Límites configurables de ejecución | Revisar el límite de 500 llamadas por ejecución (`round_fuse`) y permitir límites configurables sin debilitar la seguridad |
 | Preparación para equipos de agentes | La futura coordinación de equipos de agentes requiere presupuesto de contexto por agente y contabilidad de tokens compartible |
-| Selector de razonamiento del composer (UX-02) | La infraestructura existe (MOD-01: capacidades por proveedor/modelo, persistencia en `runs.reasoning_settings_json`), pero la UI permanece oculta hasta verificar qué formas de parámetro de esfuerzo admite cada adaptador; completar la verificación y mostrar el selector |
+| Niveles de razonamiento en otros proveedores (UX-02) | Disponibles con Basalt. Faltan OpenAI (varían por modelo), Ollama y Anthropic (requiere guardar y devolver los bloques de razonamiento) |
 | Contabilidad de tokens de razonamiento sin duplicar | Verificar que los tokens de razonamiento informados por el proveedor no se cuenten dos veces en las métricas existentes |
 
 ## Rendimiento del motor (0.0.9)

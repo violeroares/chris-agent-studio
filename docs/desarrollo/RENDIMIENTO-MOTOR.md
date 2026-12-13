@@ -68,8 +68,8 @@ Procedimiento reproducible en [COMPARACION-BASALT.md](COMPARACION-BASALT.md). No
 
 ## Seguimiento propuesto
 
-1. Adjuntos en turnos anteriores: [ADJUNTOS-EN-TURNOS-ANTERIORES.md](ADJUNTOS-EN-TURNOS-ANTERIORES.md).
-2. Cuando exista el nivel de razonamiento, pedir `off` o `low` al resumidor.
+1. Adjuntos: resueltos; queda medir el coste real de las imágenes ([ADJUNTOS-EN-TURNOS-ANTERIORES.md](ADJUNTOS-EN-TURNOS-ANTERIORES.md)).
+2. Pedir `off` o `low` al resumidor donde el motor admita el nivel.
 3. Resumir reutilizando el prefijo de la conversación, como hacen Claude Code y Cline.
 4. Planificador de peticiones por proveedor antes de los equipos de agentes (ADR-110).
 

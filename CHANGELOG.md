@@ -27,8 +27,15 @@ Sin publicar y sin firma. Migración 0031 (`runs.reasoning_settings_json`, aditi
 
 - Capacidades de razonamiento explícitas por proveedor/modelo (ADR-109): niveles de esfuerzo y presupuesto de tokens son dimensiones independientes; solo se envía lo que el adaptador admite de verdad.
 - La elección del run se persiste (`runs.reasoning_settings_json`) y se conserva al reanudar; una elección nueva solo se guarda si el proveedor la admite.
-- Selector de razonamiento junto al selector del modelo: muestra solo niveles admitidos, recuerda la selección por modelo y aplica a solicitudes posteriores sin alterar una ejecución en curso. La interfaz permanece oculta hasta verificar qué formas de esfuerzo admite cada adaptador (backlog 0.0.9).
+- Selector de razonamiento junto al selector del modelo: muestra solo niveles admitidos, recuerda la selección por modelo y aplica a solicitudes posteriores sin alterar una ejecución en curso. Hoy aparece con Basalt (`off`, `low`, `high`, detectado en su `/props`); en los demás proveedores sigue oculta. Anthropic ya no pide `thinking` en peticiones con herramientas.
 - Ajustes de proveedor y overrides de modelo aceptan el esfuerzo de razonamiento; `ModelSettings` incluye el selector por modelo.
+
+### Correcciones de la integración
+
+- Enviar adjuntos funciona desde la aplicación (diálogo, pegar y arrastrar), también un mensaje sin texto, y los adjuntos anteriores siguen llegando al modelo.
+- Una vista previa de cambio recortada permite leer el contenido completo mientras la aprobación está pendiente.
+- El contador de una ejecución reanudada conserva el tiempo ya trabajado (tras reiniciar la aplicación empieza de cero) y no vuelve a cero al regresar a la conversación.
+- Un plan completado deja de dibujarse hasta que se pide con «Ver el plan».
 
 ### Adjuntos (verificación E8)
 
