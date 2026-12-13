@@ -47,13 +47,14 @@ export const CONVERSATION_INVENTORY: Readonly<Record<string, InventoryEntry>> = 
   compactions: entry('delete-rows', 'summary_json', 'id thread_id covers_from_message_id covers_to_message_id model_ref_json superseded_by covers_run_id scope_json'),
   thread_plans: entry('delete-rows', 'tasks', 'thread_id updated_at origins_json'),
   // Saved on purpose: kept as an independent item, without its link to the conversation.
-  artifacts: entry('by-choice', '', 'id thread_id title kind content created_at updated_at'),
+  artifacts: entry('by-choice', '', 'id thread_id project_id title kind content created_at updated_at'),
   // The user chooses; the files are copies of theirs.
   checkpoints: entry('by-choice', '', 'id project_id thread_id run_id folder_path reason'),
   // Suggestions from the conversation go; approved ones are the user's choice.
   memories: entry('by-choice', 'title content', 'id scope scope_id source status source_thread_id access_json'),
-  // Normalized text of rejected suggestions; no record of where each came from (H-11).
-  memory_rejections: entry('by-choice', '', 'scope scope_id content_key'),
+  // Normalized text of rejected suggestions: removed with the conversation they came from. Older rows
+  // have no record of it (H-11).
+  memory_rejections: entry('by-choice', '', 'scope scope_id content_key source_thread_id'),
   summarizer_usage: entry('unrelated', '', 'thread_id'),
   agents: entry('unrelated', '', 'id kind name role instructions model_preference_json tool_policy_json'),
   credentials: entry('unrelated', '', 'id kind provider_kind label hint secret_ref'),

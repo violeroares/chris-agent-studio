@@ -94,6 +94,64 @@ describe('after a conversation is deleted (E11.1a)', () => {
   });
 });
 
+describe('what was saved or learned from a deleted conversation (E11.1a)', () => {
+  async function learned(memories?: 'keep' | 'delete') {
+    const ctx = await setup({
+      script: [() => useTool('c1', 'artifact__save', { title: 'MARK_ART', kind: 'document', content: 'MARK_BODY' }), () => say('ok')],
+    });
+    const home = await ctx.project(tempDir(), 'read');
+    const threadId = home.thread.id;
+    await ctx.runUntilSettled(threadId, 'guarda');
+    const insert = (id: string, content: string, status: string, source: string, thread: string | null) =>
+      ctx.driver.run(
+        `INSERT INTO memories (id, scope, scope_id, title, content, source, status, pinned, source_thread_id, created_at, updated_at)
+         VALUES (?, 'project', ?, ?, ?, ?, ?, 0, ?, 1, 1)`,
+        [id, home.project.id, content, content, source, status, thread],
+      );
+    insert('mem_01ARZ3NDEKTSV4RRFFQ69G5FA1', 'MARK_SUGGESTED', 'suggested', 'agent', threadId);
+    insert('mem_01ARZ3NDEKTSV4RRFFQ69G5FA2', 'MARK_APPROVED', 'active', 'agent', threadId);
+    insert('mem_01ARZ3NDEKTSV4RRFFQ69G5FA3', 'MARK_REJECTED', 'suggested', 'agent', threadId);
+    insert('mem_01ARZ3NDEKTSV4RRFFQ69G5FA4', 'MARK_MINE', 'active', 'user', null);
+    await ctx.call('memory.delete', { memoryId: 'mem_01ARZ3NDEKTSV4RRFFQ69G5FA3', reject: true });
+    await ctx.call('threads.delete', { threadId, ...(memories === undefined ? {} : { approvedMemories: memories }) });
+    return { ctx, threadId, projectId: home.project.id };
+  }
+
+  it('keeps the saved artifact as its own item, without a link to the conversation', async () => {
+    const { ctx, projectId } = await learned();
+    const { artifacts } = await ctx.call<{ artifacts: unknown[] }>('artifacts.list');
+    expect(artifacts).toMatchObject([{ title: 'MARK_ART', threadId: null, projectId }]);
+  });
+
+  it('removes what was only suggested or rejected, and keeps approved memory unless asked', async () => {
+    const { ctx } = await learned();
+    expect(placesHolding(ctx, 'MARK_SUGGESTED')).toEqual([]);
+    expect(placesHolding(ctx, 'MARK_REJECTED')).toEqual([]);
+    expect(placesHolding(ctx, 'MARK_APPROVED')).toContain('memories.content');
+    expect(placesHolding(ctx, 'MARK_MINE')).toContain('memories.content');
+  });
+
+  it('removes approved memory when asked, never what the user wrote', async () => {
+    const { ctx } = await learned('delete');
+    expect(placesHolding(ctx, 'MARK_APPROVED')).toEqual([]);
+    expect(placesHolding(ctx, 'MARK_MINE')).toContain('memories.content');
+  });
+
+  it('takes no artifact or suggestion from it afterwards', async () => {
+    const { ctx, threadId, projectId } = await learned();
+    ctx.driver.run(
+      "INSERT INTO artifacts (id, thread_id, title, kind, content, pinned, created_at, updated_at) VALUES ('art_late', ?, 'MARK_LATE', 'document', 'MARK_LATE', 0, 'x', 'x')",
+      [threadId],
+    );
+    ctx.driver.run(
+      `INSERT INTO memories (id, scope, scope_id, title, content, source, status, pinned, source_thread_id, created_at, updated_at)
+       VALUES ('mem_late', 'project', ?, 'MARK_LATE', 'MARK_LATE', 'agent', 'suggested', 0, ?, 1, 1)`,
+      [projectId, threadId],
+    );
+    expect(placesHolding(ctx, 'MARK_LATE')).toEqual([]);
+  });
+});
+
 describe('the work plan and the scope of a conversation (E11.1a)', () => {
   it('does not give a title written in one project to the model in another', async () => {
     const ctx = await setup({

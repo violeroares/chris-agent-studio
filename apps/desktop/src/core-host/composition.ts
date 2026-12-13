@@ -371,7 +371,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     },
     [THREADS_DELETE_METHOD]: (params) => {
       const parsed = threadsDeleteParamsSchema.parse(params ?? {});
-      runtime.deleteThread(parsed.threadId);
+      runtime.deleteThread(parsed.threadId, { approvedMemories: parsed.approvedMemories });
       toolsService?.host.rules.forgetThread(parsed.threadId);
       return { ok: true };
     },

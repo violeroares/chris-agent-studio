@@ -19,7 +19,7 @@ const CORE_MIGRATION_IDS = [
   '0013_r3_1_run_continuity',
   '0014_r3_1_call_access',
   '0015_r3_1_provenance',
-  '0016_summarizer_usage', '0017_permission_settings', '0018_r3_tool_call_position', '0019_thread_organization', '0020_thread_plans', '0021_artifacts', '0022_plan_origins', '0023_deleted_conversation_guard',
+  '0016_summarizer_usage', '0017_permission_settings', '0018_r3_tool_call_position', '0019_thread_organization', '0020_thread_plans', '0021_artifacts', '0022_plan_origins', '0023_deleted_conversation_guard', '0024_artifact_project_and_rejection_source',
 ];
 
 const betterSqlite3Available = await import('./better-sqlite3-driver')
@@ -213,7 +213,7 @@ CREATE TABLE probe_d (x TEXT);`,
         '0013_r3_1_run_continuity',
         '0014_r3_1_call_access',
         '0015_r3_1_provenance',
-        '0016_summarizer_usage', '0017_permission_settings', '0018_r3_tool_call_position', '0019_thread_organization', '0020_thread_plans', '0021_artifacts', '0022_plan_origins', '0023_deleted_conversation_guard',
+        '0016_summarizer_usage', '0017_permission_settings', '0018_r3_tool_call_position', '0019_thread_organization', '0020_thread_plans', '0021_artifacts', '0022_plan_origins', '0023_deleted_conversation_guard', '0024_artifact_project_and_rejection_source',
       ]);
       const theme = driver.get<{ value: string }>("SELECT value FROM settings WHERE key = 'theme'");
       expect(theme?.value).toBe('"dark"');

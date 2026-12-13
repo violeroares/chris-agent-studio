@@ -14,7 +14,9 @@ interface Row {
 }
 
 const PREVIEW_CHARS = 280;
-const SELECT = `SELECT a.id, a.thread_id, t.project_id, a.title, a.kind, a.content, a.pinned, a.created_at, a.updated_at
+// While the conversation exists its project is the artifact's; afterwards, the one kept here.
+const SELECT = `SELECT a.id, a.thread_id, CASE WHEN t.id IS NULL THEN a.project_id ELSE t.project_id END AS project_id,
+a.title, a.kind, a.content, a.pinned, a.created_at, a.updated_at
 FROM artifacts a LEFT JOIN threads t ON t.id = a.thread_id`;
 
 const summary = (row: Row): ArtifactSummary => ({
@@ -51,8 +53,9 @@ export class ArtifactRepository {
     }
     const id = newEntityId('art');
     this.driver.run(
-      'INSERT INTO artifacts (id, thread_id, title, kind, content, pinned, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)',
-      [id, threadId, input.title, input.kind, input.content, now, now],
+      `INSERT INTO artifacts (id, thread_id, project_id, title, kind, content, pinned, created_at, updated_at)
+       VALUES (?, ?, (SELECT project_id FROM threads WHERE id = ?), ?, ?, ?, 0, ?, ?)`,
+      [id, threadId, threadId, input.title, input.kind, input.content, now, now],
     );
     return id;
   }

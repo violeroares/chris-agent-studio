@@ -518,4 +518,16 @@ CREATE INDEX idx_artifacts_thread ON artifacts (thread_id);`,
     id: '0023_deleted_conversation_guard',
     sql: deletedConversationGuard(),
   },
+  {
+    // E11.1a: a saved artifact keeps its project on its own, and a rejection remembers where it came
+    // from so it can go with that conversation. Additive.
+    id: '0024_artifact_project_and_rejection_source',
+    sql: `ALTER TABLE artifacts ADD COLUMN project_id TEXT NULL;
+UPDATE artifacts SET project_id = (SELECT project_id FROM threads WHERE threads.id = artifacts.thread_id);
+ALTER TABLE memory_rejections ADD COLUMN source_thread_id TEXT NULL;
+CREATE TRIGGER guard_artifacts BEFORE INSERT ON artifacts
+WHEN EXISTS (SELECT 1 FROM threads WHERE id = NEW.thread_id AND deleted_at IS NOT NULL) BEGIN SELECT RAISE(IGNORE); END;
+CREATE TRIGGER guard_memories BEFORE INSERT ON memories
+WHEN NEW.source = 'agent' AND EXISTS (SELECT 1 FROM threads WHERE id = NEW.source_thread_id AND deleted_at IS NOT NULL) BEGIN SELECT RAISE(IGNORE); END;`,
+  },
 ];

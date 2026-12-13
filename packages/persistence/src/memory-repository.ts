@@ -195,8 +195,8 @@ export class MemoryRepository {
     }
     withTransaction(this.driver, () => {
       this.driver.run(
-        `INSERT OR IGNORE INTO memory_rejections (scope, scope_id, content_key, rejected_at) VALUES (?, ?, ?, ?)`,
-        [memory.scope, memory.projectId ?? '', rejectionKey(memory.content), Date.now()],
+        `INSERT OR IGNORE INTO memory_rejections (scope, scope_id, content_key, rejected_at, source_thread_id) VALUES (?, ?, ?, ?, ?)`,
+        [memory.scope, memory.projectId ?? '', rejectionKey(memory.content), Date.now(), memory.sourceThreadId],
       );
       this.driver.run('DELETE FROM memories WHERE id = ?', [memoryId]);
     });

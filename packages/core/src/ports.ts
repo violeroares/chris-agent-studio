@@ -78,7 +78,7 @@ export interface ThreadStorePort {
   search(params: ThreadSearchPortParams): ThreadSummary[];
   get(threadId: string): ThreadSummary | null;
   rename(threadId: string, title: string): ThreadSummary;
-  delete(threadId: string): void;
+  delete(threadId: string, choices?: { readonly approvedMemories?: 'keep' | 'delete' | undefined }): void;
   touch(threadId: string, at?: number): void;
   awaitsTitle(threadId: string): boolean;
   organize(threadId: string, input: { readonly pinned?: boolean | undefined; readonly archived?: boolean | undefined }): ThreadSummary;

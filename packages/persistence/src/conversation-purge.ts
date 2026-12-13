@@ -47,8 +47,13 @@ export const SCRUBBED_TABLES = [
 /** Tables whose rows are only content: they go. */
 export const DELETED_TABLES = ['run_entries', 'compactions', 'thread_plans'] as const;
 
+export interface PurgeChoices {
+  /** Memory the user approved from this conversation. What was only suggested always goes. */
+  readonly approvedMemories?: 'keep' | 'delete' | undefined;
+}
+
 /** Removes the content of a conversation already marked as deleted. Runs inside a transaction. */
-export function purgeConversation(driver: SqlDriver, threadId: string): void {
+export function purgeConversation(driver: SqlDriver, threadId: string, choices: PurgeChoices = {}): void {
   driver.run(`UPDATE threads SET title = '', objective = NULL WHERE id = ? AND deleted_at IS NOT NULL`, [threadId]);
   for (const { table, set, owner } of SCRUBBED_TABLES) {
     driver.run(`UPDATE ${table} SET ${set} WHERE ${owner(`${table}.`)} = ?`, [threadId]);
@@ -56,6 +61,19 @@ export function purgeConversation(driver: SqlDriver, threadId: string): void {
   for (const table of DELETED_TABLES) {
     driver.run(`DELETE FROM ${table} WHERE thread_id = ?`, [threadId]);
   }
+  // The keys of the artifacts stay; the link, which no longer leads anywhere, goes.
+  driver.run(
+    'UPDATE artifacts SET project_id = (SELECT project_id FROM threads WHERE id = ?), thread_id = NULL WHERE thread_id = ?',
+    [threadId, threadId],
+  );
+  const which = choices.approvedMemories === 'delete' ? '' : " AND status = 'suggested'";
+  driver.run(`DELETE FROM memories WHERE source_thread_id = ? AND source = 'agent'${which}`, [threadId]);
+  driver.run('DELETE FROM memory_rejections WHERE source_thread_id = ?', [threadId]);
+}
+
+/** Merges the search index so removed memory is not left in older segments. */
+export function compactSearchIndex(driver: SqlDriver): void {
+  driver.run("INSERT INTO memories_fts(memories_fts) VALUES('optimize')");
 }
 
 /** Moves committed pages out of the log and empties it. Not forensic erasure; skipped if busy. */

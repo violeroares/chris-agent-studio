@@ -367,14 +367,14 @@ export class ConversationRuntime {
     return thread;
   }
 
-  deleteThread(threadId: string): void {
+  deleteThread(threadId: string, choices: { readonly approvedMemories?: 'keep' | 'delete' | undefined } = {}): void {
     const active = this.runs.findActiveByThread(threadId);
     if (active !== null) {
       this.cancelRun(active.id);
     }
     // Its summary would be stored after what was read had been removed.
     this.manualCompactions.get(threadId)?.abort();
-    this.threads.delete(threadId);
+    this.threads.delete(threadId, choices);
     this.emitThreadUpdated(threadId, 'deleted');
   }
 

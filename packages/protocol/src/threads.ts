@@ -132,7 +132,13 @@ export const threadsGetParamsSchema = z.object({ threadId: entityIdSchema }).str
 export const threadsRenameParamsSchema = z
   .object({ threadId: entityIdSchema, title: z.string().min(1).max(200) })
   .strict();
-export const threadsDeleteParamsSchema = z.object({ threadId: entityIdSchema }).strict();
+export const threadsDeleteParamsSchema = z
+  .object({
+    threadId: entityIdSchema,
+    /** Memory approved from the conversation; kept unless asked. */
+    approvedMemories: z.enum(['keep', 'delete']).optional(),
+  })
+  .strict();
 
 export const messagesListParamsSchema = z
   .object({

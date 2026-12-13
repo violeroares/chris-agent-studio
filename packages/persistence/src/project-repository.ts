@@ -110,6 +110,7 @@ export class ProjectRepository {
       this.driver.run("DELETE FROM memories WHERE scope = 'project' AND scope_id = ?", [projectId]);
       this.driver.run('DELETE FROM project_docs WHERE project_id = ?', [projectId]);
       this.driver.run("DELETE FROM memory_rejections WHERE scope = 'project' AND scope_id = ?", [projectId]);
+      this.driver.run('UPDATE artifacts SET project_id = NULL WHERE project_id = ?', [projectId]);
       this.driver.run('DELETE FROM projects WHERE id = ?', [projectId]);
     });
   }

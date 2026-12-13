@@ -9,7 +9,7 @@ import {
 import type { SqlDriver } from './driver';
 import { withTransaction } from './transaction';
 import { escapeLike, toIso } from './row-helpers';
-import { checkpointWal, purgeConversation } from './conversation-purge';
+import { checkpointWal, compactSearchIndex, purgeConversation, type PurgeChoices } from './conversation-purge';
 
 interface ThreadRow {
   readonly id: string;
@@ -252,7 +252,7 @@ LIMIT ?`;
   }
 
   /** Soft delete: marks the thread invisible without removing its rows. */
-  delete(threadId: string): void {
+  delete(threadId: string, choices: PurgeChoices = {}): void {
     const now = Date.now();
     withTransaction(this.driver, () => {
       this.driver.run('UPDATE threads SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL', [
@@ -262,8 +262,9 @@ LIMIT ?`;
       ]);
       // Cascades do not fire on a soft delete: the content is removed explicitly and the rows that
       // hold states, usage and access records stay (E11.1a, R3.1-DISENO §2).
-      purgeConversation(this.driver, threadId);
+      purgeConversation(this.driver, threadId, choices);
     });
+    compactSearchIndex(this.driver);
     checkpointWal(this.driver);
   }
 
