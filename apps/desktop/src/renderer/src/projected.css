@@ -2362,3 +2362,89 @@ img.av {
 .work-plan li[data-status='completed'] {
   color: var(--muted);
 }
+
+/* V2.5 (E12): artifacts library. */
+.art-new,
+.art-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+.art-tools .inp {
+  width: auto;
+}
+.art-tools input.inp {
+  flex: 1;
+  min-width: 180px;
+}
+.art-lib {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.art-lib.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+}
+.art-lib li {
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  min-width: 0;
+}
+.art-open {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  width: 100%;
+  padding: 12px 72px 12px 12px;
+  text-align: left;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.art-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.art-meta b {
+  overflow-wrap: anywhere;
+}
+.art-meta small,
+.art-preview {
+  color: var(--muted);
+}
+.art-preview {
+  font-size: 12px;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+.art-actions {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  opacity: 0;
+}
+.art-lib li:hover .art-actions,
+.art-lib li:focus-within .art-actions {
+  opacity: 1;
+}
+.art-code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+}

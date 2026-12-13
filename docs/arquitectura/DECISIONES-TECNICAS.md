@@ -559,3 +559,11 @@ Cada llamada guarda `textOffset`: la longitud de la respuesta cuando el modelo l
 **Decisión.** Herramienta `plan.update` (lista completa; sin argumentos, lee), ofrecida junto a las demás herramientas y sin permiso porque solo escribe estado de la app; tabla `thread_plans` (migración 0020). Solo el agente cambia estados. Las instrucciones de sistema llevan únicamente el número de tareas abiertas, nunca sus títulos (texto del modelo). La cola vive por conversación en el almacenamiento local del renderer (máx. 10). Enter y Ctrl+Enter encolan durante una ejecución; no hay «interrumpir y enviar». Solo una ejecución terminada con éxito y vista en pantalla libera el siguiente mensaje: tras detener, pausar, fallar, reiniciar o mover la conversación de proyecto, se queda hasta que la persona lo envíe.
 
 **Consecuencias.** El plan no existe en conversaciones sin herramientas (modelo sin soporte o proyecto sin carpetas). La cola no se envía sola si la conversación no está abierta.
+
+## ADR-090 — Biblioteca de artefactos
+
+**Contexto.** E12 (UX-22): una biblioteca real sin confundir archivos modificados con resultados, y sin editores simulados.
+
+**Decisión.** Tabla `artifacts` (migración 0021). Solo se crea un artefacto a propósito: herramienta `artifact.save` (sin permiso, no escribe archivos) o «Guardar como artefacto» en una respuesta. Tipos: documento, código y datos, siempre texto que se muestra y nunca se ejecuta. El proyecto se deriva de la conversación de origen; si esta se elimina, el artefacto queda sin vínculo. Mismo título en la misma conversación actualiza el artefacto.
+
+**Consecuencias.** Sin versiones, exportación a archivo, vista HTML aislada ni búsqueda global de artefactos (quedan en R10).

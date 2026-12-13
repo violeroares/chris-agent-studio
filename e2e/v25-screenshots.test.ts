@@ -62,6 +62,12 @@ function startFake(): Promise<{ baseUrl: string; requests: Wire[]; close(): Prom
     const last = body.messages.at(-1);
     if (last?.role === 'tool') return null;
     const user = [...body.messages].reverse().find((message) => message.role === 'user')?.content ?? '';
+    if (user.includes('planifica')) {
+      return {
+        name: 'plan__update',
+        args: { tasks: [{ title: 'Revisar la carpeta', status: 'completed' }, { title: 'Escribir el informe', status: 'in_progress' }, { title: 'Publicar el resumen', status: 'blocked' }] },
+      };
+    }
     if (user.includes('escapa')) return { name: 'fs__read_file', args: { path: '..\\outside.txt' } };
     return { name: 'fs__write_file', args: { path: 'hello.txt', content: 'hola desde R3' } };
   };
@@ -183,10 +189,14 @@ test('V2.5 screens in both themes', async () => {
         await page.getByTestId('cmp-input').fill('crea hello.txt');
         await page.getByTestId('cmp-send').click();
         await expect(page.locator('[data-testid^="approval-apr_"]')).toBeVisible();
+        await page.getByTestId('cmp-input').fill('y luego resume lo que hiciste');
+        await page.getByTestId('cmp-input').press('Enter');
+        await expect(page.getByTestId('message-queue')).toBeVisible();
         await shot('2-aprobacion');
+        await page.getByRole('button', { name: 'Quitar de la cola' }).click();
         await page.getByTestId('approval-allow-once').click();
       }
-      await expect(page.getByTestId('tool-group')).toBeVisible();
+      await expect(page.getByTestId('tool-group').first()).toBeVisible();
       await expect(page.getByText('Creé').first()).toBeVisible();
       await shot('3-conversacion');
       const ring = page.locator('.ctx-ring-btn');
@@ -212,6 +222,22 @@ test('V2.5 screens in both themes', async () => {
       await page.locator('.git-file', { hasText: 'leeme.txt' }).click();
       await expect(page.getByTestId('git-diff')).toBeVisible();
       await shot('9-git');
+      if (theme === 'light') {
+        await page.getByTestId('cmp-input').fill('planifica el informe');
+        await page.getByTestId('cmp-send').click();
+        await expect(page.getByTestId('work-plan')).toContainText('1/3');
+        await page.getByTestId('work-plan').locator('summary').click();
+        await expect(page.getByTestId('cmp-stop')).toHaveCount(0);
+        await shot('12-tareas');
+        await page.locator('[data-testid^="artifact-msg_"]').last().click();
+      }
+      await page.getByTestId('nav-artifacts').click();
+      await expect(page.locator('.art-lib li')).toHaveCount(1);
+      await shot('13-artefactos');
+      await page.locator('.art-open').click();
+      await expect(page.getByTestId('artifact-view')).toBeVisible();
+      await shot('14-artefacto');
+      await page.getByTestId(`thread-${thread.id}`).click();
     }
   } finally {
     await app.close();

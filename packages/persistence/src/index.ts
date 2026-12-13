@@ -21,3 +21,4 @@ export * from './migration-backup';
 export * from './permission-settings-repository';
 export * from './transcript-repository';
 export * from './plan-repository';
+export * from './artifact-repository';

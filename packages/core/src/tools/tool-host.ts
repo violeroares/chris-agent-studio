@@ -1,4 +1,11 @@
-import { PLAN_TOOL, planToolInputSchema, type PlanTask } from '@cas/protocol';
+import {
+  ARTIFACT_TOOL,
+  artifactToolInputSchema,
+  PLAN_TOOL,
+  planToolInputSchema,
+  type ArtifactInput,
+  type PlanTask,
+} from '@cas/protocol';
 import {
   DomainError,
   fromWireToolName,
@@ -54,6 +61,8 @@ export interface ToolHostOptions {
   readonly approvalTtlMs?: number;
   /** Where the agent's work plan lives; without it the plan tool is not offered. */
   readonly plans?: PlanStorePort;
+  /** Where saved results go; without it the artifact tool is not offered. */
+  readonly artifacts?: ArtifactSinkPort;
   /** Makes an outcome, its audit row and its transcript entry commit together. */
   readonly uow?: UnitOfWorkPort;
 }
@@ -158,6 +167,13 @@ export interface PlanStorePort {
   set(threadId: string, tasks: readonly PlanTask[]): void;
 }
 
+export interface ArtifactSinkPort {
+  save(threadId: string, input: ArtifactInput): void;
+}
+
+const ARTIFACT_DESCRIPTION =
+  'Save a finished result the user asked to keep (a report, a script, a dataset) to their artifacts library. It does not write any file. Saving again with the same title replaces it.';
+
 const PLAN_DESCRIPTION =
   'Keep the work plan of this conversation for tasks with several steps. Send the whole list each time; with no arguments it returns the current one. Mark a task completed only once it is done, and blocked when you cannot continue it.';
 
@@ -188,6 +204,7 @@ export class ToolHost {
   private readonly ttlMs: number;
   private readonly uow: UnitOfWorkPort;
   private readonly plans: PlanStorePort | null;
+  private readonly artifacts: ArtifactSinkPort | null;
   private readonly waiters = new Map<string, Waiter>();
   readonly rules: PermissionRules;
 
@@ -208,6 +225,7 @@ export class ToolHost {
     this.uow = options.uow ?? { transaction: <T>(work: () => T): T => work() };
     this.rules = new PermissionRules(options.ruleStore, this.clock);
     this.plans = options.plans ?? null;
+    this.artifacts = options.artifacts ?? null;
   }
 
   list(): ToolInfo[] {
@@ -240,6 +258,9 @@ export class ToolHost {
       const open = threadId === undefined ? 0 : this.plans.get(threadId).filter((task) => task.status !== 'completed').length;
       // Only a count: the titles are the model's own words and do not belong in the instructions.
       if (open > 0) preamble += `\nA work plan with ${String(open)} unfinished task(s) exists; call ${toWireToolName(PLAN_TOOL)} with no arguments to read it.`;
+    }
+    if (this.artifacts !== null) {
+      specs.push({ name: toWireToolName(ARTIFACT_TOOL), description: ARTIFACT_DESCRIPTION, inputSchema: toolJsonSchema(artifactToolInputSchema) });
     }
     return {
       specs,
@@ -421,6 +442,14 @@ export class ToolHost {
       }
       if (input.data.tasks !== undefined) this.plans.set(params.threadId, input.data.tasks);
       return finish('succeeded', null, JSON.stringify(this.plans.get(params.threadId)), false);
+    }
+    if (name === ARTIFACT_TOOL && this.artifacts !== null) {
+      const input = parseError === null ? artifactToolInputSchema.safeParse(raw) : null;
+      if (input === null || !input.success) {
+        return finish('failed', 'INVALID_ARGUMENTS', 'Invalid arguments: send title, kind (document, code or data) and content.', true);
+      }
+      this.artifacts.save(params.threadId, input.data);
+      return finish('succeeded', null, `Saved "${input.data.title}" to the artifacts library.`, false);
     }
     if (tool === undefined) {
       return finish('failed', 'UNKNOWN_TOOL', `Unknown tool "${name.slice(0, 64)}".`, true);

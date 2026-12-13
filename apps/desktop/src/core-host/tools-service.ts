@@ -20,6 +20,14 @@ import {
   PERMISSIONS_REVOKE_METHOD,
   PROJECTS_SET_FOLDER_ACCESS_METHOD,
   PLAN_GET_METHOD,
+  ARTIFACTS_GET_METHOD,
+  ARTIFACTS_LIST_METHOD,
+  ARTIFACTS_PIN_METHOD,
+  ARTIFACTS_REMOVE_METHOD,
+  ARTIFACTS_SAVE_METHOD,
+  artifactIdParamsSchema,
+  artifactsPinParamsSchema,
+  artifactsSaveParamsSchema,
   planGetParamsSchema,
   TOOLS_LIST_METHOD,
   TOOLS_STATUS_METHOD,
@@ -50,6 +58,7 @@ import {
   PermissionRuleRepository,
   PermissionSettingsRepository,
   PlanRepository,
+  ArtifactRepository,
   ProjectRepository,
   ThreadRepository,
   ToolCallRepository,
@@ -98,6 +107,12 @@ export function createToolsService(options: ToolsServiceOptions) {
   const approvals = new ApprovalRepository(driver);
   const journal = new JournalRepository(driver);
   const plans = new PlanRepository(driver);
+  const artifacts = new ArtifactRepository(driver);
+  const found = (id: string) => {
+    const entry = artifacts.get(id);
+    if (entry === null) throw new DomainError('VALIDATION', 'that artifact no longer exists');
+    return entry;
+  };
   const ruleRepo = new PermissionRuleRepository(driver);
   const settings = new PermissionSettingsRepository(driver);
   const layersFor = (projectId: string | null, agentId: string | null) => ({
@@ -181,6 +196,7 @@ export function createToolsService(options: ToolsServiceOptions) {
     journal,
     ruleStore: ruleRepo,
     plans,
+    artifacts,
     checkpoints: checkpointPort,
     hash: { sha256Hex },
     bus: options.bus,
@@ -264,6 +280,22 @@ export function createToolsService(options: ToolsServiceOptions) {
   function handlers(): Record<string, RequestHandler> {
     return {
       [PLAN_GET_METHOD]: (params) => ({ tasks: plans.get(planGetParamsSchema.parse(params).threadId) }),
+      [ARTIFACTS_LIST_METHOD]: () => ({ artifacts: artifacts.list() }),
+      [ARTIFACTS_GET_METHOD]: (params) => found(artifactIdParamsSchema.parse(params).id),
+      [ARTIFACTS_SAVE_METHOD]: (params) => {
+        const { threadId, ...input } = artifactsSaveParamsSchema.parse(params);
+        if (threads.get(threadId) === null) throw new DomainError('VALIDATION', 'that conversation no longer exists');
+        return found(artifacts.save(threadId, input));
+      },
+      [ARTIFACTS_PIN_METHOD]: (params) => {
+        const input = artifactsPinParamsSchema.parse(params);
+        artifacts.pin(input.id, input.pinned);
+        return found(input.id);
+      },
+      [ARTIFACTS_REMOVE_METHOD]: (params) => {
+        artifacts.remove(artifactIdParamsSchema.parse(params).id);
+        return {};
+      },
       [TOOLS_LIST_METHOD]: () => ({ tools: host.list() }),
       [TOOLS_STATUS_METHOD]: (params) => {
         const input = toolsStatusParamsSchema.parse(params ?? {});

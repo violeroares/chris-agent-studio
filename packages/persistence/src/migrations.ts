@@ -469,4 +469,19 @@ ALTER TABLE threads ADD COLUMN auto_title INTEGER NOT NULL DEFAULT 0;`,
   updated_at TEXT NOT NULL
 );`,
   },
+  {
+    // V2.5 E12: deliberately saved results. A deleted conversation leaves them unlinked. Additive.
+    id: '0021_artifacts',
+    sql: `CREATE TABLE artifacts (
+  id TEXT PRIMARY KEY,
+  thread_id TEXT NULL REFERENCES threads(id) ON DELETE SET NULL,
+  title TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  content TEXT NOT NULL,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_artifacts_thread ON artifacts (thread_id);`,
+  },
 ];

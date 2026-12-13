@@ -52,6 +52,17 @@ import {
   threadSummarySchema,
 } from './threads';
 import { healthResultSchema } from './models';
+import {
+  ARTIFACTS_GET_METHOD,
+  ARTIFACTS_LIST_METHOD,
+  ARTIFACTS_PIN_METHOD,
+  ARTIFACTS_REMOVE_METHOD,
+  ARTIFACTS_SAVE_METHOD,
+  artifactIdParamsSchema,
+  artifactsListParamsSchema,
+  artifactsPinParamsSchema,
+  artifactsSaveParamsSchema,
+} from './artifacts';
 import { PLAN_GET_METHOD, planGetParamsSchema } from './plan';
 import {
   PROFILE_GET_METHOD,
@@ -405,6 +416,11 @@ export {
 
 export const METHOD_PARAMS_SCHEMAS = {
   [PLAN_GET_METHOD]: planGetParamsSchema,
+  [ARTIFACTS_LIST_METHOD]: artifactsListParamsSchema,
+  [ARTIFACTS_GET_METHOD]: artifactIdParamsSchema,
+  [ARTIFACTS_SAVE_METHOD]: artifactsSaveParamsSchema,
+  [ARTIFACTS_PIN_METHOD]: artifactsPinParamsSchema,
+  [ARTIFACTS_REMOVE_METHOD]: artifactIdParamsSchema,
   [PROFILE_GET_METHOD]: profileGetParamsSchema,
   [PROFILE_SET_METHOD]: profileSetParamsSchema,
   [PROFILE_PICK_AVATAR_METHOD]: profileGetParamsSchema,

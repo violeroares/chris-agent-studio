@@ -938,6 +938,20 @@ export function App() {
     [client, openThread, refreshThreads],
   );
 
+  /** From the artifacts library: a new conversation with the request already started. */
+  const createFromLibrary = useCallback(
+    (text: string): void => {
+      if (client === null) return;
+      void (async () => {
+        const { thread } = threadsCreateResultSchema.parse(await client.request(THREADS_CREATE_METHOD, { title: i18n.t('newChat'), autoTitle: true }));
+        await refreshThreads();
+        setForkDraft({ threadId: thread.id, text });
+        openThread(thread.id);
+      })().catch((cause: unknown) => setActionError(cause instanceof Error ? cause.message : String(cause)));
+    },
+    [client, openThread, refreshThreads],
+  );
+
   /** A new conversation from a message; the one it came from stays as it is. */
   const forkConversation = useCallback(
     (messageId: string, include: boolean, text: string): void => {
@@ -1692,6 +1706,7 @@ export function App() {
                     openDetail={openDetail}
                     navigate={navigate}
                     openSettings={openSettings}
+                    onCreate={createFromLibrary}
                     openDiagnostics={openDiagnostics}
                     modelRef={modelRef}
                     onOpenThread={openThread}

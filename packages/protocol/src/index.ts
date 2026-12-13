@@ -10,6 +10,7 @@ export * from './projects';
 export * from './git';
 export * from './profile';
 export * from './plan';
+export * from './artifacts';
 export * from './memory';
 export * from './project-docs';
 export * from './context';

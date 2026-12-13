@@ -1,3 +1,4 @@
+import { ARTIFACTS_SAVE_METHOD } from '@cas/protocol';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -1224,6 +1225,20 @@ export function ChatView({
       .catch(() => undefined);
   }, []);
 
+  const [savedId, setSavedId] = useState<string | null>(null);
+  /** Keeps a reply as a document: its first line names it. */
+  const saveArtifact = useCallback(
+    (message: MessageDTO) => {
+      if (client === null || thread === null || message.text.trim() === '') return;
+      const title = message.text.trim().split('\n')[0]!.replace(/^#+\s*/, '').slice(0, 80) || thread.title;
+      void client.request(ARTIFACTS_SAVE_METHOD, { threadId: thread.id, title, kind: 'document', content: message.text }).then(
+        () => setSavedId(message.id),
+        (cause: unknown) => setNotice({ kind: 'error', code: codeOf(cause), message: errorMessage(cause), modelRef: message.modelRef ?? null }),
+      );
+    },
+    [client, thread],
+  );
+
   const onScroll = useCallback(() => {
     const el = scrollRef.current;
     if (el === null) {
@@ -1409,6 +1424,18 @@ export function ChatView({
                           onClick={() => void retryLastUser()}
                         >
                           <Icon name="refresh" />
+                        </button>
+                      )}
+                      {thread !== null && (
+                        <button
+                          type="button"
+                          className="ib"
+                          data-testid={`artifact-${message.id}`}
+                          aria-label={t('artifact_saveReply')}
+                          title={savedId === message.id ? t('profile_saved') : t('artifact_saveReply')}
+                          onClick={() => saveArtifact(message)}
+                        >
+                          <Icon name={savedId === message.id ? 'check' : 'artifacts'} />
                         </button>
                       )}
                       {onFork !== undefined && (
