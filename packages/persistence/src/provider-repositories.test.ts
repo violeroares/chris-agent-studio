@@ -206,6 +206,23 @@ describe('ModelRepository', () => {
       driver.close();
     }
   });
+
+  it('round-trips the reasoning effort override (MOD-01)', async () => {
+    const { driver, providers, models } = await setup();
+    try {
+      const provider = providers.create({ kind: 'openai', name: 'X', location: 'cloud', baseUrl: 'https://api.openai.com/v1' });
+      models.upsert({ providerId: provider.id, model: modelInfo('gpt') });
+      models.setOverrides(provider.id, 'gpt', { reasoningEffort: 'medium' });
+      expect(models.get(provider.id, 'gpt')?.reasoningEffortOverride).toBe('medium');
+      // An unknown level is dropped rather than persisted.
+      models.setOverrides(provider.id, 'gpt', { reasoningEffort: 'turbo' as never });
+      expect(models.get(provider.id, 'gpt')?.reasoningEffortOverride).toBeNull();
+      models.setOverrides(provider.id, 'gpt', null);
+      expect(models.get(provider.id, 'gpt')?.reasoningEffortOverride).toBeNull();
+    } finally {
+      driver.close();
+    }
+  });
 });
 
 describe('CredentialRepository + SecretRepository', () => {

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { entityIdSchema } from './ids';
-import { modelInfoSchema, providerKindSchema, providerLocationSchema } from './models';
+import { modelInfoSchema, providerKindSchema, providerLocationSchema, reasoningEffortSchema } from './models';
 
 /**
  * Provider configuration contracts (MODELO-DATOS.md §3 "Agentes, equipos,
@@ -20,6 +20,8 @@ export const providerSettingsObjectSchema = z
     maxOutputTokens: z.number().int().positive().max(200_000).optional(),
     temperature: z.number().min(0).max(2).optional(),
     reasoningBudgetTokens: z.number().int().positive().max(200_000).optional(),
+    /** The provider's default reasoning effort, for models that admit levels (MOD-01). */
+    reasoningEffort: reasoningEffortSchema.optional(),
     /** How long to wait for a model that is silent: loading, reading the prompt or between fragments. */
     responseTimeoutSeconds: z.number().int().min(30).max(3_600).optional(),
   })
@@ -130,6 +132,8 @@ export const providerModelSchema = modelInfoSchema.extend({
   temperatureOverride: z.number().min(0).max(2).nullable().optional(),
   topPOverride: z.number().min(0).max(1).nullable().optional(),
   keepAliveSecondsOverride: z.number().int().min(-1).max(86_400).nullable().optional(),
+  /** The person's default reasoning effort for this model (MOD-01); null = none. */
+  reasoningEffortOverride: reasoningEffortSchema.nullable().optional(),
 });
 export type ProviderModel = z.infer<typeof providerModelSchema>;
 
@@ -149,6 +153,8 @@ export const modelsSetParametersParamsSchema = z
     topP: z.number().min(0).max(1).nullable(),
     /** How long a local engine keeps the model loaded; -1 = until unloaded. */
     keepAliveSeconds: z.number().int().min(-1).max(86_400).nullable(),
+    /** The person's default reasoning effort for the model (MOD-01). */
+    reasoningEffort: reasoningEffortSchema.nullable(),
   })
   .strict();
 

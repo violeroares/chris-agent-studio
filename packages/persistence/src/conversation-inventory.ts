@@ -30,7 +30,7 @@ const entry = (fate: ContentFate, purged: string, kept: string): InventoryEntry 
 export const CONVERSATION_INVENTORY: Readonly<Record<string, InventoryEntry>> = {
   threads: entry('empty-columns', 'title objective', 'id project_id parent_thread_id role mode agent_id status created_by active_leaf_message_id'),
   messages: entry('empty-columns', 'content_json', 'id thread_id parent_message_id role model_ref_json run_id token_count_kind status'),
-  runs: entry('empty-columns', 'error_json attempts_json', 'id thread_id trigger_message_id agent_id model_ref_json placement_json status usage_json context_plan_json project_id stop_reason access_json'),
+  runs: entry('empty-columns', 'error_json attempts_json', 'id thread_id trigger_message_id agent_id model_ref_json placement_json status usage_json context_plan_json project_id stop_reason access_json reasoning_settings_json'),
   run_steps: entry('empty-columns', 'payload_json', 'id run_id kind status'),
   tool_calls: entry(
     'empty-columns',

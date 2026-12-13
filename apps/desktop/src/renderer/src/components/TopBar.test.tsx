@@ -343,4 +343,16 @@ describe('TopBar (panel toggles)', () => {
     const maximized = renderTopBar({ contextPanelOpen: true, contextPanelAtEdge: false });
     expect(maximized.container.querySelector('header.tb')?.classList.contains('edge')).toBe(false);
   });
+
+  // UX-04 (0.0.9): the separator spans the whole window, across the zone of
+  // the native controls; the panel keeps its single 1 px edge (the resizer).
+  it('keeps the edge separator across the native controls zone and a single panel edge', () => {
+    const { container } = renderTopBar({ contextPanelOpen: true, contextPanelAtEdge: true });
+    const header = container.querySelector('header.tb') as HTMLElement;
+    expect(header).toBeTruthy();
+    // The drawn line needs a positioned ancestor and the spacer keeps the
+    // controls' zone clear.
+    expect(header.className).toContain('edge');
+    expect(container.querySelector('.tb-right .wc-spacer')).toBeTruthy();
+  });
 });

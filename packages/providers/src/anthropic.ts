@@ -1,4 +1,5 @@
 import { DomainError, isAborted, isAbortError, messageText } from '@cas/protocol';
+import { anthropicBlocks } from './multimodal';
 import type {
   HealthResult,
   ModelEvent,
@@ -95,11 +96,14 @@ function toMessages(request: ModelRequest): { system: string | undefined; messag
       messages.push({ role: 'user', content: blocks });
       continue;
     }
-    if (message.parts.some((part) => part.type === 'tool_call')) {
-      const blocks: WireBlock[] = [];
-      const text = messageText(message);
-      if (text !== '') {
-        blocks.push({ type: 'text', text });
+    const hasImages = message.parts.some((part) => part.type === 'image');
+    if (message.parts.some((part) => part.type === 'tool_call') || hasImages) {
+      const blocks: WireBlock[] = hasImages ? anthropicBlocks(message.parts) : [];
+      if (!hasImages) {
+        const text = messageText(message);
+        if (text !== '') {
+          blocks.push({ type: 'text', text });
+        }
       }
       for (const part of message.parts) {
         if (part.type === 'tool_call') {

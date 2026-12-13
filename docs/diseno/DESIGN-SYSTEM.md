@@ -461,3 +461,11 @@ Como en Claude Code Desktop, el plan acompaña al trabajo en vez de quedarse don
 - **Plan sustituido o abandonado:** donde se creó, como historial.
 - El desplazamiento solo sigue al final si la persona ya estaba al final. La línea junto al composer (plan fuera de la vista) no cambia.
 - Es una regla de presentación: el runtime de planificación y lo persistido no cambian.
+
+### 20.3 Ajustes de CAS 0.0.9 (interfaz, contexto y razonamiento)
+
+- **Plan de tareas (UX-01, UX-05):** el plan crece verticalmente con la conversación, sin altura máxima ni desplazamiento propio. Cuando una ejecución termina con todas sus tareas completadas, la tarjeta se pliega sola; si ya se había visto, la preferencia guardada decide después. El plan completo sigue disponible desde su tarjeta (y desde el indicador de actividad cuando está fuera de la vista). Ocultar o plegar no elimina: la persistencia, los estados y las evidencias se conservan íntegramente.
+- **Panel de contexto (UX-03):** una sola línea — `% usado` a la izquierda y cantidades (`132,8 K / 262,1 K`) a la derecha —, sin símbolos ni leyendas largas. Debajo, la barra segmentada y el desglose; el umbral de compactación se informa solo desde su selector y la aclaración de estimación vive en una ayuda contextual discreta (`<details>`).
+- **Separadores (UX-04):** el borde izquierdo del panel de contexto y el borde inferior del header son de 1 px, con el mismo color que los demás separadores, sin duplicados ni sombras. El inferior llega hasta el extremo derecho de la ventana, incluidos los controles de ventana, y solo se muestra con el panel derecho abierto.
+- **Razonamiento en el composer (UX-02):** pastilla compacta junto al selector del modelo (`pill cmp-reasoning`), con el mismo lenguaje visual que los demás selectores; muestra solo los niveles admitidos por el modelo y se oculta por completo cuando no hay ninguno. La selección se recuerda por modelo y aplica a solicitudes posteriores. La pastilla permanece oculta hasta verificar las formas de esfuerzo de cada adaptador (backlog 0.0.9).
+- Compatibilidad: ventanas pequeñas, modo claro y oscuro, español e inglés, y navegación por teclado (el selector es un `Menu` compartido).

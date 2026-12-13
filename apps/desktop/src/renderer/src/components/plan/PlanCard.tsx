@@ -30,7 +30,14 @@ export function PlanCard({ plan, facts }: { readonly plan: PlanDTO; readonly fac
   const mood = planMood(plan, facts);
   const progress = planProgress(plan.tasks);
   const [choice, setChoice] = useState<boolean | null>(() => remembered(plan.id));
-  const open = choice ?? plan.state === 'active';
+  // UX-05 (0.0.9): a card whose every task is done folds itself once the view
+  // knows the run that worked on it has ended. The fold of the running card
+  // does not carry over; a decision taken after the settling is the person's
+  // and survives (and is remembered). The fold is derived while rendering:
+  // no state, no effect, no cascading renders.
+  const complete = plan.tasks.length > 0 && plan.tasks.every((task) => task.status === 'completed');
+  const settled = complete && mood !== 'running' && mood !== 'awaiting';
+  const open = settled ? choice ?? false : choice ?? plan.state === 'active';
   const titles = new Map(plan.tasks.map((task) => [task.key, task.title]));
   const counts = [
     t('e11p_count', { done: progress.done, total: progress.total }),

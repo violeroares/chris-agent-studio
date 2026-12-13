@@ -169,12 +169,14 @@ import {
 } from './context';
 import {
   ATTACHMENTS_STAGE_METHOD,
+  ATTACHMENTS_PICK_METHOD,
   ATTACHMENTS_CONFIRM_METHOD,
   ATTACHMENTS_REMOVE_METHOD,
   ATTACHMENTS_READ_METHOD,
   ATTACHMENTS_LIST_BY_MESSAGE_METHOD,
   ATTACHMENTS_IMAGE_METHOD,
   attachmentsStageParamsSchema,
+  attachmentsPickParamsSchema,
   attachmentsConfirmParamsSchema,
   attachmentsRemoveParamsSchema,
   attachmentsReadParamsSchema,
@@ -244,6 +246,7 @@ export const COMPACTIONS_LIST_METHOD = 'compactions.list';
 // 0.0.8: conversation attachments (methods and schemas live in ./attachments).
 export {
   ATTACHMENTS_STAGE_METHOD,
+  ATTACHMENTS_PICK_METHOD,
   ATTACHMENTS_CONFIRM_METHOD,
   ATTACHMENTS_REMOVE_METHOD,
   ATTACHMENTS_READ_METHOD,
@@ -562,6 +565,7 @@ export const METHOD_PARAMS_SCHEMAS = {
   [PRIVACY_DELETE_BACKUP_METHOD]: privacyDeleteBackupParamsSchema,
   [PRIVACY_CLEAR_REJECTIONS_METHOD]: privacyClearRejectionsParamsSchema,
   [ATTACHMENTS_STAGE_METHOD]: attachmentsStageParamsSchema,
+  [ATTACHMENTS_PICK_METHOD]: attachmentsPickParamsSchema,
   [ATTACHMENTS_CONFIRM_METHOD]: attachmentsConfirmParamsSchema,
   [ATTACHMENTS_REMOVE_METHOD]: attachmentsRemoveParamsSchema,
   [ATTACHMENTS_READ_METHOD]: attachmentsReadParamsSchema,

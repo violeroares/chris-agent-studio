@@ -37,21 +37,22 @@ export function ContextPopover({
   }, [open]);
   if (contextShare(plan) === null) return null;
 
+  // UX-03 (0.0.9): no ≈ marks; the estimate stays in the tooltip and in the
+  // discrete note under the rows.
   const estimated = plan.estimateKind === 'heuristic';
-  const tokens = (value: number | null | undefined, approx = false): string =>
-    value == null ? NA : `${approx ? '≈ ' : ''}${formatTokens(value, i18n.language)}`;
+  const tokens = (value: number | null | undefined): string => (value == null ? NA : formatTokens(value, i18n.language));
   const window = plan.contextWindow;
   const reserve = plan.reservedOutputTokens;
   const remaining = tokensToThreshold(plan);
   // What was not reported is not shown as zero, and a partial sum is shown as a lower bound.
   const spent = (value: number | null | undefined): string =>
-    value == null ? NA : `${usage?.complete === false ? '≥ ' : ''}${tokens(value, usage?.exact === false)}`;
+    value == null ? NA : `${usage?.complete === false ? '≥ ' : ''}${tokens(value)}`;
   const rows: readonly (readonly [string, string])[] = [
     ['ctxp_model', modelLabel],
-    ['ctxp_used', tokens(plan.estimatedInputTokens, estimated)],
+    ['ctxp_used', tokens(plan.estimatedInputTokens)],
     ['ctxp_window', tokens(window)],
     ['ctxp_reserve', tokens(reserve)],
-    ['ctxp_free', window === null ? NA : tokens(Math.max(0, window - plan.estimatedInputTokens - (reserve ?? 0)), estimated)],
+    ['ctxp_free', window === null ? NA : tokens(Math.max(0, window - plan.estimatedInputTokens - (reserve ?? 0)))],
     [
       'ctxp_threshold',
       remaining === null ? NA : remaining > 0 ? t('r2_toThreshold', { n: formatTokens(remaining, i18n.language) }) : t('r2_thresholdPassed'),

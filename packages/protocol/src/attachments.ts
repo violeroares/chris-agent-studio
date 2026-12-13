@@ -123,7 +123,23 @@ export const attachmentsListByMessageResultSchema = z.object({ attachments: z.ar
 export const attachmentsImageDataParamsSchema = z.object({ id: entityIdSchema }).strict();
 export const attachmentsImageDataResultSchema = z.object({ dataUrl: z.string().nullable() });
 
+/**
+ * The native file picker as a bridge method (0.0.8 E2): the Core Host asks
+ * main to open the dialog; main answers with content, never with paths (E7).
+ * `threadId` only scopes the staging: the Core Host re-validates ownership.
+ * A cancelled dialog is `{ staged: [], skipped: 0 }`, never an error.
+ */
+export const attachmentsPickParamsSchema = z
+  .object({ threadId: entityIdSchema })
+  .strict();
+export const attachmentsPickResultSchema = z.object({
+  staged: z.array(attachmentDtoSchema),
+  /** Files the content bounds rejected (oversized, unreadable): reported, not stored. */
+  skipped: z.number().int().nonnegative().default(0),
+});
+
 export const ATTACHMENTS_STAGE_METHOD = 'attachments.stage';
+export const ATTACHMENTS_PICK_METHOD = 'attachments.pick';
 export const ATTACHMENTS_CONFIRM_METHOD = 'attachments.confirm';
 export const ATTACHMENTS_REMOVE_METHOD = 'attachments.remove';
 export const ATTACHMENTS_READ_METHOD = 'attachments.read';

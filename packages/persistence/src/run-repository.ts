@@ -3,12 +3,14 @@ import {
   domainErrorDtoSchema,
   modelRefSchema,
   newEntityId,
+  reasoningSettingsSchema,
   runDtoSchema,
   runPlacementSchema,
   runStatusSchema,
   runUsageSchema,
   type DomainErrorDTO,
   type ModelRef,
+  type ReasoningSettings,
   type RunDTO,
   type RunPlacement,
   type RunStatus,
@@ -30,6 +32,7 @@ interface RunRow {
   readonly usage_json: string | null;
   readonly stop_reason: string | null;
   readonly attempts_json: string | null;
+  readonly reasoning_settings_json: string | null;
 }
 
 /** Every column: a row written before a column existed reads as not having it. */
@@ -41,6 +44,8 @@ export interface RunCreateInput {
   readonly modelRef: ModelRef;
   readonly placement: RunPlacement;
   readonly priority?: number;
+  /** The reasoning setting the run's requests use (MOD-01); absent = provider default. */
+  readonly reasoningSettings?: ReasoningSettings | null;
 }
 
 interface RunPatch {
@@ -48,6 +53,8 @@ interface RunPatch {
   readonly endedAt?: number;
   readonly usage?: RunUsage | null;
   readonly error?: DomainErrorDTO | null;
+  /** The reasoning setting a resumed run adopts (MOD-01). */
+  readonly reasoningSettings?: ReasoningSettings | null;
 }
 
 export interface RunListFilter {
@@ -88,6 +95,9 @@ function toDto(row: RunRow): RunDTO {
     ...(row.stop_reason == null || stopDetailOf(row.attempts_json) === undefined
       ? {}
       : { stopDetail: stopDetailOf(row.attempts_json) }),
+    ...(row.reasoning_settings_json == null
+      ? {}
+      : { reasoningSettings: parseNullableJsonColumn(reasoningSettingsSchema, row.reasoning_settings_json, 'runs.reasoning_settings_json') }),
   });
   if (!parsed.success) {
     throw new CasError('E_VALIDATION', 'run row failed schema validation', parsed.error.issues);
@@ -109,10 +119,12 @@ export class RunRepository {
     const id = newEntityId('run', now);
     const modelRef = modelRefSchema.parse(input.modelRef);
     const placement = runPlacementSchema.parse(input.placement);
+    const reasoning =
+      input.reasoningSettings === undefined || input.reasoningSettings === null ? null : JSON.stringify(input.reasoningSettings);
     this.driver.run(
       `INSERT INTO runs (id, thread_id, trigger_message_id, model_ref_json, placement_json,
-         status, priority, started_at, ended_at)
-       VALUES (?, ?, ?, ?, ?, 'queued', ?, NULL, NULL)`,
+         status, priority, started_at, ended_at, reasoning_settings_json)
+       VALUES (?, ?, ?, ?, ?, 'queued', ?, NULL, NULL, ?)`,
       [
         id,
         input.threadId,
@@ -120,6 +132,7 @@ export class RunRepository {
         JSON.stringify(modelRef),
         JSON.stringify(placement),
         input.priority ?? 0,
+        reasoning,
       ],
     );
     return this.getOrThrow(id);
@@ -215,6 +228,14 @@ export class RunRepository {
 
   setModelRef(runId: string, modelRef: ModelRef): void {
     this.driver.run('UPDATE runs SET model_ref_json = ? WHERE id = ?', [JSON.stringify(modelRef), runId]);
+  }
+
+  /** The reasoning setting a resumed run adopts (MOD-01); null leaves the stored one. */
+  setReasoningSettings(runId: string, settings: ReasoningSettings | null): void {
+    this.driver.run('UPDATE runs SET reasoning_settings_json = ? WHERE id = ?', [
+      settings === null ? null : JSON.stringify(reasoningSettingsSchema.parse(settings)),
+      runId,
+    ]);
   }
 
   markCompleted(runId: string, at: number, usage: RunUsage | null): void {
