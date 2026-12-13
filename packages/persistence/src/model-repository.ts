@@ -2,8 +2,10 @@ import {
   CasError,
   modelInfoSchema,
   providerModelSchema,
+  reasoningEffortSchema,
   type ModelInfo,
   type ProviderModel,
+  type ReasoningEffort,
 } from '@cas/protocol';
 import type { SqlDriver } from './driver';
 
@@ -27,6 +29,8 @@ export interface ModelOverrides {
   readonly temperature?: number | null;
   readonly topP?: number | null;
   readonly keepAliveSeconds?: number | null;
+  /** The person's default reasoning effort for this model (MOD-01). */
+  readonly reasoningEffort?: ReasoningEffort | null;
 }
 
 export interface ModelUpsertInput {
@@ -54,6 +58,10 @@ function parseOverrides(json: string | null): ModelOverrides {
   for (const key of ['temperature', 'topP', 'keepAliveSeconds'] as const) {
     const value = record[key];
     if (typeof value === 'number' && Number.isFinite(value)) result[key] = value;
+  }
+  const effort = record['reasoningEffort'];
+  if (typeof effort === 'string' && reasoningEffortSchema.safeParse(effort).success) {
+    result.reasoningEffort = effort as ReasoningEffort;
   }
   const cw = record['contextWindow'];
   const mo = record['maxOutputTokens'];
@@ -95,6 +103,7 @@ function toProviderModel(row: ModelRow): ProviderModel {
     temperatureOverride: overrides.temperature ?? null,
     topPOverride: overrides.topP ?? null,
     keepAliveSecondsOverride: overrides.keepAliveSeconds ?? null,
+    reasoningEffortOverride: overrides.reasoningEffort ?? null,
   });
   if (!parsed.success) {
     throw new CasError('E_VALIDATION', 'model row failed schema validation', parsed.error.issues);

@@ -3,6 +3,7 @@ import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { i18n, initI18n } from '@cas/ui';
 import type {
+  AttachmentDTO,
   ChatWidth,
   MessageDTO,
   ModelRef,
@@ -22,6 +23,22 @@ const OTHER_THREAD_ID = `thr_${'0'.repeat(25)}2`;
 const MSG_USER = `msg_${'0'.repeat(25)}1`;
 const MSG_ASSISTANT = `msg_${'0'.repeat(25)}2`;
 const PROV_ID = `prv_${'0'.repeat(25)}1`;
+const ATT_ID = `att_${'0'.repeat(25)}1`;
+
+/** A stored image attachment of a sent message (CAS 0.0.8 E3). */
+const imageAttachment: AttachmentDTO = {
+  id: ATT_ID,
+  messageId: MSG_USER,
+  threadId: THREAD_ID,
+  name: 'foto.png',
+  mimeType: 'image/png',
+  kind: 'image',
+  sizeBytes: 2048,
+  sha256: 'a'.repeat(64),
+  status: 'ready',
+  extractedChars: null,
+  createdAt: TS,
+};
 
 const thread: ThreadSummary = {
   id: THREAD_ID,
@@ -91,6 +108,10 @@ function message(overrides: Partial<MessageDTO> = {}): MessageDTO {
 
 interface FakeClientOptions {
   messages?: MessageDTO[];
+  /** Staged attachments `attachments.stage` answers with; derived from the request by default. */
+  staged?: AttachmentDTO[];
+  /** Forces `attachments.stage` to answer with nothing (rejected files). */
+  stageEmpty?: boolean;
   active?: { runId: string; ref: ModelRef; text: string; reasoning: string; needsReconciliation: boolean };
   cancellations?: { runId: string; triggerMessageId: string }[];
   failures?: { runId: string; triggerMessageId: string; error: unknown }[];
@@ -168,6 +189,32 @@ function fakeClient(options: FakeClientOptions = {}): FakeClient {
           return { plans: options.plans ?? [] };
         case 'threads.assign':
           return { thread };
+        case 'attachments.stage': {
+          const stageParams = params as { files: { name: string; sizeBytes: number; data?: string }[] };
+          // No base64 arrived: the renderer could not read the file bytes.
+          if (stageParams.files.some((file) => typeof file.data !== 'string' || file.data === '')) {
+            throw new Error('the file could not be read');
+          }
+          return {
+            staged:
+              options.stageEmpty === true
+                ? []
+                : options.staged ??
+                  stageParams.files.map((file, index) => ({
+                    ...imageAttachment,
+                    id: `${ATT_ID.slice(0, -1)}${String(index + 2)}`,
+                    name: file.name,
+                    sizeBytes: file.sizeBytes,
+                    messageId: null,
+                  })),
+          };
+        }
+        case 'attachments.pick':
+          return { staged: [], skipped: 0 };
+        case 'attachments.remove':
+          return { ok: true };
+        case 'attachments.image':
+          return { dataUrl: 'data:image/png;base64,iVBORw0KGgo=' };
         default:
           throw new Error(`unexpected method ${method}`);
       }
@@ -392,6 +439,14 @@ describe('ChatView', () => {
     const streaming = screen.getByTestId('chat-streaming');
     expect(streaming.textContent).toContain('respondo');
     expect(streaming.querySelector('.rsn-b')?.textContent).toBe('pienso');
+  });
+
+  it('hides the reasoning selector when the model admits no configurable reasoning (UX-02)', async () => {
+    const client = fakeClient();
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    // The shared fixture model has no `reasoning` capability.
+    expect(screen.queryByTestId('cmp-reasoning')).toBeNull();
   });
 
   it('cancels the run and shows the stopped notice without consolidating text', async () => {
@@ -1484,7 +1539,7 @@ describe('ChatView: composer states (Claude Code Desktop parity)', () => {
       .filter((node) => node.hasAttribute('data-testid'))
       .sort((a, b) => visual(a as HTMLElement, b as HTMLElement))
       .map((node) => node.getAttribute('data-testid'));
-    expect(order).toEqual(['cmp-input', 'cmp-add', 'cmp-mic', 'cmp-stop']);
+    expect(order).toEqual(['cmp-input', 'cmp-add-input', 'cmp-add', 'cmp-mic', 'cmp-stop']);
     // Stopping still works and the send button returns when idle.
     fireEvent.click(screen.getByTestId('cmp-stop'));
     await waitFor(() => {
@@ -1539,6 +1594,8 @@ describe('where the work plan is drawn', () => {
     await initI18n('es');
   });
   afterEach(cleanup);
+  // Each plan keeps its fold in localStorage: the memory starts empty.
+  beforeEach(() => globalThis.localStorage.clear());
 
   const PLAN_ID = `pln_${'0'.repeat(25)}1`;
   const plan = (over: Record<string, unknown> = {}) => ({
@@ -1594,6 +1651,89 @@ describe('where the work plan is drawn', () => {
     globalThis.localStorage.clear();
   });
 
+  it('attaches an image from the clipboard, removes it and sends without text', async () => {
+    const client = fakeClient({ staged: [{ ...imageAttachment, messageId: null, name: 'captura.png', sizeBytes: 3 }] });
+    const create = vi.fn(async () => thread);
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ChatView client={client} thread={null} chatWidth="normal"
+          modelRef={MODEL_REF} onModelRefChange={vi.fn()} onOpenSettings={vi.fn()}
+          onCreateThread={create} interactive />
+      </I18nextProvider>,
+    );
+    await loadChat();
+    const input = screen.getByTestId('cmp-input');
+    // Sanity: the component under test is the current one (the + button is live).
+    expect((screen.getByTestId('cmp-add') as HTMLButtonElement).disabled).toBe(false);
+    // An image file pasted with Ctrl+V is staged; the chip shows its name.
+    const file = new File([new Uint8Array([1, 2, 3])], 'captura.png', { type: 'image/png' });
+    // jsdom's File does not implement arrayBuffer, so the test stubs it.
+    const bytes = new Uint8Array([1, 2, 3]);
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes.buffer });
+    fireEvent.paste(input, { clipboardData: { files: [file], types: ['Files'] } });
+    await waitFor(() => {
+      const request = client.requests.find((entry) => entry.method === 'attachments.stage');
+      expect(request).toBeTruthy();
+    });
+    await waitFor(() => expect(screen.getByTestId('cmp-atts')).toBeTruthy());
+    expect(screen.getByTestId('cmp-atts').textContent).toContain('captura.png');
+    // The send button is enabled with attachments and no text (E2).
+    const send = screen.getByTestId('cmp-send');
+    expect(send.classList.contains('ready')).toBe(true);
+    expect((send as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(send);
+    await waitFor(() => {
+      const sent = client.requests.find((entry) => entry.method === 'chat.send');
+      expect(sent).toBeTruthy();
+      expect((sent?.params as { attachmentIds?: string[] }).attachmentIds).toEqual([ATT_ID]);
+      expect((sent?.params as { text: string }).text).toBe('');
+    });
+  });
+
+  it('removes a staged attachment before sending', async () => {
+    const client = fakeClient({ staged: [{ ...imageAttachment, messageId: null, name: 'notas.txt', mimeType: 'text/plain', kind: 'document', sizeBytes: 1 }] });
+    const create = vi.fn(async () => thread);
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ChatView client={client} thread={null} chatWidth="normal"
+          modelRef={MODEL_REF} onModelRefChange={vi.fn()} onOpenSettings={vi.fn()}
+          onCreateThread={create} interactive />
+      </I18nextProvider>,
+    );
+    await loadChat();
+    const file = new File([new Uint8Array([1, 2, 3])], 'notas.txt', { type: 'image/png' });
+    const bytes = new Uint8Array([1, 2, 3]);
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes.buffer });
+    fireEvent.paste(screen.getByTestId('cmp-input'), { clipboardData: { files: [file], types: ['Files'] } });
+    await waitFor(() => {
+      const request = client.requests.find((entry) => entry.method === 'attachments.stage');
+      expect(request).toBeTruthy();
+    });
+    await waitFor(() => expect(screen.getByTestId('cmp-atts')).toBeTruthy());
+    const remove = screen.getByTestId(/^cmp-att-remove-/);
+    fireEvent.click(remove);
+    await waitFor(() => expect(screen.queryByTestId('cmp-atts')).toBeNull());
+    expect(client.requests.some((entry) => entry.method === 'attachments.remove')).toBe(true);
+    // With nothing staged and no text, sending is disabled again (E2).
+    await waitFor(() => expect((screen.getByTestId('cmp-send') as HTMLButtonElement).disabled).toBe(true));
+  });
+
+  it('shows the image attachments of a sent message and opens the lightbox', async () => {
+    const client = fakeClient({ messages: [message({ attachments: [imageAttachment] })] });
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    await waitFor(() => expect(screen.getByTestId(`att-img-${ATT_ID}`)).toBeTruthy());
+    expect(screen.getByTestId(`att-img-${ATT_ID}`).querySelector('img')?.getAttribute('alt')).toBe('foto.png');
+    fireEvent.click(screen.getByTestId(`att-img-${ATT_ID}`));
+    await waitFor(() => expect(screen.getByTestId('att-lightbox')).toBeTruthy());
+    const dialog = screen.getByTestId('att-lightbox');
+    expect(dialog.getAttribute('role')).toBe('dialog');
+    expect(dialog.querySelector('img')?.getAttribute('alt')).toBe('foto.png');
+    // Escape closes it (E3).
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('att-lightbox')).toBeNull());
+  });
+
   it('leaves a finished plan with the run that finished it and a replaced one where it was made', async () => {
     const done = [{ key: 't1', parent: null, title: 'Revisar', status: 'completed', reason: null, after: [], declared: [], observed: [] }];
     const client = fakeClient({
@@ -1609,5 +1749,54 @@ describe('where the work plan is drawn', () => {
     const finished = await card();
     expect(follows(finished, screen.getByTestId(`msg-msg_${'0'.repeat(25)}3`))).toBe(true);
     expect(screen.getByTestId(`msg-${MSG_ASSISTANT}`).contains(finished)).toBe(true);
+  });
+
+  it('folds and hides the completed plan once its run ends, and brings it back on demand (UX-05)', async () => {
+    const done = [{ key: 't1', parent: null, title: 'Revisar', status: 'completed', reason: null, after: [], declared: [], observed: [] }];
+    const open = [{ key: 't1', parent: null, title: 'Revisar', status: 'pending', reason: null, after: [], declared: [], observed: [] }];
+    const options: FakeClientOptions = { messages: earlier, plans: [plan({ lastRunId: RUN_ID, tasks: open })] };
+    const client = fakeClient(options);
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    await startStreaming(client);
+    // The plan of the run that answers: it stays open at the end while it goes on.
+    client.emit('plan.updated', { threadId: THREAD_ID, plan: plan({ version: 2, lastRunId: RUN_ID, tasks: done }) });
+    await waitFor(() => expect(screen.getByTestId('plan-card-1').querySelector('.plan-head')!.getAttribute('aria-expanded')).toBe('true'));
+    // The run finishes well with every task done: the card folds itself.
+    client.emit('run.completed', { runId: RUN_ID, threadId: THREAD_ID, status: 'completed', assistantMessageId: null, usage: null, durationMs: 10 });
+    await waitFor(() => expect(screen.getByTestId('plan-card-1').querySelector('.plan-head')!.getAttribute('aria-expanded')).toBe('false'));
+    // It is hidden from the end of the conversation, not deleted: the discreet option brings it back.
+    // (The card itself stays in the history; the view stops following it.)
+    await waitFor(() => expect(screen.queryByTestId('plan-ended')).toBeTruthy());
+    const hide = screen.getByTestId('plan-ended');
+    expect(follows(screen.getByTestId('chat-scroll').querySelector('.chat-messages')!, hide)).toBe(true);
+    // The option brings the card back to the end of the conversation. The
+    // automatic fold still holds: the person decides the fold from here.
+    fireEvent.click(hide.querySelector('button')!);
+    await waitFor(() => expect(screen.queryByTestId('plan-ended')).toBeNull());
+    expect(follows(screen.getByTestId('chat-scroll').querySelector('.chat-messages')!, screen.getByTestId('plan-card-1'))).toBe(true);
+    fireEvent.click(screen.getByTestId('plan-card-1').querySelector('.plan-head')!);
+    await waitFor(() => expect(screen.getByTestId('plan-card-1').querySelector('.plan-head')!.getAttribute('aria-expanded')).toBe('true'));
+    globalThis.localStorage.clear();
+  });
+
+  it('keeps a plan with open tasks at the end of the conversation once the run stopped', async () => {
+    const open = [{ key: 't1', parent: null, title: 'Revisar', status: 'pending', reason: null, after: [], declared: [], observed: [] }];
+    // The plan of the run that answers: it stays at the end while it goes on.
+    const client = fakeClient({ messages: earlier, plans: [plan({ lastRunId: RUN_ID, tasks: open })] });
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    await startStreaming(client);
+    client.emit('run.completed', { runId: RUN_ID, threadId: THREAD_ID, status: 'cancelled', assistantMessageId: null, usage: null, durationMs: 10 });
+    await waitFor(() => expect(screen.queryByTestId('chat-streaming')).toBeNull());
+    const tail = await card();
+    const messages = screen.getByTestId('chat-scroll').querySelector('.chat-messages')!;
+    // The plan stays the last element that follows the conversation: there is
+    // work left to do. (The run's own answer may close above it.)
+    const followers = [...messages.children].filter((child) => (tail.compareDocumentPosition(child) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
+    expect(followers.every((child) => child.className.includes('msg-'))).toBe(true);
+    expect(tail.querySelector('.plan-head')!.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.queryByTestId('plan-ended')).toBeNull();
+    globalThis.localStorage.clear();
   });
 });

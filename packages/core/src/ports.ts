@@ -10,6 +10,8 @@ import type {
   ModelInfo,
   ModelProvider,
   ModelRef,
+  ReasoningEffort,
+  ReasoningSettings,
   ProviderKind,
   ProviderLocation,
   RunDTO,
@@ -115,6 +117,8 @@ export interface RunCreatePortInput {
   readonly modelRef: ModelRef;
   readonly placement: RunPlacement;
   readonly priority?: number;
+  /** The reasoning setting the run's requests use (MOD-01); absent = provider default. */
+  readonly reasoningSettings?: ReasoningSettings | null;
 }
 
 export interface RunStorePort {
@@ -125,6 +129,8 @@ export interface RunStorePort {
   markStreaming(runId: string, at?: number): void;
   /** The model that answers from now on, when the user continues a run with another one. */
   setModelRef(runId: string, modelRef: ModelRef): void;
+  /** The reasoning setting a resumed run adopts (MOD-01); null leaves the stored one. */
+  setReasoningSettings(runId: string, settings: ReasoningSettings | null): void;
   markCompleted(runId: string, at: number, usage: RunUsage | null): void;
   markCancelled(runId: string, at: number): void;
   markFailed(runId: string, at: number, error: DomainErrorDTO): void;
@@ -214,6 +220,22 @@ export interface ProviderDefaults {
   readonly temperature?: number | undefined;
   readonly topP?: number | undefined;
   readonly reasoningBudgetTokens?: number | undefined;
+  /** The provider's default reasoning effort, when it admits levels (MOD-01). */
+  readonly reasoningEffort?: ReasoningEffort | undefined;
+}
+
+/**
+ * What one model's reasoning can take, from the Core Host (MOD-01, CAS
+ * 0.0.9). The renderer reads it to offer only real choices: never a level the
+ * provider would reject, never a simulated budget.
+ */
+export interface ModelReasoningCapabilitiesDTO {
+  /** Whether reasoning can be turned on at all for this model. */
+  readonly supported: boolean;
+  /** The effort levels the provider really admits (may include `off`). */
+  readonly efforts: readonly ReasoningEffort[];
+  /** Whether a token budget can be set per request. */
+  readonly budget: boolean;
 }
 
 export interface ResolvedProvider {
@@ -228,6 +250,12 @@ export interface ResolvedProvider {
   readonly modelInfo: ModelInfo | null;
   /** The model may be offered tools (capability or user override); absent = no. */
   readonly supportsTools?: boolean;
+  /**
+   * What the model's reasoning can take, honest per provider kind (MOD-01).
+   * Absent = the host did not compute it; the runtime then sends nothing it
+   * cannot be sure the provider admits.
+   */
+  readonly reasoning?: ModelReasoningCapabilitiesDTO;
 }
 
 export interface ProviderRegistryPort {

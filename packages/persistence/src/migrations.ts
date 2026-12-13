@@ -684,4 +684,11 @@ UPDATE permission_settings SET layer_json = json_patch('{}', json_object(
 ));
 `,
   },
+  {
+    // CAS 0.0.9 (MOD-01): what the person chose for the reasoning of a model
+    // (effort level) and, per run, the reasoning setting its request used.
+    // Additive only: older rows read as "the provider default".
+    id: '0031_reasoning_choices',
+    sql: `ALTER TABLE runs ADD COLUMN reasoning_settings_json TEXT NULL;`,
+  },
 ];

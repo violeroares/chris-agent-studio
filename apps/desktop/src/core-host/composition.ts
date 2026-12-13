@@ -79,28 +79,19 @@ import {
 } from '@cas/persistence';
 import type { SecretChannel } from '../shared/secrets';
 import type { ProviderFetch } from '@cas/providers';
-// eslint-disable-next-line @typescript-eslint/no-unused-vars -- attachments wiring not finished yet (0.0.8)
-import { dirname, join } from 'node:path';
 import { createLocalModels } from './local-models';
-import { createProviderRegistry, toolCallingSupport, type ProviderFactory } from './provider-registry';
+import { createProviderRegistry, keepReasoningSettings, toolCallingSupport, type ProviderFactory } from './provider-registry';
 import { createGitHandlers } from './git-handlers';
 import { createProfileHandlers, type AvatarPicker } from './profile';
 import { createToolsService, type PermissionConfirmer, type WriteAccessConfirmer } from './tools-service';
 import { createPrivacyService } from './privacy-service';
 import { createSecretResolver } from './secrets';
-// eslint-disable-next-line @typescript-eslint/no-unused-vars -- attachments wiring not finished yet (0.0.8)
-import { createAttachmentService, type AttachmentFileInput, type AttachmentService } from './attachments-service';
+import type { AttachmentFileInput, AttachmentService, AttachmentServiceWithPicker } from './attachments-service';
 import { extractAttachment } from './attachment-extraction';
-// eslint-disable-next-line @typescript-eslint/no-unused-vars -- attachments wiring not finished yet (0.0.8)
-import { AttachmentRepository } from '@cas/persistence';
 import { Buffer } from 'node:buffer';
 import {
   ATTACHMENTS_CONFIRM_METHOD,
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- attachments wiring not finished yet (0.0.8)
-  ATTACHMENTS_STAGE_METHOD,
   ATTACHMENTS_LIST_BY_MESSAGE_METHOD,
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- attachments wiring not finished yet (0.0.8)
-  attachmentsStageParamsSchema,
   type AttachmentDTO,
 } from '@cas/protocol';
 import type { AttachmentPart } from '@cas/core';
@@ -208,7 +199,7 @@ export interface CoreHostServicesOptions {
    * Attachment staging, content and extraction (0.0.8, ADR-107). Built by
    * the entry point when there is a database; the composition only wires it.
    */
-  readonly attachments?: AttachmentService;
+  readonly attachments?: AttachmentServiceWithPicker;
   /**
    * R3 tools. Without it no tool is ever offered to a model (tests that do not
    * need them, and builds where the app data directory is unknown).
@@ -228,6 +219,14 @@ export interface CoreHostServices {
   readonly handlers: Record<string, RequestHandler>;
   /** Attachment service (0.0.8); null when the app data directory is unknown. */
   readonly attachments: AttachmentService | null;
+  /** E8: the runtime-facing attachment parts resolver; null when there is no attachment service. */
+  readonly attachmentParts:
+    | ((
+        threadId: string,
+        attachmentIds: readonly string[],
+        modelRef: { readonly providerId: string; readonly modelId: string },
+      ) => Promise<readonly AttachmentPart[]>)
+    | null;
   readonly dispose: () => void;
   /** Orderly close: `closeStorage` is called once what is known has been stored. */
   readonly shutdown: (closeStorage: () => void) => Promise<void>;
@@ -288,8 +287,13 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
   };
   const workspace = createWorkspace(driver);
   // 0.0.8 attachments: the service (blob store, metadata, extraction) is built
-  // by the entry point; the composition only wires what it receives.
+  // by the entry point; the composition only wires what it receives. The file
+  // picker arrives here as an option and is injected through the service seam,
+  // so the + button never depends on how the entry point constructed it.
   const attachments = options.attachments ?? null;
+  if (attachments !== null && options.pickFiles !== undefined) {
+    attachments.setFilePicker(options.pickFiles);
+  }
   const toolsService =
     options.tools === undefined
       ? null
@@ -310,6 +314,77 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
             return toolCallingSupport(provider.kind, modelsRepo.get(provider.id, modelRef.modelId));
           },
         });
+  // E8: the seam the runtime uses to resolve staged attachment ids into model
+  // parts, exposed for verification tests; the production path is the runtime.
+  const attachmentPartsFor =
+    attachments === null
+      ? undefined
+      : async (
+          threadId: string,
+          attachmentIds: readonly string[],
+          modelRef: { readonly providerId: string; readonly modelId: string },
+        ): Promise<AttachmentPart[]> => {
+          const stored = modelsRepo.get(modelRef.providerId, modelRef.modelId);
+          // E5: capabilities confirmed by the catalog or by an explicit
+          // override; unknown (nothing declared) is treated as unsupported
+          // for sending, with an honest note instead of the image.
+          const vision = stored !== null && stored.capabilities.includes('vision') ? 'supported' : 'unknown';
+          const parts: AttachmentPart[] = [];
+          for (const id of attachmentIds) {
+            const record = attachments.record(id);
+            if (record === null || record.threadId !== threadId) {
+              throw new DomainError('VALIDATION', `attachment "${id}" does not belong to this conversation`);
+            }
+            if (record.status !== 'ready') {
+              throw new DomainError('VALIDATION', `attachment "${id}" is not ready`);
+            }
+            const bytes = await attachments.content(id);
+            if (record.kind === 'image') {
+              if (vision === 'supported') {
+                parts.push({
+                  kind: 'image',
+                  mimeType: record.mimeType,
+                  data: Buffer.from(bytes).toString('base64'),
+                  attachmentId: record.id,
+                });
+              } else {
+                // Never dropped silently (E5): the model cannot receive the image.
+                parts.push({
+                  kind: 'text',
+                  attachmentId: record.id,
+                  name: record.name,
+                  mimeType: record.mimeType,
+                  text:
+                    `[the image "${record.name}" was not sent: the selected model does not declare ` +
+                    `image support (vision: ${vision}). Choose a vision-capable model to send it.]`,
+                  reason: 'model_without_vision',
+                });
+              }
+              continue;
+            }
+            const extracted = extractAttachment(record, bytes);
+            if (extracted.text !== null) {
+              parts.push({
+                kind: 'text',
+                attachmentId: record.id,
+                name: record.name,
+                mimeType: record.mimeType,
+                text: extracted.text,
+                ...(extracted.transformed ? { transformed: true } : {}),
+              });
+            } else {
+              parts.push({
+                kind: 'text',
+                attachmentId: record.id,
+                name: record.name,
+                mimeType: record.mimeType,
+                text: `[no content could be extracted from "${record.name}" (${record.mimeType}): ${extracted.reason ?? 'unsupported_format'}]`,
+                ...(extracted.reason === undefined ? {} : { reason: extracted.reason }),
+              });
+            }
+          }
+          return parts;
+        };
   const runtime = new ConversationRuntime({
     compactions: workspace.compactions,
     contextSources: workspace.contextSources,
@@ -332,79 +407,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     transcripts,
     // 0.0.8: the host resolves staged attachment ids into model parts; images
     // travel only when the model declares vision, documents as extracted text.
-    ...(attachments === null
-      ? {}
-      : {
-          attachments: {
-            partsFor: async (
-              threadId: string,
-              attachmentIds: readonly string[],
-              modelRef: { readonly providerId: string; readonly modelId: string },
-            ): Promise<AttachmentPart[]> => {
-              const stored = modelsRepo.get(modelRef.providerId, modelRef.modelId);
-              // E5: capabilities confirmed by the catalog or by an explicit
-              // override; unknown (nothing declared) is treated as unsupported
-              // for sending, with an honest note instead of the image.
-              const vision =
-                stored !== null && stored.capabilities.includes('vision') ? 'supported' : 'unknown';
-              const parts: AttachmentPart[] = [];
-              for (const id of attachmentIds) {
-                const record = attachments.record(id);
-                if (record === null || record.threadId !== threadId) {
-                  throw new DomainError('VALIDATION', `attachment "${id}" does not belong to this conversation`);
-                }
-                if (record.status !== 'ready') {
-                  throw new DomainError('VALIDATION', `attachment "${id}" is not ready`);
-                }
-                const bytes = await attachments.content(id);
-                if (record.kind === 'image') {
-                  if (vision === 'supported') {
-                    parts.push({
-                      kind: 'image',
-                      mimeType: record.mimeType,
-                      data: Buffer.from(bytes).toString('base64'),
-                      attachmentId: record.id,
-                    });
-                  } else {
-                    // Never dropped silently (E5): the model cannot receive the image.
-                    parts.push({
-                      kind: 'text',
-                      attachmentId: record.id,
-                      name: record.name,
-                      mimeType: record.mimeType,
-                      text:
-                        `[the image "${record.name}" was not sent: the selected model does not declare ` +
-                        `image support (vision: ${vision}). Choose a vision-capable model to send it.]`,
-                      reason: 'model_without_vision',
-                    });
-                  }
-                  continue;
-                }
-                const extracted = extractAttachment(record, bytes);
-                if (extracted.text !== null) {
-                  parts.push({
-                    kind: 'text',
-                    attachmentId: record.id,
-                    name: record.name,
-                    mimeType: record.mimeType,
-                    text: extracted.text,
-                    ...(extracted.transformed ? { transformed: true } : {}),
-                  });
-                } else {
-                  parts.push({
-                    kind: 'text',
-                    attachmentId: record.id,
-                    name: record.name,
-                    mimeType: record.mimeType,
-                    text: `[no content could be extracted from "${record.name}" (${record.mimeType}): ${extracted.reason ?? 'unsupported_format'}]`,
-                    ...(extracted.reason === undefined ? {} : { reason: extracted.reason }),
-                  });
-                }
-              }
-              return parts;
-            },
-          },
-        }),
+    ...(attachmentPartsFor === undefined ? {} : { attachments: { partsFor: attachmentPartsFor } }),
     ...(options.logger !== undefined ? { logger: options.logger } : {}),
     ...(options.clock !== undefined ? { clock: options.clock } : {}),
     ...(options.shutdownSignal !== undefined ? { shutdownSignal: options.shutdownSignal } : {}),
@@ -554,11 +557,20 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
 
     [CHAT_SEND_METHOD]: async (params) => {
       const parsed = chatSendParamsSchema.parse(params ?? {});
+      // MOD-01: the choice travels with the run, but only within what this
+      // provider's model really admits; nothing incompatible is stored.
+      const reasoningProvider = providersRepo.get(parsed.modelRef.providerId);
+      const reasoning = keepReasoningSettings(
+        reasoningProvider?.kind,
+        modelsRepo.get(parsed.modelRef.providerId, parsed.modelRef.modelId),
+        parsed.reasoningSettings ?? null,
+      );
       const result = await runtime.sendChat({
         threadId: parsed.threadId,
         text: parsed.text,
         modelRef: parsed.modelRef,
         ...(parsed.attachmentIds === undefined ? {} : { attachmentIds: parsed.attachmentIds }),
+        ...(reasoning === null ? {} : { reasoningSettings: reasoning }),
       });
       // 0.0.8: attachments staged for this thread belong to the new message.
       if (attachments !== null && parsed.attachmentIds !== undefined && parsed.attachmentIds.length > 0) {
@@ -581,7 +593,16 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     },
     [RUN_RESUME_METHOD]: async (params) => {
       const parsed = runResumeParamsSchema.parse(params ?? {});
-      const run = await runtime.resumeRun(parsed.runId, parsed.modelRef);
+      // MOD-01: a resumed run keeps its stored reasoning setting; a new choice
+      // is kept only within what the provider admits.
+      const resumed = runsRepo.get(parsed.runId);
+      const reasoningProvider = resumed === null ? null : providersRepo.get(resumed.modelRef.providerId);
+      const reasoning = keepReasoningSettings(
+        reasoningProvider?.kind,
+        resumed === null ? null : modelsRepo.get(resumed.modelRef.providerId, resumed.modelRef.modelId),
+        parsed.reasoningSettings ?? null,
+      );
+      const run = await runtime.resumeRun(parsed.runId, parsed.modelRef, reasoning);
       return { runId: run.id, status: run.status };
     },
     [RUN_DISCARD_METHOD]: (params) => {
@@ -784,6 +805,8 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     runtime,
     handlers,
     attachments,
+    // E8: verification seam — the runtime-facing attachment parts resolver.
+    attachmentParts: attachmentPartsFor ?? null,
     dispose: () => {
       localRuntime.dispose();
       runtime.dispose();

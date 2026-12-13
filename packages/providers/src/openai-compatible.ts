@@ -1,4 +1,5 @@
-import { DomainError, isAborted, isAbortError, messageText } from '@cas/protocol';
+import { DomainError, isAborted, isAbortError } from '@cas/protocol';
+import { chatContent } from './multimodal';
 import type {
   HealthResult,
   ModelEvent,
@@ -53,7 +54,7 @@ export interface OpenAICompatibleOptions {
 
 interface ChatMessage {
   readonly role: string;
-  readonly content: string | null;
+  readonly content: string | readonly Record<string, unknown>[] | null;
   readonly tool_call_id?: string;
   readonly tool_calls?: readonly {
     readonly id: string;
@@ -66,6 +67,8 @@ interface ChatMessage {
  * Fixes audit defect A-01: only roles the ModelMessage type allows
  * (system|user|assistant) reach the wire; the core forwarded `message.role`
  * verbatim, letting internal roles leak into provider requests.
+ * Image parts (0.0.8, E5) travel as the multimodal content array: real
+ * base64 image content, never a local path.
  */
 function toChatMessages(request: ModelRequest): ChatMessage[] {
   const out: ChatMessage[] = [];
@@ -83,10 +86,12 @@ function toChatMessages(request: ModelRequest): ChatMessage[] {
         ? [{ id: part.id, type: 'function' as const, function: { name: part.name, arguments: part.arguments } }]
         : [],
     );
-    const text = messageText(message);
+    const wire = chatContent(message.parts);
+    // A message with tool calls and nothing else sends a null content.
+    const content = calls.length > 0 && wire === '' ? null : wire;
     out.push({
       role: message.role,
-      content: calls.length > 0 && text === '' ? null : text,
+      content,
       ...(calls.length > 0 ? { tool_calls: calls } : {}),
     });
   }

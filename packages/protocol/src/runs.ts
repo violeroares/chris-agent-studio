@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { domainErrorDtoSchema } from './domain-errors';
 import { entityIdSchema } from './ids';
+import { reasoningSettingsSchema } from './models';
 import { modelRefSchema } from './threads';
 
 /**
@@ -100,6 +101,8 @@ export const runDtoSchema = z.object({
   /** Why an interrupted or failed run stopped, and what it was about. */
   stopReason: z.string().max(64).optional(),
   stopDetail: z.string().max(200).optional(),
+  /** The reasoning setting this run's requests use (MOD-01); absent = provider default. */
+  reasoningSettings: reasoningSettingsSchema.optional(),
 });
 export type RunDTO = z.infer<typeof runDtoSchema>;
 
@@ -114,6 +117,8 @@ export const chatSendParamsSchema = z
     text: z.string().max(20_000),
     modelRef: modelRefSchema,
     attachmentIds: z.array(entityIdSchema).max(8).optional(),
+    /** The reasoning setting this run's requests use (MOD-01); absent = provider default. */
+    reasoningSettings: reasoningSettingsSchema.optional(),
   })
   .strict()
   .refine((value) => value.text.trim() !== '' || (value.attachmentIds?.length ?? 0) > 0, {
@@ -138,7 +143,14 @@ export const runCancelResultSchema = z.object({
 });
 
 /** `modelRef`: continue with another model, chosen by the user; absent: the one the run started with. */
-export const runResumeParamsSchema = z.object({ runId: entityIdSchema, modelRef: modelRefSchema.optional() }).strict();
+export const runResumeParamsSchema = z
+  .object({
+    runId: entityIdSchema,
+    modelRef: modelRefSchema.optional(),
+    /** Reasoning setting the resumed run keeps (MOD-01); absent = the run's own. */
+    reasoningSettings: reasoningSettingsSchema.optional(),
+  })
+  .strict();
 export const runResumeResultSchema = z.object({ runId: entityIdSchema, status: runStatusSchema });
 
 export const runDiscardParamsSchema = z.object({ runId: entityIdSchema }).strict();

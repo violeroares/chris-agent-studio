@@ -170,8 +170,15 @@ function fakeClient(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
   return {
-    request: vi.fn(async (method: string, _params?: unknown, _options?: { timeoutMs?: number }) => {
+    request: vi.fn(async (method: string, params?: unknown, _options?: { timeoutMs?: number }) => {
       if (!(method in responses)) throw new Error(`unexpected ${method}`);
+      // BUG-01 (0.0.9): the real handlers validate with strict schemas; an
+      // extra parameter rejects the request, which is what left the compaction
+      // history empty during dogfooding. The fake must behave the same way.
+      if (method === 'compactions.list') {
+        const { compactionsListParamsSchema } = await import('@cas/protocol');
+        compactionsListParamsSchema.parse(params ?? {});
+      }
       return responses[method];
     }),
   };
@@ -443,6 +450,7 @@ describe('memory page', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Ver resumen' }));
     expect(screen.getByText(/Se definió el plan/)).toBeTruthy();
   });
+
 });
 
 describe('composer assignment', () => {
@@ -545,10 +553,11 @@ describe('context panel', () => {
 
     it('leads with the share in use and the tokens over the window, both on the model window', async () => {
       panel(fakeClient({ 'context.get': { plan: detailed, usage } }));
-      await waitFor(() => expect(screen.getByTestId('context-percent').textContent?.replace(/\s/g, ' ')).toBe('≈ 20 %'));
+      // UX-03: one line, share in use on the left, figures on the right, no ≈.
+      await waitFor(() => expect(screen.getByTestId('context-percent').textContent?.replace(/\s/g, ' ')).toBe('20 %'));
       expect(screen.getByTestId('context-used').textContent).toBe('20 K');
       expect(screen.getByTestId('context-used').getAttribute('title')).toBe('20.040 tokens (estimado)');
-      expect(screen.getByText('de 100 K tokens')).toBeTruthy();
+      expect(screen.getByTestId('context-window').textContent).toBe('100 K');
     });
 
     it('lists categories with tokens and share, the reserve apart from the context in use, and the free space', async () => {
@@ -616,11 +625,12 @@ describe('context panel', () => {
       expect(before.queryByText(/Ajuste/)).toBeNull();
     });
 
-    it('shows the automatic threshold in force and how recent the compaction and the figures are', async () => {
+    it('shows the automatic threshold in force and when the last compaction happened, simply', async () => {
       panel(fakeClient({ 'context.get': { plan: detailed, usage } }));
-      expect((await screen.findByTestId('context-threshold')).textContent).toMatch(/80 %/);
-      await waitFor(() => expect(screen.getByTestId('context-times').textContent).toMatch(/Última compactación hace 2 horas/));
-      expect(screen.getByTestId('context-times').textContent).toMatch(/Actualizado/);
+      expect((await screen.findByTestId('context-threshold-select'))).toBeTruthy();
+      await waitFor(() => expect(screen.getByTestId('context-times').textContent).toMatch(/Compactado hace 2 horas/));
+      // UX-03: no "Actualizado" legend and no threshold repeated in the card.
+      expect(screen.getByTestId('context-times').textContent).not.toMatch(/Actualizado/);
       cleanup();
       panel();
       await waitFor(() => expect(screen.getByTestId('context-times').textContent).toMatch(/Sin compactaciones/));
@@ -650,14 +660,14 @@ describe('context panel', () => {
       panel(fakeClient({ 'context.get': { plan: tiny, usage } }));
       const table = await rows();
       expect(table.getAllByText('<0,1 %', { exact: false }).length).toBeGreaterThan(0);
-      expect(screen.getByText('de 2,35 M tokens')).toBeTruthy();
+      expect(screen.getByTestId('context-window').textContent).toBe('2,35 M');
     });
 
     it('says how many tokens remain until automatic compaction, from the full values', async () => {
       // 80 % of 100,000 = 80,000; minus input 20,040 and reserve 8,000 = 51,960.
       panel(fakeClient({ 'context.get': { plan: detailed, usage } }));
       const remaining = await screen.findByTestId('context-to-threshold');
-      expect(remaining.textContent).toBe('≈ 52 K para la compactación automática');
+      expect(remaining.textContent).toBe('52 K para la compactación automática');
       expect(remaining.getAttribute('title')).toBe('51.960 tokens (estimado)');
       cleanup();
       panel(fakeClient({ 'context.get': { plan: { ...detailed, estimatedInputTokens: 75_000 }, usage } }));
@@ -669,7 +679,36 @@ describe('context panel', () => {
       expect((await screen.findByTestId('context-budget')).className).toContain('flat');
     });
 
-    it('keeps the compact action and shows an unknown window without percentages', async () => {
+    // BUG-01 (0.0.9): the list used to ask for a parameter the strict schema
+  // rejects, so the fold stayed empty even with records in the database.
+  it('asks the compaction history with the parameters the schema accepts', async () => {
+    const client = fakeClient({ 'context.get': { plan: detailed, usage, compactionCount: 1 } });
+    panel(client);
+    const fold = await screen.findByTestId('context-compaction-history');
+    fireEvent.click(fold.querySelector('summary') as Element);
+    await waitFor(() => expect(client.request).toHaveBeenCalledWith('compactions.list', { threadId: thread.id }));
+    expect(await within(fold).findByText(/90 K → 12 K/)).toBeTruthy();
+  });
+
+  // The fold stays compact and closed by default; its records come from the
+  // database, so closing and opening the conversation keeps them.
+  it('keeps the compaction history closed by default and asks again when reopened', async () => {
+    const client = fakeClient({ 'context.get': { plan: detailed, usage, compactionCount: 1 } });
+    panel(client);
+    const fold = await screen.findByTestId('context-compaction-history');
+    expect((fold as HTMLDetailsElement).open).toBe(false);
+    const asked = () => client.request.mock.calls.filter(([method]) => method === 'compactions.list').length;
+    expect(asked()).toBe(0);
+    fireEvent.click(fold.querySelector('summary') as Element);
+    await waitFor(() => expect(asked()).toBe(1));
+    // The fold stays compact and closed by default: nothing is asked until it
+    // is opened, and what it holds comes from the database (persisted).
+    const summary = fold.querySelector('summary') as Element;
+    fireEvent.click(summary);
+    await waitFor(() => expect(asked()).toBe(1));
+  });
+
+  it('keeps the compact action and shows an unknown window without percentages', async () => {
       panel(fakeClient({ 'context.get': { plan: { ...plan, contextWindow: null }, usage } }));
       await screen.findByTestId('context-rows');
       expect(screen.getByRole('button', { name: 'Compactar ahora' })).toBeTruthy();

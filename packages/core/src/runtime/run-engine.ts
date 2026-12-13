@@ -1,4 +1,4 @@
-import { DomainError, fromWireToolName, type ModelEvent, type ModelRef, type ModelRequest, type RunActivity, type RunStepPayload, type RunUsage, type StopReason, type TranscriptAccess, type TranscriptPart } from '@cas/protocol';
+import { DomainError, fromWireToolName, type ModelEvent, type ModelRef, type ModelRequest, type ReasoningSettings, type RunActivity, type RunStepPayload, type RunUsage, type StopReason, type TranscriptAccess, type TranscriptPart } from '@cas/protocol';
 import type { StudioEventBus } from '../event-bus';
 import type { ClockPort, LoggerPort, ResolvedProvider, RunStepStorePort, UnitOfWorkPort } from '../ports';
 import type { ContextManager, ContextPlan, ContextPlanInput } from '../context/context-manager';
@@ -49,6 +49,8 @@ export interface ActiveRunRecord {
   readonly threadId: string;
   readonly modelRef: ModelRef;
   readonly resolved: ResolvedProvider;
+  /** The reasoning setting this run's requests use (MOD-01); absent = resolved settings. */
+  readonly reasoningSettings?: ReasoningSettings | null;
   estimatedInputTokens: number;
   /** The plan note of this run; undefined until taken. */
   planNote?: string | null | undefined;
@@ -151,6 +153,18 @@ export function contextInput(
 
 function buildRequest(record: ActiveRunRecord, plan: ContextPlan): ModelRequest {
   const settings = record.resolved.settings;
+  // MOD-01 (CAS 0.0.9): reasoning is sent only when the host resolved what the
+  // model really admits, and only in the forms its provider accepts. Nothing
+  // is invented for a model without configurable reasoning.
+  const reasoning = record.resolved.reasoning;
+  // The person's choice for this run (MOD-01) over the resolved defaults.
+  const chosenEffort = record.reasoningSettings?.effort ?? settings?.reasoningEffort;
+  const chosenBudget = record.reasoningSettings?.budgetTokens ?? settings?.reasoningBudgetTokens;
+  // Only an effort the provider really admits for the model is sent; an
+  // unsupported choice (or none) leaves reasoning to the provider default.
+  const effort =
+    reasoning?.supported === true && chosenEffort !== undefined && reasoning.efforts.includes(chosenEffort) ? chosenEffort : undefined;
+  const budget = reasoning?.budget === true && chosenBudget !== undefined ? chosenBudget : undefined;
   return {
     model: record.modelRef.modelId,
     messages: plan.messages,
@@ -158,9 +172,7 @@ function buildRequest(record: ActiveRunRecord, plan: ContextPlan): ModelRequest 
     ...(plan.maxOutputTokens !== undefined ? { maxOutputTokens: plan.maxOutputTokens } : {}),
     ...(settings?.temperature !== undefined ? { temperature: settings.temperature } : {}),
     ...(settings?.topP !== undefined ? { topP: settings.topP } : {}),
-    ...(settings?.reasoningBudgetTokens !== undefined
-      ? { reasoning: { budgetTokens: settings.reasoningBudgetTokens } }
-      : {}),
+    ...(effort !== undefined || budget !== undefined ? { reasoning: { ...(effort !== undefined ? { effort } : {}), ...(budget !== undefined ? { budgetTokens: budget } : {}) } } : {}),
   };
 }
 

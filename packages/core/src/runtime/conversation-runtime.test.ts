@@ -19,6 +19,7 @@ import type {
   ModelRequest,
   ProviderKind,
   ProviderLocation,
+  ReasoningSettings,
   RunDTO,
   RunPlacement,
   RunStepDTO,
@@ -125,6 +126,8 @@ interface RunRec {
   endedAt: number | null;
   error: DomainErrorDTO | null;
   usage: RunUsage | null;
+  /** The reasoning setting the run's requests use (MOD-01). */
+  reasoningSettings: ReasoningSettings | null;
 }
 
 interface StepRec {
@@ -372,6 +375,7 @@ function makeRunStore(db: Db): RunStorePort {
         endedAt: null,
         error: null,
         usage: null,
+        reasoningSettings: input.reasoningSettings ?? null,
       };
       db.runs.push(rec);
       return toDto(rec);
@@ -388,6 +392,10 @@ function makeRunStore(db: Db): RunStorePort {
     setModelRef: (runId, modelRef) => {
       const rec = find(runId);
       if (rec !== undefined) rec.modelRef = modelRef;
+    },
+    setReasoningSettings: (runId, settings) => {
+      const rec = find(runId);
+      if (rec !== undefined) rec.reasoningSettings = settings;
     },
     markStreaming: (runId, at = db.clock.now()) => {
       const rec = find(runId);
@@ -507,6 +515,8 @@ interface RegistryOptions {
   readonly location?: ResolvedProvider['location'];
   readonly settings?: ResolvedProvider['settings'];
   readonly modelInfo?: ModelInfo | null;
+  /** What the model's reasoning can take (MOD-01); absent = nothing claimed. */
+  readonly reasoning?: ResolvedProvider['reasoning'];
   readonly resolveError?: DomainError;
 }
 
@@ -535,6 +545,7 @@ function makeRegistry(options: RegistryOptions = {}): ProviderRegistryPort {
         provider,
         settings: options.settings ?? null,
         modelInfo,
+        ...(options.reasoning === undefined ? {} : { reasoning: options.reasoning }),
       };
     },
   };
@@ -576,9 +587,12 @@ interface Setup {
   readonly logger: { port: LoggerPort; entries: LogEntry[] };
   readonly provider: ModelProvider;
   readonly stepUpdates: string[];
-  readonly send: (threadId: string, text: string, modelRef?: ModelRef) => Promise<
-    Awaited<ReturnType<ConversationRuntime['sendChat']>>
-  >;
+  readonly send: (
+    threadId: string,
+    text: string,
+    modelRef?: ModelRef,
+    reasoningSettings?: ReasoningSettings | null,
+  ) => Promise<Awaited<ReturnType<ConversationRuntime['sendChat']>>>;
 }
 
 interface SetupOptions {
@@ -638,8 +652,8 @@ function setup(options: SetupOptions = {}): Setup {
     logger,
     provider,
     stepUpdates,
-    send: (threadId, text, modelRef = MODEL_REF) =>
-      runtime.sendChat({ threadId, text, modelRef }),
+    send: (threadId, text, modelRef = MODEL_REF, reasoningSettings = null) =>
+      runtime.sendChat({ threadId, text, modelRef, ...(reasoningSettings === null ? {} : { reasoningSettings }) }),
   };
 }
 
@@ -1150,6 +1164,7 @@ function plantCrashedRun(context: Setup, threadId: string): { runId: string; use
     endedAt: null,
     error: null,
     usage: null,
+    reasoningSettings: null,
   });
   return { runId, userMessageId };
 }
@@ -1343,8 +1358,40 @@ describe('ConversationRuntime — context protections (R1-D10)', () => {
     expect(request?.model).toBe('fake-model');
     expect(request?.maxOutputTokens).toBe(512);
     expect(request?.temperature).toBe(0.3);
-    expect(request?.reasoning?.budgetTokens).toBe(100);
+    // MOD-01: a budget is sent only when the host resolved that the model's
+    // provider admits one; the default registry claims nothing, so nothing is.
+    expect(request?.reasoning).toBeUndefined();
     expect(request?.messages.at(-1)).toEqual({ role: 'user', parts: [{ type: 'text', text: 'settings' }] });
+  });
+
+  it('sends the reasoning effort only within what the model admits (MOD-01)', async () => {
+    const capturing = makeCapturingProvider(new FakeProvider());
+    const context = setup({
+      provider: capturing.provider,
+      registry: makeRegistry({
+        provider: capturing.provider,
+        reasoning: { supported: true, efforts: ['low', 'medium', 'high'], budget: true },
+      }),
+    });
+    const thread = context.runtime.createThread({});
+    await context.send(thread.id, 'with effort', MODEL_REF, { effort: 'high' });
+    await waitFor(context.events, 'run.completed');
+    expect(capturing.requests[0]?.reasoning?.effort).toBe('high');
+    expect(capturing.requests[0]?.reasoning?.budgetTokens).toBeUndefined();
+
+    // A level the model does not admit is not sent at all.
+    const rejecting = makeCapturingProvider(new FakeProvider());
+    const other = setup({
+      provider: rejecting.provider,
+      registry: makeRegistry({
+        provider: rejecting.provider,
+        reasoning: { supported: true, efforts: ['low'], budget: false },
+      }),
+    });
+    const thread2 = other.runtime.createThread({});
+    await other.send(thread2.id, 'not admitted', MODEL_REF, { effort: 'high' });
+    await waitFor(other.events, 'run.completed');
+    expect(rejecting.requests[0]?.reasoning).toBeUndefined();
   });
 
   it('throttles partial run_steps writes and flushes the full text on completion', async () => {

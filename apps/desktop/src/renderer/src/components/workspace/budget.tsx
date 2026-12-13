@@ -56,12 +56,9 @@ export function relativeTime(iso: string | number, language: string, now = Date.
  */
 export function BudgetCard({
   plan,
-  updatedAt,
   flat = false,
 }: {
   plan?: ContextPlanDTO | undefined;
-  /** When the figures were read, to show how fresh they are. */
-  updatedAt?: number | undefined;
   /** Drawn straight on the panel, without its own card (side and expanded panel). */
   flat?: boolean | undefined;
 }) {
@@ -74,28 +71,24 @@ export function BudgetCard({
   const approx = plan?.estimateKind === 'heuristic';
   return (
     <div className={flat ? 'budget flat' : 'budget'} data-testid="context-budget">
+      {/* UX-03 (0.0.9): one line — the share in use on the left, the figures
+          on the right, without marks or legends; the exact value is the tooltip. */}
       <div className="ctx-head">
         <div className="big">
           {window !== null && plan !== undefined ? (
-            <span data-testid="context-percent">
-              {approx ? '≈ ' : ''}
-              {share(plan.estimatedInputTokens / window)}
-            </span>
+            <span data-testid="context-percent">{share(plan.estimatedInputTokens / window)}</span>
           ) : (
             <span data-testid="context-percent">{NA}</span>
-          )}{' '}
-          <small>{t('r2_ctxInUse')}</small>
+          )}
         </div>
         <div className="ctx-tokens">
-          {plan !== undefined && approx && <span>≈ </span>}
           <span data-testid="context-used" className="tok" title={plan === undefined ? undefined : t(approx ? 'r2_figureEstimated' : 'r2_figureExact', { n: new Intl.NumberFormat(i18n.language).format(plan.estimatedInputTokens) })}>
             {plan === undefined ? NA : formatTokens(plan.estimatedInputTokens, i18n.language)}
           </span>{' '}
-          <small>
-            {window === null
-              ? t(plan === undefined ? 'v24_ofTokens' : 'r2_unknownWindow')
-              : t('r2_ofWindow', { window: formatTokens(window, i18n.language) })}
-          </small>
+          <span className="ctx-sep" aria-hidden="true">/</span>{' '}
+          <span data-testid="context-window">
+            {window === null ? NA : formatTokens(window, i18n.language)}
+          </span>
         </div>
       </div>
       <div className="ctxbar" aria-hidden="true">
@@ -125,23 +118,22 @@ export function BudgetCard({
           </tbody>
         </table>
       )}
-      {plan?.compactionThresholdPercent != null && (
-        <p className="ctx-meta" data-testid="context-threshold">
-          {t('r2_threshold', { n: plan.compactionThresholdPercent })}
-        </p>
-      )}
+      {/* UX-03: the threshold in force is said by its own selector below; only
+          the last compaction is repeated here, simply. */}
       {plan !== undefined && (
         <p className="ctx-meta" data-testid="context-times">
-          {updatedAt !== undefined && <span>{t('r2_updated', { when: relativeTime(updatedAt, i18n.language) })}</span>}
-          {updatedAt !== undefined && ' · '}
-          <span>
-            {plan.lastCompactionAt === null
-              ? t('r2_noCompactionYet')
-              : t('r2_lastCompaction', { when: relativeTime(plan.lastCompactionAt, i18n.language) })}
-          </span>
+          {plan.lastCompactionAt === null
+            ? t('r2_noCompactionYet')
+            : t('r2_compactedAgo', { when: relativeTime(plan.lastCompactionAt, i18n.language) })}
         </p>
       )}
-      {approx && <p className="ctx-meta">{t('r2_estimated')}</p>}
+      {/* The estimate is explained on demand, not as a standing legend. */}
+      {approx && (
+        <details className="ctx-estimate" data-testid="context-estimate-note">
+          <summary>{t('r2_estimatedShort')}</summary>
+          <p className="ctx-meta">{t('r2_estimated')}</p>
+        </details>
+      )}
     </div>
   );
 }

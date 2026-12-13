@@ -9,6 +9,7 @@ import type {
   MessageDTO,
   ModelRef,
   ProviderLocation,
+  ReasoningSettings,
   RunDTO,
   RunPlacement,
   RunResumeBlock,
@@ -74,6 +75,12 @@ export interface SendChatParams {
    * confirmation against the persisted message happens right after.
    */
   readonly attachmentIds?: readonly string[];
+  /**
+   * The reasoning setting the person chose for this send (MOD-01, CAS
+   * 0.0.9): stored on the run and resolved through the provider capabilities,
+   * so a resumed run keeps it. Absent = the provider default.
+   */
+  readonly reasoningSettings?: ReasoningSettings | null;
 }
 
 export interface ConversationRuntimeOptions {
@@ -559,11 +566,15 @@ export class ConversationRuntime {
         role: 'user',
         text: params.text,
       });
+      // MOD-01 (CAS 0.0.9): the person's reasoning choice travels with the run
+      // and is kept only within what the provider really admits.
+      const reasoningSettings = params.reasoningSettings ?? null;
       const run = this.runs.create({
         threadId: params.threadId,
         triggerMessageId: userMessage.id,
         modelRef: params.modelRef,
         placement,
+        reasoningSettings,
       });
       this.transcripts.start({
         runId: run.id,
@@ -585,6 +596,8 @@ export class ConversationRuntime {
       threadId: params.threadId,
       modelRef: params.modelRef,
       resolved,
+      // MOD-01 (CAS 0.0.9): the person's reasoning choice travels with the run.
+      reasoningSettings: params.reasoningSettings ?? null,
       estimatedInputTokens: preview.dto.estimatedInputTokens,
       controller: new AbortController(),
       startedAt,
@@ -1235,7 +1248,7 @@ export class ConversationRuntime {
    * triggering user message is already persisted, so no duplication occurs;
    * only `interrupted` runs can resume and the thread gate still applies.
    */
-  async resumeRun(runId: string, chosen?: ModelRef): Promise<RunDTO> {
+  async resumeRun(runId: string, chosen?: ModelRef, reasoningSettings?: ReasoningSettings | null): Promise<RunDTO> {
     this.assertUsable();
     const run = this.runs.get(runId);
     if (run === null) {
@@ -1286,11 +1299,18 @@ export class ConversationRuntime {
       throw this.context.overflowError(preview, modelRef.modelId);
     }
     const startedAt = this.clock.now();
+    // MOD-01 (CAS 0.0.9): a resumed run keeps the reasoning setting it had; a
+    // new choice replaces it and is stored, so recovery keeps it too.
+    if (reasoningSettings !== undefined && reasoningSettings !== null) {
+      this.runs.setReasoningSettings(runId, reasoningSettings);
+    }
+    const reasoningSettingsChosen = reasoningSettings ?? run.reasoningSettings ?? null;
     const record: ActiveRunRecord = {
       runId,
       threadId: run.threadId,
       modelRef,
       resolved,
+      reasoningSettings: reasoningSettingsChosen,
       estimatedInputTokens: preview.dto.estimatedInputTokens,
       controller: new AbortController(),
       startedAt,

@@ -278,7 +278,7 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
     <div className="viewer" data-testid="context-structure">
       <EnvironmentSection client={client} project={project} modelRef={modelRef} />
       <h2 className="sec">{t('ctxp_context')}</h2>
-      <BudgetCard flat plan={context.data?.plan} updatedAt={context.updatedAt} />
+      <BudgetCard flat plan={context.data?.plan} />
       <ThresholdSelect client={client} onChanged={context.reload} />
       <div className="row ctx-actions">
         <button
@@ -299,6 +299,13 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
           >
             {remaining > 0 ? t('r2_toThreshold', { n: formatTokens(remaining, i18n.language) }) : t('r2_thresholdPassed')}
           </span>
+        )}
+        {/* UX-03 (0.0.9): the estimate is explained on demand, not as a legend. */}
+        {context.data?.plan.estimateKind === 'heuristic' && (
+          <details className="ctx-estimate" data-testid="context-figure-help">
+            <summary>{t('r2_estimatedShort')}</summary>
+            <p className="ctx-meta">{t('r2_estimated')}</p>
+          </details>
         )}
       </div>
       {(failure ?? context.error) != null && <p className="note err" role="alert">{failure ?? context.error}</p>}

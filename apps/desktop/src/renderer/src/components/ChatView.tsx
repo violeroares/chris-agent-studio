@@ -1,7 +1,11 @@
 import { ARTIFACTS_SAVE_METHOD } from '@cas/protocol';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactElement } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  ATTACHMENTS_MAX_FILES,
+  ATTACHMENTS_PICK_METHOD,
+  ATTACHMENTS_REMOVE_METHOD,
+  ATTACHMENTS_STAGE_METHOD,
   CHAT_SEND_METHOD,
   MESSAGES_LIST_METHOD,
   MODELS_LIST_METHOD,
@@ -29,6 +33,7 @@ import {
   type MessageDTO,
   type ProviderDTO,
   type ProviderModel,
+  type ReasoningEffort,
   type RunActivity,
   type RunDTO,
   type ThreadMode,
@@ -40,7 +45,12 @@ import {
   type ToolCallDTO,
   PLAN_TOOLS,
   type PlanDTO,
+  type AttachmentDTO,
+  attachmentsStageResultSchema,
+  attachmentsPickResultSchema,
 } from '@cas/protocol';
+import { AttachmentChips, ImageLightbox, MessageAttachments } from './AttachmentViews';
+import { fileToBase64, type StagedAttachment } from './attachment-helpers';
 import { formatContextWindow, formatCount, formatMoment } from '../chat-format';
 import { appendLiveDelta, type LiveRunState } from '../live-runs';
 import { MarkdownBody } from '../markdown';
@@ -349,18 +359,36 @@ function SentAt({ at }: { at: string }) {
   );
 }
 
-/** A long message of the person starts folded. */
-function UserText({ text }: { text: string }) {
+/** A long message of the person starts folded; its attachments go above the text. */
+function UserText({
+  text,
+  attachments,
+  client,
+  onOpenImage,
+}: {
+  text: string;
+  attachments?: readonly AttachmentDTO[];
+  client?: ChatClient | null;
+  onOpenImage?: ((attachment: AttachmentDTO) => void) | undefined;
+}) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const long = text.length > 700 || text.split('\n').length > 10;
+  const hasText = text !== '';
   return (
     <div className="bubble">
-      <div className={long && !open ? 'bubble-clamp' : undefined}>{text}</div>
-      {long && (
-        <button type="button" className="bubble-more" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-          {t(open ? 'conv_showLess' : 'conv_showMore')}
-        </button>
+      {attachments !== undefined && attachments.length > 0 && (
+        <MessageAttachments client={client ?? null} attachments={attachments} onOpenImage={onOpenImage} />
+      )}
+      {hasText && (
+        <>
+          <div className={long && !open ? 'bubble-clamp' : undefined}>{text}</div>
+          {long && (
+            <button type="button" className="bubble-more" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+              {t(open ? 'conv_showLess' : 'conv_showMore')}
+            </button>
+          )}
+        </>
       )}
     </div>
   );
@@ -434,6 +462,14 @@ export function ChatView({
   const [now, setNow] = useState(() => Date.now());
   const [draft, setDraft] = useState(initialDraft);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  // Attachments staged in the composer (0.0.8, E2): local key + stored record.
+  const [staged, setStaged] = useState<StagedAttachment[]>([]);
+  const [attachBusy, setAttachBusy] = useState(false);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [lightbox, setLightbox] = useState<AttachmentDTO | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const stageSeq = useRef(0);
   // Interrupted runs of this thread (recovery after a crash, R1 block 6 /
   // H03): null while the initial discovery is in flight.
   const [interrupted, setInterrupted] = useState<RunDTO[] | null>(null);
@@ -981,9 +1017,177 @@ export function ChatView({
     if (client !== null && runId !== null) void client.request(RUN_YIELD_METHOD, withdraw ? { runId, withdraw } : { runId }).catch(() => undefined);
   }, [client]);
 
+  /**
+   * Stages the picked/pasted/dropped files of the composer (0.0.8, E2). The
+   * Core Host decides everything about the content (mime, kind, bounds); this
+   * only sends real bytes and shows the honest result. Files the bounds
+   * reject are reported and never stored.
+   */
+  const stageFiles = useCallback(
+    async (files: readonly File[], source: 'picker' | 'files'): Promise<void> => {
+      if (client === null || files.length === 0) return;
+      setAttachError(null);
+      const roomId = ATTACHMENTS_MAX_FILES - staged.filter((item) => item.record !== null).length;
+      if (roomId <= 0) {
+        setAttachError(t('attachMax', { count: ATTACHMENTS_MAX_FILES }));
+        return;
+      }
+      const chosen = files.slice(0, roomId);
+      const overLimit = files.length - chosen.length;
+      if (source === 'picker') {
+        setAttachBusy(true);
+        try {
+          if (workingThreadId.current === null) {
+            if (onCreateThread === undefined) throw new Error(t('noClient'));
+            workingThreadId.current = (await onCreateThread()).id;
+          }
+          const result = attachmentsPickResultSchema.parse(
+            await client.request(ATTACHMENTS_PICK_METHOD, { threadId: workingThreadId.current }),
+          );
+          setStaged((current) => [
+            ...current,
+            ...result.staged.map((record) => ({
+              key: record.id,
+              name: record.name,
+              sizeBytes: record.sizeBytes,
+              mimeType: record.mimeType,
+              record,
+            })),
+          ]);
+          if (result.staged.length === 0 && result.skipped > 0) {
+            setAttachError(t('attachUnsupported'));
+          } else if (result.skipped > 0 || overLimit > 0) {
+            setAttachError(t('attachTooMany', { count: ATTACHMENTS_MAX_FILES }));
+          }
+        } catch (cause) {
+          setAttachError(cause instanceof Error && cause.message !== '' ? cause.message : t('attachPickFailed'));
+        } finally {
+          setAttachBusy(false);
+        }
+        return;
+      }
+      // Clipboard/drop path: the renderer reads the bytes and sends them; the
+      // Core Host re-validates every limit against the real content.
+      setAttachBusy(true);
+      try {
+        const prepared: { key: string; file: File; data: string }[] = [];
+        for (const file of chosen) {
+          const data = await fileToBase64(file);
+          prepared.push({ key: `att_${String(++stageSeq.current)}_${Date.now()}`, file, data });
+        }
+        if (workingThreadId.current === null) {
+          if (onCreateThread === undefined) throw new Error(t('noClient'));
+          workingThreadId.current = (await onCreateThread()).id;
+        }
+        const result = attachmentsStageResultSchema.parse(
+          await client.request(ATTACHMENTS_STAGE_METHOD, {
+            threadId: workingThreadId.current,
+            files: prepared.map((item) => ({
+              name: item.file.name.slice(0, 255),
+              sizeBytes: item.file.size,
+              data: item.data,
+            })),
+          }),
+        );
+        setStaged((current) => [
+          ...current,
+          ...prepared.map((item, index) => {
+            const record = result.staged[index] ?? null;
+            return {
+              key: record?.id ?? item.key,
+              name: record?.name ?? item.file.name,
+              sizeBytes: record?.sizeBytes ?? item.file.size,
+              mimeType: record?.mimeType ?? item.file.type,
+              record,
+            };
+          }),
+        ]);
+        if (overLimit > 0) setAttachError(t('attachTooMany', { count: ATTACHMENTS_MAX_FILES }));
+      } catch (cause) {
+        setAttachError(cause instanceof Error && cause.message !== '' ? cause.message : t('attachPickFailed'));
+      } finally {
+        setAttachBusy(false);
+      }
+    },
+    [client, staged, onCreateThread, t],
+  );
+
+  const removeStaged = useCallback((key: string) => {
+    setStaged((current) => current.filter((item) => item.key !== key));
+    void client?.request(ATTACHMENTS_REMOVE_METHOD, { id: key }).catch(() => undefined);
+  }, [client]);
+
+  const onComposerPaste = useCallback(
+    (event: React.ClipboardEvent): void => {
+      // Plain text pasting is untouched; only image files are attached (E2).
+      const files = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith('image/'));
+      if (files.length === 0) return;
+      event.preventDefault();
+      void stageFiles(files, 'files');
+    },
+    [stageFiles],
+  );
+
+  const onComposerDragOver = useCallback((event: DragEvent): void => {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    setDragOver(true);
+  }, []);
+
+  // The drop outline lives on the composer shell; the effect only reads the ref.
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    shellRef.current?.setAttribute('data-dragging', dragOver ? 'true' : 'false');
+  }, [dragOver]);
+
+  const onComposerDragLeave = useCallback((event: DragEvent): void => {
+    if (event.currentTarget.contains(event.relatedTarget as Node)) return;
+    setDragOver(false);
+  }, []);
+
+  const onComposerDrop = useCallback(
+    (event: DragEvent): void => {
+      if (!event.dataTransfer.types.includes('Files')) return;
+      event.preventDefault();
+      setDragOver(false);
+      void stageFiles(Array.from(event.dataTransfer.files), 'files');
+    },
+    [stageFiles],
+  );
+
+  // UX-02 (CAS 0.0.9): the reasoning level chosen in the composer, remembered
+  // per model and applied to sends made from now on. A run already in flight
+  // keeps the setting it was started with; a resumed run keeps its own unless
+  // a new choice is made.
+  const reasoningKey = selected === undefined ? '' : `${selected.provider.id}/${selected.model.id}`;
+  // The remembered choice lives in localStorage under a per-model key; the
+  // selector reads it while rendering, so changing the model always reflects
+  // that model's choice (no effect, no cascading renders).
+  const readReasoningChoice = (key: string): string => {
+    if (key === '') return '';
+    try {
+      return window.localStorage.getItem(`cas.reasoning.${key}`) ?? '';
+    } catch {
+      return '';
+    }
+  };
+  const [draftReasoning, setDraftReasoning] = useState<{ key: string; value: string } | null>(null);
+  const reasoningChoice = draftReasoning !== null && draftReasoning.key === reasoningKey ? draftReasoning.value : readReasoningChoice(reasoningKey);
+  const pickReasoning = useCallback((level: string): void => {
+    setDraftReasoning({ key: reasoningKey, value: level });
+    if (reasoningKey === '') return;
+    try {
+      if (level === '') window.localStorage.removeItem(`cas.reasoning.${reasoningKey}`);
+      else window.localStorage.setItem(`cas.reasoning.${reasoningKey}`, level);
+    } catch {
+      // Storage unavailable: the choice applies to this session only.
+    }
+  }, [reasoningKey]);
+
   const send = useCallback(async (queued?: QueuedMessage, when: 'now' | 'later' = 'now') => {
     const text = (queued?.text ?? draft).trim();
-    if (text === '') {
+    const attachmentIds = queued === undefined ? staged.flatMap((item) => (item.record !== null ? [item.record.id] : [])) : [];
+    if (text === '' && attachmentIds.length === 0) {
       return;
     }
     // While the agent works, what is written waits its turn instead of starting a second run.
@@ -995,6 +1199,9 @@ export function ChatView({
       return;
     }
     if (client === null || sendPending.current || phase !== 'idle' || selected === undefined || unconfirmedRun !== null) {
+      return;
+    }
+    if (attachBusy) {
       return;
     }
     sendPending.current = true;
@@ -1010,11 +1217,16 @@ export function ChatView({
           threadId: workingThreadId.current,
           text,
           modelRef: { providerId: selected.provider.id, modelId: selected.model.id },
+          ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+          // UX-02: only a level the model really admits is sent (MOD-01).
+          ...(reasoningChoice !== '' ? { reasoningSettings: { effort: reasoningChoice } } : {}),
         }),
       );
       // Sent once: it leaves the queue as soon as the host accepts it.
-      if (queued === undefined) setDraft('');
-      else dequeue(queued.id);
+      if (queued === undefined) {
+        setDraft('');
+        setStaged([]);
+      } else dequeue(queued.id);
       // The host discards whatever was paused when a new request arrives.
       setInterrupted([]);
       if (terminalRunId.current === result.runId) {
@@ -1046,7 +1258,7 @@ export function ChatView({
     } finally {
       sendPending.current = false;
     }
-  }, [client, phase, selected, draft, onCreateThread, reloadMessages, t, unconfirmedRun, enqueue, dequeue, threadProject, yieldRun]);
+  }, [client, phase, selected, draft, onCreateThread, reloadMessages, t, unconfirmedRun, enqueue, dequeue, threadProject, yieldRun, staged, attachBusy, reasoningChoice]);
 
   // Only a run that finished well releases the next message: after a stop, a pause, a failure
   // or a restart the queue stays until the person sends it.
@@ -1137,7 +1349,13 @@ export function ChatView({
       setRunActionError(null);
       try {
         terminalRunId.current = null;
-        await client.request(RUN_RESUME_METHOD, { runId: run.id, ...(ref === run.modelRef ? {} : { modelRef: ref }) });
+        // MOD-01: a resumed run keeps its stored reasoning setting; the
+        // composer choice travels only when it is not the default.
+        await client.request(RUN_RESUME_METHOD, {
+          runId: run.id,
+          ...(ref === run.modelRef ? {} : { modelRef: ref }),
+          ...(reasoningChoice === '' ? {} : { reasoningSettings: { effort: reasoningChoice } }),
+        });
         setInterrupted((current) => (current ?? []).filter((candidate) => candidate.id !== run.id));
         // The resumed run streams under its original id; adopt it with the
         // known model reference (run.state carries no modelRef).
@@ -1156,7 +1374,7 @@ export function ChatView({
         setRunActionError(runActionText(cause, run));
       }
     },
-    [client, runActionText],
+    [client, runActionText, reasoningChoice],
   );
 
   // Discard of an interrupted run (R1 block 6): terminal history stays
@@ -1318,7 +1536,14 @@ export function ChatView({
     return () => observer.disconnect();
   }, [threadId, loaded]);
 
-  const canSend = phase === 'idle' && unconfirmedRun === null && draft.trim() !== '' && selected !== undefined && client !== null;
+  const hasStaged = staged.some((item) => item.record !== null);
+  const canSend =
+    phase === 'idle' &&
+    unconfirmedRun === null &&
+    (draft.trim() !== '' || hasStaged) &&
+    !attachBusy &&
+    selected !== undefined &&
+    client !== null;
   const modelsLoaded = providers !== null;
   const streaming = phase === 'streaming' || phase === 'cancelling';
 
@@ -1396,13 +1621,30 @@ export function ChatView({
   };
   // A plan in force follows the work: at the end of the conversation while something is left to do, and at
   // the end of the run that last changed it once there is not. One that was replaced or dropped is history
-  // and stays where it was made.
+  // and stays where it was made. UX-05 (0.0.9): while no run goes on, an
+  // already-completed plan leaves the end of the conversation — the card it
+  // drew stays in the history, folded, with its data intact.
   const latestRunId = stream?.runId ?? messageList.findLast((entry) => entry.role === 'assistant')?.runId ?? null;
   const follows = (plan: PlanDTO) => (plan.state === 'active' || plan.state === 'closed') && plan.lastRunId !== null;
-  const atTail = (plan: PlanDTO) => follows(plan) && ((plan.state === 'active' && openTasks(plan) > 0) || plan.lastRunId === latestRunId);
+  const planDone = (plan: PlanDTO) => plan.tasks.length > 0 && plan.tasks.every((task) => task.status === 'completed');
+  // UX-05 (0.0.9): a completed plan that no longer sits at the end of the
+  // conversation while nothing is running. One drawn inside its own run's
+  // message is history and is never touched. The person can bring it back.
+  const [planChoice, setPlanChoice] = useState<Record<string, boolean>>({});
+  const atTail = (plan: PlanDTO) =>
+    follows(plan) &&
+    ((plan.state === 'active' && openTasks(plan) > 0) ||
+      (plan.lastRunId === latestRunId && !(stream === null && planDone(plan))));
   const tailPlans = messages === null ? [] : plans.filter(atTail);
   const endingIn = (runId: string) => plans.filter((plan) => follows(plan) && !atTail(plan) && plan.lastRunId === runId);
   const plansOf = (runId: string) => plans.filter((plan) => !follows(plan) && plan.anchor.runId === runId);
+  // A completed plan that left the end of the conversation is history: its
+  // card stays inside the message of the run that last touched it (as it was
+  // before), and a discreet option brings it back (UX-05).
+  const endedHidden =
+    stream === null && messages !== null
+      ? plans.filter((plan) => !atTail(plan) && planDone(plan) && planChoice[plan.id] !== true)
+      : [];
   // Only when the conversation is at rest and the person has not started saying something else.
   const last = messageList.at(-1);
   const suggestions =
@@ -1504,10 +1746,15 @@ export function ChatView({
         )}
         <Icon name="chevD" size="xs" />
       </button>
-      {selected?.model.capabilities.includes('reasoning') && (
-        <button type="button" className="pill" disabled title={t('projectedReasoningHelp')}>
-          <Icon name="bulb" size="sm" /><span>{t('projectedReasoning')}</span>
-        </button>
+      {/* UX-02 (CAS 0.0.9): a compact reasoning selector beside the model one.
+          It lists only the levels this model really admits and hides itself
+          when the model offers no configurable reasoning. */}
+      {selected !== undefined && (
+        <ReasoningPill
+          model={selected.model}
+          choice={reasoningChoice}
+          onPick={pickReasoning}
+        />
       )}
       {contextData !== undefined && (
         <ContextPopover
@@ -1550,7 +1797,7 @@ export function ChatView({
             {messageList.map((message, index) =>
               message.role === 'user' ? (
                 <article key={message.id} className="msg msg-user" data-testid={`msg-${message.id}`}>
-                  <UserText text={message.text} />
+                  <UserText text={message.text} attachments={message.attachments ?? []} client={client} onOpenImage={(item) => setLightbox(item)} />
                   {cancellations
                     .filter((entry) => entry.triggerMessageId === message.id)
                     .map((entry) => (
@@ -1718,6 +1965,24 @@ export function ChatView({
               <PlanCard key={plan.id} plan={plan} facts={facts} />
             ))}
             {tailPlans.length > 0 && activityLine !== null && <div className="run-tail">{activityLine}</div>}
+            {/* UX-05: a plan that ended complete steps out of the way; its data
+                stays, and this discreet option brings its card back. */}
+            {endedHidden.length > 0 && (
+              <p className="plan-ended-row" data-testid="plan-ended">
+                <button
+                  type="button"
+                  className="suggestion"
+                  onClick={() => setPlanChoice((current) => {
+                    const next = { ...current };
+                    for (const plan of endedHidden) next[plan.id] = true;
+                    return next;
+                  })}
+                >
+                  <Icon name="tasks" size="sm" />
+                  <span>{t('e11p_show')}</span>
+                </button>
+              </p>
+            )}
           </div>
           {unconfirmedRun !== null && (
             <div className="chat-notice" role="status">
@@ -1966,7 +2231,7 @@ export function ChatView({
           {compact ? (
             // In a conversation: one line to write, and the choices underneath (E8).
             <>
-              <div className="cmp compact" data-testid="chat-composer">
+              <div className="cmp compact" data-testid="chat-composer" ref={shellRef}>
             <label className="sr" htmlFor="cmp-input">
               {t('message')}
             </label>
@@ -1982,8 +2247,34 @@ export function ChatView({
               disabled={client === null}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={onComposerKeyDown}
+              onPaste={onComposerPaste}
+              onDragOver={onComposerDragOver}
+              onDragLeave={onComposerDragLeave}
+              onDrop={onComposerDrop}
             />
-                <button type="button" className="ib sm cmp-add" data-testid="cmp-add" disabled title={t('projectedAttach')} aria-label={t('projectedAttach')}>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  className="sr"
+                  data-testid="cmp-add-input"
+                  aria-hidden="true"
+                  tabIndex={-1}
+                  onChange={(event) => {
+                    const files = Array.from(event.target.files ?? []);
+                    event.target.value = '';
+                    void stageFiles(files, 'files');
+                  }}
+                />
+                <button
+                  type="button"
+                  className="ib sm cmp-add"
+                  data-testid="cmp-add"
+                  disabled={client === null || attachBusy}
+                  title={t('projectedAttach')}
+                  aria-label={t('projectedAttach')}
+                  onClick={() => fileInputRef.current?.click()}
+                >
                   <Icon name="plus" />
                 </button>
               {/* Mic always sits immediately left of send/stop (Claude parity);
@@ -2007,7 +2298,7 @@ export function ChatView({
               ) : (
                 <button
                   type="button"
-                  className={`send${draft.trim() === '' ? '' : ' ready'}`}
+                  className={`send${canSend ? ' ready' : ''}`}
                   data-testid="cmp-send"
                   data-icon-kind="return"
                   aria-label={t('send')}
@@ -2019,13 +2310,23 @@ export function ChatView({
                 </button>
               )}
               </div>
+              <AttachmentChips client={client} items={staged} onRemove={removeStaged} onOpenImage={(item) => setLightbox(item)} />
+              {attachError !== null && (
+                <p className="cmp-atts-error" role="alert" data-testid="cmp-atts-error">
+                  <Icon name="alert" size="xs" />
+                  <span className="grow">{attachError}</span>
+                  <button type="button" className="ib sm" aria-label={t('delete')} title={t('delete')} onClick={() => setAttachError(null)}>
+                    <Icon name="x" size="xs" />
+                  </button>
+                </p>
+              )}
               <div className="cmp-under in-thread">
                 {pills}
               </div>
             </>
           ) : (
             <>
-            <div className="cmp" data-testid="chat-composer">
+            <div className="cmp" data-testid="chat-composer" ref={shellRef}>
             <label className="sr" htmlFor="cmp-input">
               {t('message')}
             </label>
@@ -2041,9 +2342,35 @@ export function ChatView({
               disabled={client === null}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={onComposerKeyDown}
+              onPaste={onComposerPaste}
+              onDragOver={onComposerDragOver}
+              onDragLeave={onComposerDragLeave}
+              onDrop={onComposerDrop}
             />
               <div className="cmp-bar">
-                <button type="button" className="ib sm cmp-add" data-testid="cmp-add" disabled title={t('projectedAttach')} aria-label={t('projectedAttach')}>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  className="sr"
+                  data-testid="cmp-add-input"
+                  aria-hidden="true"
+                  tabIndex={-1}
+                  onChange={(event) => {
+                    const files = Array.from(event.target.files ?? []);
+                    event.target.value = '';
+                    void stageFiles(files, 'files');
+                  }}
+                />
+                <button
+                  type="button"
+                  className="ib sm cmp-add"
+                  data-testid="cmp-add"
+                  disabled={client === null || attachBusy}
+                  title={t('projectedAttach')}
+                  aria-label={t('projectedAttach')}
+                  onClick={() => fileInputRef.current?.click()}
+                >
                   <Icon name="plus" />
                 </button>
                 <button type="button" className="ib sm" disabled title={t('projectedTools')} aria-label={t('projectedTools')}>
@@ -2069,7 +2396,7 @@ export function ChatView({
               ) : (
                 <button
                   type="button"
-                  className={`send${draft.trim() === '' ? '' : ' ready'}`}
+                  className={`send${canSend ? ' ready' : ''}`}
                   data-testid="cmp-send"
                   data-icon-kind="up"
                   aria-label={t('send')}
@@ -2082,6 +2409,16 @@ export function ChatView({
               )}
               </div>
             </div>
+            <AttachmentChips client={client} items={staged} onRemove={removeStaged} onOpenImage={(item) => setLightbox(item)} />
+            {attachError !== null && (
+              <p className="cmp-atts-error" role="alert" data-testid="cmp-atts-error">
+                <Icon name="alert" size="xs" />
+                <span className="grow">{attachError}</span>
+                <button type="button" className="ib sm" aria-label={t('delete')} title={t('delete')} onClick={() => setAttachError(null)}>
+                  <Icon name="x" size="xs" />
+                </button>
+              </p>
+            )}
             <div className="cmp-under">
               {pills}
             </div>
@@ -2097,6 +2434,7 @@ export function ChatView({
         ariaLabel={t('model')}
         onClose={() => setModelMenuAnchor(null)}
       />
+      {lightbox !== null && <ImageLightbox client={client} attachment={lightbox} onClose={() => setLightbox(null)} />}
     </div>
   );
   return draftView ? (
@@ -2109,4 +2447,71 @@ export function ChatView({
       {conversation}
     </Home>
   ) : conversation;
+}
+
+/**
+ * UX-02 (CAS 0.0.9): the compact reasoning selector of the composer. It
+ * offers only the levels the model really admits (MOD-01 keeps the choice
+ * within them) and hides itself when the model offers no configurable
+ * reasoning. Keyboard: the button opens the menu, which is the shared `Menu`.
+ */
+function ReasoningPill({
+  model,
+  choice,
+  onPick,
+}: {
+  readonly model: { readonly capabilities: readonly string[] };
+  readonly choice: string;
+  readonly onPick: (level: string) => void;
+}): ReactElement | null {
+  const { t } = useTranslation();
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const levels = reasoningLevels(model);
+  if (levels.length === 0) return null;
+  const current = (levels as readonly string[]).includes(choice) ? choice : '';
+  const label = current === '' ? t('reasoningDefault') : t(`reasoningEffort${current.charAt(0).toUpperCase()}${current.slice(1)}`);
+  const entries: MenuEntry[] = [
+    { kind: 'header', id: 'reasoning', label: t('reasoningEffort') },
+    { id: 'default', label: t('reasoningDefault'), checked: current === '', onSelect: () => onPick('') },
+    ...levels.map((level): MenuEntry => ({
+      id: level,
+      label: t(`reasoningEffort${level.charAt(0).toUpperCase()}${level.slice(1)}`),
+      checked: level === current,
+      onSelect: () => onPick(level),
+    })),
+  ];
+  return (
+    <>
+      <button
+        type="button"
+        className="pill cmp-reasoning"
+        data-testid="cmp-reasoning"
+        aria-haspopup="menu"
+        aria-expanded={anchor !== null}
+        aria-label={t('reasoningAria', { level: label })}
+        title={t('reasoningAria', { level: label })}
+        onClick={(event) => setAnchor(event.currentTarget)}
+      >
+        <Icon name="bulb" size="sm" />
+        <span className="pl">{label}</span>
+        <Icon name="chevD" size="xs" />
+      </button>
+      <Menu anchorEl={anchor} entries={entries} width={220} ariaLabel={t('reasoningEffort')} onClose={() => setAnchor(null)} />
+    </>
+  );
+}
+
+/**
+ * The effort levels one model really admits (MOD-01). Only a kind whose API
+ * is known to accept an effort parameter offers levels; a model without the
+ * `reasoning` capability never does. Until a kind's effort shape is settled
+ * here, the honest answer is no levels, so the selector stays out (UX-02:
+ * hidden when the model admits no configurable reasoning).
+ */
+function reasoningLevels(model: { readonly capabilities: readonly string[] }): readonly ReasoningEffort[] {
+  if (!model.capabilities.includes('reasoning')) return [];
+  // Honest by default: no kind is claimed to accept effort parameters until
+  // its API shape is verified (MOD-01), so nothing is offered that the
+  // runtime would drop.
+  return [];
 }
