@@ -2,6 +2,20 @@
 
 Versiones de la aplicación de escritorio (`apps/desktop/package.json`). Los paquetes internos del monorepo no se publican y no se versionan con ella.
 
+## 0.0.7 — composer refinado y plan de tareas dinámico (candidato, 2026-12-13)
+
+Sin publicar y sin firma. Sin migraciones nuevas. Desarrollado por CAS (primera pasada del composer) y Claude (corrección visual y plan de tareas). Sin verificación por un agente distinto.
+
+### Composer
+
+- Los dos composers se corrigieron por comparación visual con Claude Code Desktop: iconos y texto legibles, selectores debajo de la caja en bienvenida y repartidos a izquierda y derecha en la conversación (`DESIGN-SYSTEM.md` §20.1).
+- Envío siempre visible: atenuado sin texto y sobre fondo de acento al escribir, con flecha arriba en bienvenida y de retorno en la conversación. Micrófono a la izquierda del envío y cuadrado de detención pequeño.
+
+### Plan de tareas
+
+- El plan de trabajo activo ya no queda atrás: acompaña la ejecución, debajo de lo último que hizo el agente y encima del indicador de actividad (`DESIGN-SYSTEM.md` §20.2).
+- El plan se actualiza en el mismo elemento, conserva si estaba contraído y no baja a quien subió a leer. Es un cambio de presentación: el runtime de planificación no cambia.
+
 ## 0.0.6 — consolidación del desarrollo autónomo (candidato, 2026-12-13)
 
 Sin publicar y sin firma. Verificado por un agente distinto, solo en los cambios de 0.0.6 (`ENTREGA-CANDIDATO-0.0.6.md`). Migración 0028 (confianza por carpeta).

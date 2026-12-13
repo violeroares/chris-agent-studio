@@ -726,6 +726,8 @@ Cada llamada guarda `textOffset`: la longitud de la respuesta cuando el modelo l
 
 ## ADR-106 — Ajustes visuales de 0.0.6 según Claude Code Desktop
 
+> **0.0.7:** las medidas del composer las sustituye `DESIGN-SYSTEM.md` §20.1, y la ubicación del plan de trabajo está en §20.2.
+
 **Decisión.** El encabezado lleva línea inferior de 1 px solo con el panel derecho en su borde; el separador vertical es el del redimensionador, también de 1 px. Sin texto, el botón de enviar no se ve y conserva su sitio; con texto es una flecha de retorno sin fondo; mientras corre, un cuadrado pequeño sin bloque. La flecha no está en Icon System 1.0.0: es un glifo local (`ReturnArrow.tsx`) hasta que el sistema de diseño la incorpore. En la actividad de herramientas, solo se recorta el texto del comando; hay filtros de creaciones, ediciones y comandos y las búsquedas muestran qué se buscó. El grupo «Conversaciones» no se dibuja vacío. La columna del composer de bienvenida mide 880 px para que quepan los cuatro nombres.
 
 **Consecuencias.** `docs/diseno/` no se modificó: estas reglas quedan aquí hasta que el hilo de diseño las recoja.

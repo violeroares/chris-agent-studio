@@ -65,7 +65,7 @@ function ComposerSoon({ placeholder }: { placeholder: string }) {
           <span>{t('projectedModel')}</span>
           <Icon name="chevD" size="xs" />
         </button>
-        <button type="button" className="send send-none" aria-label={t('send')} disabled>
+        <button type="button" className="send" aria-label={t('send')} disabled>
           <Icon name="up" />
         </button>
       </div>

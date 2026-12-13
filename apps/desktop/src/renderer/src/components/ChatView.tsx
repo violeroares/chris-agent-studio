@@ -59,7 +59,7 @@ import { suggestionsFor } from '../suggestions';
 import { usePlans } from './plan/data';
 import { PlanCard } from './plan/PlanCard';
 import { PlanIndicator } from './plan/PlanIndicator';
-import type { RunFacts } from './plan/status';
+import { openTasks, type RunFacts } from './plan/status';
 import { MessageQueue, useMessageQueue, type QueuedMessage } from './message-queue';
 import { ConversationTools, type ConversationToolsProps } from './WorkspaceControls';
 import { AssignmentPills } from './workspace/composer';
@@ -1393,7 +1393,15 @@ export function ChatView({
     ]),
     failed: new Set(failures.map((entry) => entry.runId)),
   };
-  const plansOf = (runId: string) => plans.filter((plan) => plan.anchor.runId === runId);
+  // A plan in force follows the work: at the end of the conversation while something is left to do, and at
+  // the end of the run that last changed it once there is not. One that was replaced or dropped is history
+  // and stays where it was made.
+  const latestRunId = stream?.runId ?? messageList.findLast((entry) => entry.role === 'assistant')?.runId ?? null;
+  const follows = (plan: PlanDTO) => (plan.state === 'active' || plan.state === 'closed') && plan.lastRunId !== null;
+  const atTail = (plan: PlanDTO) => follows(plan) && ((plan.state === 'active' && openTasks(plan) > 0) || plan.lastRunId === latestRunId);
+  const tailPlans = messages === null ? [] : plans.filter(atTail);
+  const endingIn = (runId: string) => plans.filter((plan) => follows(plan) && !atTail(plan) && plan.lastRunId === runId);
+  const plansOf = (runId: string) => plans.filter((plan) => !follows(plan) && plan.anchor.runId === runId);
   // Only when the conversation is at rest and the person has not started saying something else.
   const last = messageList.at(-1);
   const suggestions =
@@ -1422,13 +1430,44 @@ export function ChatView({
   const livePlans = stream === null ? [] : stretchesOf(stream.runId, plansOf(stream.runId), (plan) => plan.createdAt).rest;
   const drawnRuns = new Set([...messageList.flatMap((entry) => (entry.runId === null ? [] : [entry.runId])), ...(stream === null ? [] : [stream.runId])]);
   // Runs that left operations or a plan and no message of their own.
-  const bareRuns = [...new Set([...callsByRun.keys(), ...plans.flatMap((plan) => (plan.anchor.runId === null ? [] : [plan.anchor.runId]))])].filter(
-    (runId) => !drawnRuns.has(runId),
-  );
-  const unplaced = messages === null ? [] : plans.filter((plan) => plan.anchor.runId === null);
+  const planRuns = plans.flatMap((plan) => {
+    const runId = !follows(plan) ? plan.anchor.runId : atTail(plan) ? null : plan.lastRunId;
+    return runId === null ? [] : [runId];
+  });
+  const bareRuns = [...new Set([...callsByRun.keys(), ...planRuns])].filter((runId) => !drawnRuns.has(runId));
+  const unplaced = messages === null ? [] : plans.filter((plan) => !follows(plan) && plan.anchor.runId === null);
+
+  // What the run is doing right now. It closes the live answer, or goes under the plan when there is one.
+  const activityLine =
+    stream === null ? null : (
+      <>
+        <RunStatus
+          line={runStatusLine({
+            cancelling: phase === 'cancelling',
+            calls: callsByRun.get(stream.runId) ?? [],
+            compacting,
+            activity,
+            reasoning: reasoningNow,
+            loadingModel,
+          })}
+          tokens={Math.round((stream.text.length + stream.reasoning.length) / 4)}
+          operations={(callsByRun.get(stream.runId) ?? []).length}
+          startedAt={startedAt}
+        />
+        {stream.text === '' && stream.reasoning === '' && !callsByRun.has(stream.runId) && plansOf(stream.runId).length === 0 && (
+          <div className="gen-live" role="status">
+            <span className="spin" aria-hidden="true" />
+            {streamProviderName !== undefined
+              ? t('waitingFirstResponse', { provider: streamProviderName })
+              : t('generating')}
+          </div>
+        )}
+      </>
+    );
 
   const draftView = thread === null;
-  const compact = messageList.length > 0 || stream !== null;
+  // The conversation composer is compact once it has content; the welcome composer is always the tall one.
+  const compact = thread !== null && (messageList.length > 0 || stream !== null);
   const pills = (
     <>
       <AssignmentPills
@@ -1565,6 +1604,8 @@ export function ChatView({
                   )}
                   {/* The calls of a run go between the pieces of text they happened between. */}
                   <TimelineBody text={message.text} {...placedIn(message)} facts={facts} />
+                  {message.runId !== null && stream?.runId !== message.runId && messageList.findLast((other) => other.runId === message.runId)?.id === message.id &&
+                    endingIn(message.runId).map((plan) => <PlanCard key={plan.id} plan={plan} facts={facts} />)}
                   {/* Once, at the end of the answer: what it created or changed. */}
                   {message.runId !== null && stream?.runId !== message.runId && messageList.findLast((other) => other.runId === message.runId)?.id === message.id && (
                     <FileChanges calls={callsByRun.get(message.runId) ?? []} />
@@ -1651,6 +1692,9 @@ export function ChatView({
             {bareRuns.map((runId) => (
               <article key={runId} className="msg msg-assistant" data-testid={`tool-only-${runId}`}>
                 <TimelineBody text="" calls={callsByRun.get(runId) ?? []} plans={plansOf(runId)} facts={facts} />
+                {endingIn(runId).map((plan) => (
+                  <PlanCard key={plan.id} plan={plan} facts={facts} />
+                ))}
               </article>
             ))}
             {unplaced.map((plan) => (
@@ -1665,29 +1709,14 @@ export function ChatView({
               >
                 {stream.reasoning !== '' && <ReasoningFold text={stream.reasoning} live />}
                 <TimelineBody text={stream.text} calls={liveCalls} plans={livePlans} facts={facts} />
-                <RunStatus
-                  line={runStatusLine({
-                    cancelling: phase === 'cancelling',
-                    calls: callsByRun.get(stream.runId) ?? [],
-                    compacting,
-                    activity,
-                    reasoning: reasoningNow,
-                    loadingModel,
-                  })}
-                  tokens={Math.round((stream.text.length + stream.reasoning.length) / 4)}
-                  operations={(callsByRun.get(stream.runId) ?? []).length}
-                  startedAt={startedAt}
-                />
-                {stream.text === '' && stream.reasoning === '' && !callsByRun.has(stream.runId) && plansOf(stream.runId).length === 0 && (
-                  <div className="gen-live" role="status">
-                    <span className="spin" aria-hidden="true" />
-                    {streamProviderName !== undefined
-                      ? t('waitingFirstResponse', { provider: streamProviderName })
-                      : t('generating')}
-                  </div>
-                )}
+                {tailPlans.length === 0 && activityLine}
               </article>
             )}
+            {/* One element whether a run is going or not: the plan in force is never drawn anew. */}
+            {tailPlans.map((plan) => (
+              <PlanCard key={plan.id} plan={plan} facts={facts} />
+            ))}
+            {tailPlans.length > 0 && activityLine !== null && <div className="run-tail">{activityLine}</div>}
           </div>
           {unconfirmedRun !== null && (
             <div className="chat-notice" role="status">
@@ -1907,7 +1936,7 @@ export function ChatView({
               </button>
             </div>
           )}
-          <PlanIndicator plans={plans} facts={facts} scrollRoot={scrollRef} drawn={`${String(messageList.length)}:${stream?.runId ?? ''}`} />
+          <PlanIndicator plans={plans} facts={facts} scrollRoot={scrollRef} drawn={`${String(messageList.length)}:${stream?.runId ?? ''}:${plans.map((plan) => plan.lastRunId ?? '').join()}`} />
           <MessageQueue
             items={queuedMessages}
             canSend={(phase === 'idle' || phase === 'streaming') && unconfirmedRun === null && selected !== undefined && client !== null}
@@ -1948,9 +1977,15 @@ export function ChatView({
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={onComposerKeyDown}
             />
-                <button type="button" className="ib sm cmp-add" disabled title={t('projectedAttach')} aria-label={t('projectedAttach')}>
+                <button type="button" className="ib sm cmp-add" data-testid="cmp-add" disabled title={t('projectedAttach')} aria-label={t('projectedAttach')}>
                   <Icon name="plus" />
                 </button>
+              {/* Mic always sits immediately left of send/stop (Claude parity);
+               * flex `order` keeps the DOM stable while the control shown
+               * changes between send and stop. */}
+              <button type="button" className="ib sm cmp-mic" data-testid="cmp-mic" disabled title={t('projectedDictation')} aria-label={t('projectedDictation')}>
+                <Icon name="mic" />
+              </button>
               {streaming ? (
                 <button
                   type="button"
@@ -1966,8 +2001,9 @@ export function ChatView({
               ) : (
                 <button
                   type="button"
-                  className={draft.trim() === '' ? 'send send-none' : 'send'}
+                  className={`send${draft.trim() === '' ? '' : ' ready'}`}
                   data-testid="cmp-send"
+                  data-icon-kind="return"
                   aria-label={t('send')}
                   title={t('send')}
                   disabled={!canSend}
@@ -1976,15 +2012,13 @@ export function ChatView({
                   <ReturnArrow />
                 </button>
               )}
-              <button type="button" className="ib sm" disabled title={t('projectedDictation')} aria-label={t('projectedDictation')}>
-                <Icon name="mic" />
-              </button>
               </div>
-              <div className="cmp-under">
+              <div className="cmp-under in-thread">
                 {pills}
               </div>
             </>
           ) : (
+            <>
             <div className="cmp" data-testid="chat-composer">
             <label className="sr" htmlFor="cmp-input">
               {t('message')}
@@ -2003,15 +2037,15 @@ export function ChatView({
               onKeyDown={onComposerKeyDown}
             />
               <div className="cmp-bar">
-                <button type="button" className="ib sm" disabled title={t('projectedAttach')} aria-label={t('projectedAttach')}>
-                  <Icon name="clip" />
+                <button type="button" className="ib sm cmp-add" data-testid="cmp-add" disabled title={t('projectedAttach')} aria-label={t('projectedAttach')}>
+                  <Icon name="plus" />
                 </button>
                 <button type="button" className="ib sm" disabled title={t('projectedTools')} aria-label={t('projectedTools')}>
                   <Icon name="tools" />
                 </button>
-                {pills}
                 <span className="grow" />
-              <button type="button" className="ib sm" disabled title={t('projectedDictation')} aria-label={t('projectedDictation')}>
+              {/* Mic always sits immediately left of send/stop (Claude parity). */}
+              <button type="button" className="ib sm" data-testid="cmp-mic" disabled title={t('projectedDictation')} aria-label={t('projectedDictation')}>
                 <Icon name="mic" />
               </button>
               {streaming ? (
@@ -2029,18 +2063,23 @@ export function ChatView({
               ) : (
                 <button
                   type="button"
-                  className={draft.trim() === '' ? 'send send-none' : 'send'}
+                  className={`send${draft.trim() === '' ? '' : ' ready'}`}
                   data-testid="cmp-send"
+                  data-icon-kind="up"
                   aria-label={t('send')}
                   title={t('send')}
                   disabled={!canSend}
                   onClick={() => void send()}
                 >
-                  <ReturnArrow />
+                  <Icon name="up" />
                 </button>
               )}
               </div>
             </div>
+            <div className="cmp-under">
+              {pills}
+            </div>
+            </>
           )}
           {!compact && <p className="dock-note">{t('dockNote')}</p>}
         </div>

@@ -196,3 +196,9 @@ Incorporar opciones seleccionables debajo de las respuestas del agente, similare
 | Git habitual que aún pregunta | `restore`, `reset`, `rebase`, `push`, los borrados y renombrados, y volver a ejecutar un script propio |
 | Flecha de retorno en Icon System y reglas de ADR-106 en `docs/diseno/` | Hoy es un glifo local |
 | Texto del diálogo de confianza | En voseo, como se dictó; el resto de la interfaz usa español neutro |
+
+## Pendiente al cerrar 0.0.7
+
+| Elemento | Nota |
+|---|---|
+| Aviso «Generación detenida» duplicado | Mejora menor. Al detener, aparece en la respuesta y otra vez debajo del plan |

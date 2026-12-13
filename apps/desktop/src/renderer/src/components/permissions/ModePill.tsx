@@ -38,6 +38,7 @@ export function ModePill({ client, projectId, agentId }: { client: WorkspaceClie
       >
         <Icon name="shield" size="sm" />
         <span className="pl">{label}</span>
+        <Icon name="chevD" size="xs" />
       </button>
       <Menu anchorEl={anchor} entries={entries} width={340} ariaLabel={t('perm_mode')} onClose={() => setAnchor(null)} />
     </>

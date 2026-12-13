@@ -31,6 +31,19 @@
   /* Claude Code Desktop density (E8): interface text and rows. */
   --fs-ui: 14px;
   --fs-meta: 12.5px;
+  /* Composer scale, measured on Claude Code Desktop screenshots (DESIGN-SYSTEM.md §20.1).
+   * Icon sizes are the SVG box; the official glyphs draw about 60-70 % of it, so the
+   * box is chosen for the visible drawing. Do not shrink these to look compact. */
+  --cmp-fs-input: 15px;
+  --cmp-fs-select: 14px;
+  --cmp-ic: 21px;
+  --cmp-ic-pill: 19px;
+  --cmp-ic-chev: 20px;
+  --cmp-ic-return: 20px;
+  --cmp-btn: 28px;
+  --cmp-btn-r: 8px;
+  --cmp-stop: 12px;
+  --cmp-stop-r: 3px;
   --r-sm: 6px;
   --r-md: 10px;
   --r-lg: 14px;
@@ -3180,7 +3193,7 @@ html[data-motion='reduced'] .cursor::after {
 }
 
 .cmp:focus-within {
-  border-color: var(--ink3);
+  border-color: color-mix(in srgb, var(--ink3) 45%, var(--line));
 }
 
 .cmp-input {
@@ -3188,24 +3201,58 @@ html[data-motion='reduced'] .cursor::after {
   border: 0;
   background: transparent;
   resize: none;
-  padding: 16px 18px 6px;
+  padding: 13px 16px 0;
   font-family: var(--f-response);
-  font-size: 15px;
+  /* Claude Code Desktop parity: typed text and placeholder. */
+  font-size: var(--cmp-fs-input);
   line-height: 1.55;
   min-height: 56px;
   max-height: 240px;
   outline: none;
+  color: var(--ink);
 }
 
 .cmp-input::placeholder {
-  color: var(--ink3);
+  /* A readable secondary tone, never a barely visible one. */
+  color: var(--ink2);
 }
 
 .cmp-bar {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 6px 10px 10px 10px;
+  padding: 4px 6px 8px;
+}
+
+/* Composer icons: the visible drawing matches the reference, in full ink. */
+.cmp .ib .ic {
+  width: var(--cmp-ic);
+  height: var(--cmp-ic);
+  stroke-width: 1.75;
+}
+
+.cmp .pill .ic,
+.cmp-under .pill .ic {
+  width: var(--cmp-ic-pill);
+  height: var(--cmp-ic-pill);
+  stroke-width: 1.9;
+}
+
+/* The chevron draws only 10 of 24 units: a larger box, pulled in so it takes no extra room. */
+.cmp-under .pill .ic.xs {
+  width: var(--cmp-ic-chev);
+  height: var(--cmp-ic-chev);
+  margin: 0 -5px;
+}
+
+/* Attach, tools and dictation are not available yet: still dimmed, but readable. */
+.cmp .ib {
+  color: var(--ink);
+}
+
+.cmp .ib[disabled] {
+  opacity: 0.8;
+  cursor: default;
 }
 
 .cmp-phase {
@@ -3262,23 +3309,12 @@ html[data-motion='reduced'] .cursor::after {
   color: var(--ink2);
 }
 
-.cmp-bar .pill {
-  height: 36px;
-  padding: 0 11px;
-  font-size: 13px;
-  gap: 7px;
-  /* Natural width first: the bar gives up only the space it truly lacks, so
-     project, agent, permission mode and model names truncate only when needed. */
-  flex: 0 1 auto;
-  min-width: 0;
-}
-
 .cmp {
   container-type: inline-size;
 }
 
 @container (max-width: 310px) {
-  .cmp-bar .pill .pl {
+  .cmp-under .pill .pl {
     display: none;
   }
 }
@@ -3293,11 +3329,10 @@ html[data-motion='reduced'] .cursor::after {
   background: none;
 }
 
-/* Welcome screen: the composer holds the four context names (project, agent, permission mode and
-   model) in one bar, so its column is a little wider than the conversation's; they truncate only
-   when the window truly has no room. */
+/* Welcome screen: narrower than the conversation column, as in the reference; the context
+   selectors sit under the box. */
 .chat-draft .composer-dock .dock-col {
-  max-width: 880px;
+  max-width: 660px;
 }
 
 .chat-draft .cmp-bar {
@@ -3381,42 +3416,96 @@ html[data-motion='reduced'] .cursor::after {
   }
 }
 
-/* Send/stop button (prototype 249-252 + 478-479). */
+/* Send/stop button (Claude Code Desktop parity): 28 × 28 px surface, 8 px
+ * radius, 16 px glyph. Empty draft: the icon stays visible in a muted tone
+ * without a solid background (like Claude's disabled send). With text: a
+ * solid rounded button in the primary action color and a contrasting icon.
+ * The stop control is the bare 12 px rounded square, on a 28 × 28 px
+ * surface, without any solid container around it. */
 .send {
-  width: 38px;
-  height: 38px;
-  border-radius: 8px;
-  color: var(--ink);
+  width: var(--cmp-btn);
+  height: var(--cmp-btn);
+  border-radius: var(--cmp-btn-r);
   display: grid;
   place-items: center;
   flex: none;
+  padding: 0;
+  color: var(--ink3);
+  background: transparent;
   transition:
-    opacity var(--t-fast),
+    background var(--t-fast),
+    color var(--t-fast),
     transform var(--t-fast);
 }
 
 .send:hover:not([disabled]) {
-  background: var(--hover);
+  color: var(--ink2);
 }
 
 .send:active:not([disabled]) {
   transform: scale(0.96);
 }
 
+/* Disabled (no text yet, or nothing to send): visible, muted, no solid fill. */
 .send[disabled] {
-  opacity: 0.35;
   cursor: default;
 }
 
-.send .ic {
-  width: 20px;
-  height: 20px;
+.send.ready {
+  /* Shorthand (not the longhand): the base rule transitions the `background`
+   * shorthand, and a longhand override does not retrigger it consistently. */
+  background: var(--acc);
+  /* Contrast per theme: white glyph on the light-theme accent, dark on dark
+   * (both tokens are defined by the @cas/ui palette per scheme). */
+  color: var(--on-acc);
 }
 
-/* Nothing to send: the button is gone, its place stays, so the bar never jumps. */
-.send.send-none {
-  visibility: hidden;
+.send.ready:hover:not([disabled]) {
+  background: var(--acc);
+  filter: brightness(1.06);
 }
+
+/* Stop: the interactive surface stays 28 × 28 while the square is 12 × 12. */
+.send.stop {
+  background: transparent;
+  color: var(--ink);
+}
+
+.send.stop:hover:not([disabled]) {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.send .ic {
+  width: var(--cmp-ic);
+  height: var(--cmp-ic);
+  stroke-width: 1.75;
+}
+
+/* The return arrow fills more of its box than the up arrow. */
+.send[data-icon-kind='return'] .ic {
+  width: var(--cmp-ic-return);
+  height: var(--cmp-ic-return);
+}
+
+/* The stop square: 12 × 12 px visible with a 3 px radius, whatever the
+ * zoom. The glyph is rendered at 24 CSS px (1 viewBox unit = 1 px) and the
+ * rect geometry is restated in px (SVG2 geometry properties), so the square
+ * lands exactly on the required measure regardless of the official
+ * 10-unit construction. */
+.send.stop .ic {
+  width: 24px;
+  height: 24px;
+}
+
+.send.stop .ic rect {
+  x: 6px;
+  y: 6px;
+  width: var(--cmp-stop);
+  height: var(--cmp-stop);
+  rx: var(--cmp-stop-r);
+}
+
 
 /* Error card (V2.4 `.card`/`.errc`, prototype 306-307 + 4127-4128): alert
  * surface with icon, provider-prefixed title, mono code tag and actions. */
@@ -3882,6 +3971,8 @@ html[data-motion='reduced'] .dot.run {
 .sb-sec { font-size: var(--fs-meta); }
 .msg { margin: 16px 0; }
 .msg.msg-user { margin-bottom: 4px; }
+/* The activity line of the run going on, under the plan it is following. */
+.run-tail { display: flex; flex-direction: column; gap: 6px; margin: 0 0 16px; }
 
 /* E9: back to the end of the conversation, when there is something below. */
 .composer-dock .dock-col { position: relative; }
