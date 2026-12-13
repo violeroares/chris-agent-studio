@@ -9,6 +9,7 @@ import {
 import type { SqlDriver } from './driver';
 import { withTransaction } from './transaction';
 import { escapeLike, toIso } from './row-helpers';
+import { PlanRepository } from './plan-repository';
 import { checkpointWal, compactSearchIndex, purgeConversation, type PurgeChoices } from './conversation-purge';
 
 interface ThreadRow {
@@ -158,7 +159,8 @@ export class ThreadRepository {
         agentId: source.agentId ?? null,
       });
       this.driver.run('UPDATE threads SET parent_thread_id = ? WHERE id = ?', [threadId, fork.id]);
-      for (const row of rows.slice(0, input.include ? at + 1 : at)) {
+      const copied = rows.slice(0, input.include ? at + 1 : at);
+      for (const row of copied) {
         const id = newEntityId('msg');
         this.driver.run(
           `INSERT INTO messages (id, thread_id, role, content_json, model_ref_json, run_id,
@@ -168,6 +170,7 @@ export class ThreadRepository {
           [id, fork.id, row.id],
         );
       }
+      new PlanRepository(this.driver).copy(threadId, fork.id, copied.length, () => newEntityId('pln'));
       return this.require(fork.id);
     });
   }

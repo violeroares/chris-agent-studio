@@ -84,6 +84,44 @@ export class PlanRepository {
       });
   }
 
+  /**
+   * The plans a fork takes with it: what each one was after the first `messages` messages of the
+   * conversation, under new ids and with the scope of every text kept (ADR-092).
+   */
+  copy(fromThreadId: string, toThreadId: string, messages: number, newId: () => string): void {
+    const rows = this.driver.all<{ role: string; run_id: string | null; created_at: number }>(
+      'SELECT role, run_id, created_at FROM messages WHERE thread_id = ? ORDER BY created_at, rowid',
+      [fromThreadId],
+    );
+    // A run whose answer is copied comes whole; one whose answer is left behind does not come.
+    const answers = (part: typeof rows) => new Set(part.filter((row) => row.role !== 'user').map((row) => row.run_id));
+    const answered = answers(rows.slice(0, messages));
+    const left = answers(rows.slice(messages));
+    const until = rows[messages]?.created_at ?? Number.POSITIVE_INFINITY;
+    const included = (event: PlanEvent) => answered.has(event.runId) && event.runId !== null ? true : !(event.runId !== null && left.has(event.runId)) && event.at < until;
+    for (const plan of this.list(fromThreadId)) {
+      const events = plan.events.filter(included);
+      const last = events.at(-1);
+      if (last === undefined) continue;
+      const whole = events.length === plan.events.length;
+      let state: PlanState = 'active';
+      for (const event of events) if (event.change.kind === 'state') state = event.change.state;
+      this.save(
+        {
+          ...plan,
+          id: newId(),
+          threadId: toThreadId,
+          originPlanId: plan.id,
+          lastRunId: last.runId,
+          state: whole ? plan.state : state,
+          version: whole ? plan.version : new Set(events.map((event) => event.toolCallId ?? String(event.at))).size,
+          updatedAt: last.at,
+        },
+        events,
+      );
+    }
+  }
+
   save(record: PlanHeader, events: readonly PlanEvent[]): void {
     this.driver.run(
       `INSERT INTO plans (id, thread_id, number, state, anchor_run_id, anchor_offset, last_run_id, origin_plan_id, version, created_at, updated_at)
