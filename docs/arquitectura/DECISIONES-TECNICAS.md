@@ -564,6 +564,22 @@ Cada llamada guarda `textOffset`: la longitud de la respuesta cuando el modelo l
 
 **Contexto.** E12 (UX-22): una biblioteca real sin confundir archivos modificados con resultados, y sin editores simulados.
 
-**Decisión.** Tabla `artifacts` (migración 0021). Solo se crea un artefacto a propósito: herramienta `artifact.save` (sin permiso, no escribe archivos) o «Guardar como artefacto» en una respuesta. Tipos: documento, código y datos, siempre texto que se muestra y nunca se ejecuta. El proyecto se deriva de la conversación de origen; si esta se elimina, el artefacto queda sin vínculo. Mismo título en la misma conversación actualiza el artefacto.
+**Decisión.** Tabla `artifacts` (migración 0021). Solo se crea un artefacto a propósito: herramienta `artifact.save` (sin permiso, no escribe archivos) o «Guardar como artefacto» en una respuesta. Tipos: documento, código y datos, siempre texto que se muestra y nunca se ejecuta. El proyecto se deriva de la conversación de origen; si esta se elimina, el artefacto se desvincula y conserva el proyecto (ADR-091; hasta la migración 0024 quedaba enlazado a la conversación borrada). Mismo título en la misma conversación actualiza el artefacto.
 
 **Consecuencias.** Sin versiones, exportación a archivo, vista HTML aislada ni búsqueda global de artefactos (quedan en R10).
+
+## ADR-091 — Eliminación efectiva de conversaciones y administración de lo que queda (E11.1a)
+
+**Contexto.** Eliminar una conversación solo la ocultaba: el contenido seguía en la base, una escritura tardía podía añadirle más, y el título de un plan escrito en un proyecto podía llegar al modelo en otro. ADR-090 afirmaba que sus artefactos quedaban sin vínculo y no era así.
+
+**Decisión.**
+1. **Purga en una transacción.** Las filas que sostienen estados, fechas, consumo y registros de acceso se conservan y se vacían; las que solo son contenido se borran. El inventario por tabla y columna (`conversation-inventory.ts`) tiene una prueba que falla si aparece una columna sin clasificar.
+2. **Garantía en SQLite.** Disparadores descartan o vacían lo que se escriba después en una conversación eliminada, lo haga quien lo haga (0023, 0024). `secure_delete`, optimización del índice de memoria y checkpoint del WAL. No se promete borrado forense.
+3. **Procedencia del plan.** Cada título guarda dónde se escribió (0022). Si alguno no es visible en el ámbito actual, el plan no se lee ni se escribe; lo leído hace que el turno dependa de esas carpetas y grupos, también varios grupos (`toolGroups` en el resultado).
+4. **Lo que decide la persona.** Las memorias aprobadas y los puntos de restauración se conservan salvo que se pida otra cosa; las sugerencias, sus rechazos y el plan se van. Los artefactos quedan desvinculados en su proyecto.
+5. **Borrados anteriores.** No se limpian solos. Ajustes → Datos los cuenta y los limpia al confirmar, tras una copia verificada de la base y de los puntos que se eliminen (0026, `backups\pre-purge-…`). Si la copia falla no se borra nada.
+6. **Copias.** La copia previa a cualquier migración pendiente es general, sin lista. Ninguna copia caduca ni se borra sola.
+7. **Archivos pendientes.** Un punto eliminado cuyos archivos no se pueden borrar queda registrado (0025) y se reintenta al arrancar.
+8. **Rechazos.** Se guardan como HMAC con una clave del perfil (misma base): no hay texto, pero sigue siendo un derivado; pueden vaciarse.
+
+**Consecuencias.** Se conservan nombres de herramienta, códigos de error, rutas de carpeta, registros de acceso y la lista de operaciones de resultado desconocido (sin descripción: aparecen como «—»). Las bifurcaciones, los archivos del usuario, las copias anteriores, los rechazos sin procedencia conocida y lo ya enviado a un proveedor no se tocan.

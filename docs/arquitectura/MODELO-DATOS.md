@@ -132,6 +132,10 @@ Convenciones: `id TEXT PRIMARY KEY` (ULID con prefijo), `created_at`/`updated_at
 - Exportación del proyecto en ZIP: JSON de entidades + blobs + manifiesto de versión. Importación con validación de esquema.
 - Restauración: cierra conexiones, valida el archivo, conserva copia de la base actual y reinicia el Core Host.
 
+> **E11.1a (estado implementado).** Además de la copia diaria prevista arriba, que sigue pendiente, hoy existen: copia verificada de la base antes de **cualquier** migración pendiente (`studio.db.pre-XXXX`) y copia de base más puntos de restauración antes de una limpieza (`backups\pre-purge-…`, con `manifest.json`). Ambas se listan y eliminan en Ajustes → Datos; la recuperación es manual con la app cerrada.
+>
+> Migraciones: `0022` `thread_plans.origins_json`; `0023` disparadores contra escrituras en conversaciones eliminadas; `0024` `artifacts.project_id` y `memory_rejections.source_thread_id`; `0025` `pending_file_deletions`; `0026` `threads.purged_at` y `profile_keys`. Todas aditivas. Qué se borra y qué se conserva de una conversación: `packages/persistence/src/conversation-inventory.ts` y ADR-091.
+
 ## 7. Evolución
 
 - Cifrado completo de la base (SQLCipher) evaluado como opción para V1+, no antes: los secretos ya están cifrados aparte. **[PENDIENTE]**
