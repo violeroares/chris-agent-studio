@@ -17,6 +17,7 @@ import type { ThemePreference } from '../theme';
 import { Icon, type IconName } from './icons';
 import type { Route } from '../routes';
 import { SettingsRow } from './SettingsRow';
+import { DataPrivacy } from './DataPrivacy';
 import { ProjectedSettings } from './ProjectedSettings';
 import { ProvidersCategory, type ProvidersClient } from './ProvidersCategory';
 
@@ -602,8 +603,11 @@ export function SettingsModal({
                   onResetAppearance={onResetAppearance}
                 />
               ) : (
+                <>
+                {categoryId === 'data' && <DataPrivacy client={client} />}
                 <ProjectedSettings category={categoryId} language={language} onLanguage={onLanguage}
                   navigate={onNavigate} openDiagnostics={onOpenDiagnostics} />
+                </>
               )}
             </div>
           </div>

@@ -6,6 +6,7 @@ export const SETTINGS_CATEGORIES = [
   { id: 'providers', labelKey: 'providersAndModels', icon: 'cloud', group: 'available' },
   { id: 'lang', labelKey: 'setLanguage', icon: 'lang', group: 'available' },
   { id: 'keys', labelKey: 'setShortcuts', icon: 'keyboard', group: 'available' },
+  { id: 'data', labelKey: 'v24_setData', icon: 'download', group: 'available' },
   { id: 'general', labelKey: 'projectedGeneral', icon: 'sliders', group: 'projected' },
   { id: 'tray', labelKey: 'v24_setTray', icon: 'monitor', group: 'projected' },
   { id: 'engines', labelKey: 'projectedLocalEngines', icon: 'chip', group: 'projected' },
@@ -15,7 +16,6 @@ export const SETTINGS_CATEGORIES = [
   { id: 'security', labelKey: 'setSecurity', icon: 'shield', group: 'projected' },
   { id: 'notifications', labelKey: 'setNotifications', icon: 'bell', group: 'projected' },
   { id: 'storage', labelKey: 'setStorage', icon: 'disk', group: 'projected' },
-  { id: 'data', labelKey: 'v24_setData', icon: 'download', group: 'projected' },
   { id: 'updates', labelKey: 'setUpdates', icon: 'update', group: 'projected' },
   { id: 'diagnostics', labelKey: 'panelTabDiag', icon: 'pulse', group: 'projected' },
 ] as const satisfies ReadonlyArray<{

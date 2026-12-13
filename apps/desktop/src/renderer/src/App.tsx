@@ -21,6 +21,9 @@ import {
   THREADS_CREATE_METHOD,
   threadsAssignResultSchema,
   THREADS_DELETE_METHOD,
+  PRIVACY_DELETE_PREVIEW_METHOD,
+  privacyDeletePreviewSchema,
+  type PrivacyDeletePreview,
   THREADS_FORK_METHOD,
   PROFILE_GET_METHOD,
   profileResultSchema,
@@ -59,7 +62,7 @@ import { BottomPanel } from './components/BottomPanel';
 import { clearQueue } from './components/message-queue';
 import { ChatView, type DraftAssignment } from './components/ChatView';
 import { ConnectionError } from './components/ConnectionError';
-import { ConversationDialog } from './components/ConversationDialog';
+import { ConversationDialog, type DeleteChoices } from './components/ConversationDialog';
 import { ContextPanel } from './components/ContextPanel';
 import type { DetailKind } from './components/projected/ui';
 import type { ThreadAction } from './components/ConversationList';
@@ -259,6 +262,7 @@ export function App() {
   const rpVisible = rpOpen && (rpDockable || rpFullscreen);
   const centerRef = useRef<HTMLDivElement | null>(null);
   const [conversationDialog, setConversationDialog] = useState<'rename' | 'delete' | null>(null);
+  const [deletePreview, setDeletePreview] = useState<(PrivacyDeletePreview & { threadId: string }) | undefined>(undefined);
   const [actionError, setActionError] = useState<string | null>(null);
   // Asked when deleting is offered: the warning must not disappear with the conversation.
   const [uncertainCount, setUncertainCount] = useState({ threadId: '', count: 0 });
@@ -858,7 +862,7 @@ export function App() {
     };
   }, [client, searchModalOpen, searchModelRefs]);
 
-  const submitConversationAction = useCallback(async (title: string): Promise<void> => {
+  const submitConversationAction = useCallback(async (title: string, choices?: DeleteChoices): Promise<void> => {
     if (client === null || activeThread === null || conversationDialog === null) {
       throw new Error('Conversation action is unavailable');
     }
@@ -868,7 +872,7 @@ export function App() {
       );
     } else {
       threadsDeleteResultSchema.parse(
-        await client.request(THREADS_DELETE_METHOD, { threadId: activeThread.id }),
+        await client.request(THREADS_DELETE_METHOD, { threadId: activeThread.id, ...choices }),
       );
       clearQueue(activeThread.id);
       setActiveThreadId(null);
@@ -877,6 +881,20 @@ export function App() {
     setActionError(null);
     await refreshThreads();
   }, [activeThread, client, conversationDialog, refreshThreads]);
+
+  useEffect(() => {
+    if (client === null || conversationDialog !== 'delete' || activeThreadId === null) return undefined;
+    const previewed = activeThreadId;
+    void client.request(PRIVACY_DELETE_PREVIEW_METHOD, { threadId: previewed }).then(
+      (result) => {
+        const parsed = privacyDeletePreviewSchema.safeParse(result);
+        if (parsed.success) setDeletePreview({ threadId: previewed, ...parsed.data });
+      },
+      // Without it everything is kept, which is the default.
+      () => undefined,
+    );
+    return undefined;
+  }, [client, conversationDialog, activeThreadId]);
 
   useEffect(() => {
     if (client === null || conversationDialog !== 'delete' || activeThread === null) return undefined;
@@ -1812,6 +1830,7 @@ export function App() {
             title={activeThread.title}
             generating={conversationGenerating}
             uncertain={uncertainCount.threadId === activeThread.id ? uncertainCount.count : 0}
+            preview={deletePreview?.threadId === activeThread.id ? deletePreview : undefined}
             onClose={() => setConversationDialog(null)}
             onSubmit={submitConversationAction}
           />
