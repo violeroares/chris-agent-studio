@@ -1266,7 +1266,10 @@ export class ConversationRuntime {
     if (!preview.fits && (preview.fixedOverflow || !this.context.canCompact(run.threadId))) {
       throw this.context.overflowError(preview, modelRef.modelId);
     }
-    const startedAt = this.clock.now();
+    // The counter and the run's duration measure the time it was at work: what it had done is
+    // carried over and the pause is left out. After a restart its end is not known, so nothing is.
+    const worked = run.stopReason === 'app_restart' ? 0 : (run.durationMs ?? 0);
+    const startedAt = this.clock.now() - worked;
     // MOD-01 (CAS 0.0.9): a resumed run keeps the reasoning setting it had; a
     // new choice replaces it and is stored, so recovery keeps it too.
     if (reasoningSettings !== undefined && reasoningSettings !== null) {
@@ -1289,7 +1292,7 @@ export class ConversationRuntime {
       reasoning: '',
       usage: null,
       stopReason: null,
-      lastFlushAt: startedAt,
+      lastFlushAt: startedAt + worked,
       detachShutdown: null,
       offered,
       pendingCalls: [],

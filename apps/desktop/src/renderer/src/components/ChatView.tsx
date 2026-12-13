@@ -868,7 +868,8 @@ export function ChatView({
           return;
         }
         terminalRunId.current = null;
-        setStartedAt(Date.now());
+        // The event says when the run started: coming back to a run at work does not count from zero.
+        setStartedAt(Date.parse(parsed.data.at));
         setActivity(null);
         setReasoningNow(false);
         runIdRef.current = parsed.data.runId;
@@ -1366,7 +1367,7 @@ export function ChatView({
         runIdRef.current = run.id;
         activeRefRef.current = ref;
         setStream({ runId: run.id, ref, text: '', reasoning: '' });
-        setStartedAt(Date.now());
+        setStartedAt(Date.now() - (run.stopReason === 'app_restart' ? 0 : (run.durationMs ?? 0)));
         setActivity(null);
         setReasoningNow(false);
         setPhase('streaming');

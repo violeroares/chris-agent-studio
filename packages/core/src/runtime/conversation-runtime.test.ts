@@ -1191,6 +1191,20 @@ describe('ConversationRuntime — recovery and resume', () => {
     expect(restarted.db.runs[0]?.status).toBe('completed');
   });
 
+  it('a resumed run keeps the time it had worked, and the pause is not counted', async () => {
+    const context = setup();
+    const thread = context.runtime.createThread({});
+    const planted = plantCrashedRun(context, thread.id);
+    context.runtime.recoverInterruptedRuns();
+    const paused = context.db.runs[0]!;
+    Object.assign(paused, { startedAt: paused.endedAt! - 90_000 });
+    (context.db.clock as ClockStub).advance(3_600_000);
+    await context.runtime.resumeRun(planted.runId);
+    await waitFor(context.events, 'run.completed');
+    const done = context.events.find((event) => event.topic === 'run.completed')!;
+    expect((done.payload as { durationMs: number }).durationMs).toBe(90_000);
+  });
+
   it('resumeRun only accepts interrupted runs', async () => {
     const context = setup();
     const thread = context.runtime.createThread({});
