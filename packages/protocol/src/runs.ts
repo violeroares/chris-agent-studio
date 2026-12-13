@@ -119,6 +119,8 @@ export const chatSendResultSchema = z.object({
 export type ChatSendResult = z.infer<typeof chatSendResultSchema>;
 
 export const runCancelParamsSchema = z.object({ runId: entityIdSchema }).strict();
+/** `withdraw` takes the request back: the message that asked for the floor is no longer waiting. */
+export const runYieldParamsSchema = z.object({ runId: entityIdSchema, withdraw: z.boolean().optional() }).strict();
 export const runCancelResultSchema = z.object({
   runId: entityIdSchema,
   status: runStatusSchema,
@@ -126,7 +128,8 @@ export const runCancelResultSchema = z.object({
   cancelling: z.boolean().optional(),
 });
 
-export const runResumeParamsSchema = z.object({ runId: entityIdSchema }).strict();
+/** `modelRef`: continue with another model, chosen by the user; absent: the one the run started with. */
+export const runResumeParamsSchema = z.object({ runId: entityIdSchema, modelRef: modelRefSchema.optional() }).strict();
 export const runResumeResultSchema = z.object({ runId: entityIdSchema, status: runStatusSchema });
 
 export const runDiscardParamsSchema = z.object({ runId: entityIdSchema }).strict();

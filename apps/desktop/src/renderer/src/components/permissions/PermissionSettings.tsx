@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   PERMISSION_CAPABILITIES,
@@ -11,6 +11,8 @@ import {
 } from '@cas/protocol';
 import type { WorkspaceClient } from '../workspace/data';
 import { usePermissionSettings } from './data';
+
+const lastLooked: { projectId: string | null; agentId: string | null } = { projectId: null, agentId: null };
 
 /** Permission mode and matrix per level (UX-04). Each change is saved on its own. */
 export function PermissionSettings({
@@ -25,8 +27,12 @@ export function PermissionSettings({
   initialProjectId?: string | undefined | null;
 }) {
   const { t } = useTranslation();
-  const [projectId, setProjectId] = useState<string | null>(initialProjectId);
-  const [agentId, setAgentId] = useState<string | null>(null);
+  // Kept while the app is open: going elsewhere and back finds the same project and agent.
+  const [projectId, setProjectId] = useState<string | null>(initialProjectId ?? lastLooked.projectId);
+  const [agentId, setAgentId] = useState<string | null>(lastLooked.agentId);
+  useEffect(() => {
+    Object.assign(lastLooked, { projectId, agentId });
+  }, [projectId, agentId]);
   const { settings, error, refused, save } = usePermissionSettings(client, projectId, agentId);
 
   const levels: readonly { scope: PermissionScope; target: string | null; layer: PermissionLayer | undefined; enabled: boolean }[] = [
@@ -102,6 +108,7 @@ export function PermissionSettings({
           </select>
         </label>
       </div>
+      {(projectId === null || agentId === null) && <p className="muted" data-testid="perm-disabled-help">{t('perm_disabledHelp')}</p>}
       <div className="table-scroll">
         <div className="grid-table perm-grid effective" data-testid="permission-matrix">
           <div className="hd">{t('v24_actionOrTool')}</div>

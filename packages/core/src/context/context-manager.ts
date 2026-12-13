@@ -49,6 +49,10 @@ const MEMORY_TOKENS_UNKNOWN_WINDOW = 2_000;
 const ASSUMED_SUMMARIZER_WINDOW = 8_192;
 /** Room for reasoning models, whose thinking counts against the output limit. */
 const MAX_SUMMARY_OUTPUT_TOKENS = 8_192;
+/** Output asked for when the model declares no window: the input is sized small, the reply is not. */
+const UNKNOWN_WINDOW_SUMMARY_OUTPUT = 4_096;
+/** Requests one compaction may be split into; beyond it the cost is no longer what was asked for. */
+const MAX_SUMMARY_PARTS = 32;
 const SHORTER_SUMMARY =
   'Your previous summary was cut off at the output limit. Write it again much shorter: a brief narrative and only the essential items.';
 /** Conservative characters per token used to cut the transcript in chunks. */
@@ -875,9 +879,15 @@ export class ContextManager {
     previous: CompactionSummary | null,
     stillAllowed: () => boolean,
   ): Promise<CompactionSummary> {
-    const window = input.model.modelInfo?.contextWindow ?? ASSUMED_SUMMARIZER_WINDOW;
-    const output = Math.min(MAX_SUMMARY_OUTPUT_TOKENS, Math.floor(window / 4));
-    const room = Math.max(256, window - output - safetyMargin(window) - estimateTokens(SUMMARIZER_INSTRUCTIONS));
+    const declared = input.model.modelInfo?.contextWindow ?? null;
+    const window = declared ?? ASSUMED_SUMMARIZER_WINDOW;
+    const reserve = Math.min(MAX_SUMMARY_OUTPUT_TOKENS, Math.floor(window / 4));
+    // An unknown window says nothing about how much the model may write: a reply limit derived
+    // from the assumed one cut every summary of a model that thinks before answering.
+    const output = declared === null ? Math.min(MAX_SUMMARY_OUTPUT_TOKENS, input.userMaxOutput ?? UNKNOWN_WINDOW_SUMMARY_OUTPUT) : reserve;
+    const retryOutput = Math.max(output, Math.min(MAX_SUMMARY_OUTPUT_TOKENS, declared === null ? output * 2 : Math.floor(window / 2)));
+    const room = Math.max(256, window - reserve - safetyMargin(window) - estimateTokens(SUMMARIZER_INSTRUCTIONS));
+    const instructions = `${SUMMARIZER_INSTRUCTIONS}\nKeep the whole reply under ${String(Math.max(120, Math.floor(output / 6)))} words.`;
     const previousCap = Math.floor(room * 0.4 * CHUNK_CHARS_PER_TOKEN);
     const messages = historyMessages(old);
     // Dense text (code, CJK) holds fewer characters per token: the chunk shrinks with it.
@@ -888,24 +898,31 @@ export class ContextManager {
       chunkChars: Math.floor(room * 0.6 * charsPerToken),
       maxChunks: SUMMARY_CHUNKS,
     });
+    if (chunks.length > MAX_SUMMARY_PARTS) {
+      throw new DomainError('CONTEXT_OVERFLOW', 'the conversation is too long to summarize with the window of this model', {
+        retryable: false,
+        details: { cause: 'summary_too_long', parts: chunks.length },
+      });
+    }
     let summary = previous;
-    for (const transcript of chunks) {
+    for (const [index, transcript] of chunks.entries()) {
+      this.bus.emit('compaction.state', { threadId: input.threadId, status: 'started', part: index + 1, parts: chunks.length });
       const earlier =
         summary === null ? '' : `Previous summary:\n${renderSummary(summary).slice(0, previousCap)}\n\n`;
       const request = `${earlier}Conversation to summarize:\n${transcript}`;
-      const ask = (instructions: string): Promise<{ reply: string; ended: string | null }> => {
+      const ask = (system: string, limit: number): Promise<{ reply: string; ended: string | null }> => {
         if (!stillAllowed()) {
           throw new DomainError('CONTEXT_OVERFLOW', 'what was being summarized may no longer be sent', {
             retryable: false,
             details: { cause: 'access_changed' },
           });
         }
-        return this.askSummary(input, instructions, request, output);
+        return this.askSummary(input, system, request, limit);
       };
-      let answer = await ask(SUMMARIZER_INSTRUCTIONS);
+      let answer = await ask(instructions, output);
       // Cut at its output limit: asked once more for a shorter one. Half a summary never replaces history.
       if (answer.ended === 'max_tokens') {
-        answer = await ask(`${SUMMARIZER_INSTRUCTIONS}\n${SHORTER_SUMMARY}`);
+        answer = await ask(`${instructions}\n${SHORTER_SUMMARY}`, retryOutput);
       }
       const { reply, ended } = answer;
       // Only a finished summary may replace history.

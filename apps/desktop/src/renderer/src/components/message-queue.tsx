@@ -62,15 +62,20 @@ export function useMessageQueue(threadId: string | null) {
     [threadId],
   );
   const add = useCallback(
-    (text: string, projectId: string | null): boolean => {
+    (text: string, projectId: string | null, first = false): boolean => {
       if (read(threadId).length >= QUEUE_LIMIT) return false;
-      change((current) => [...current, { id: crypto.randomUUID(), text, projectId }]);
+      const item = { id: crypto.randomUUID(), text, projectId };
+      change((current) => (first ? [item, ...current] : [...current, item]));
       return true;
     },
     [change, threadId],
   );
   const remove = useCallback((id: string) => change((current) => current.filter((item) => item.id !== id)), [change]);
-  return { items, add, remove };
+  const prioritize = useCallback(
+    (id: string) => change((current) => [...current.filter((item) => item.id === id), ...current.filter((item) => item.id !== id)]),
+    [change],
+  );
+  return { items, add, remove, prioritize };
 }
 
 export function MessageQueue({

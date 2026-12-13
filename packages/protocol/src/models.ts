@@ -44,6 +44,10 @@ export const modelInfoSchema = z.object({
   maxOutputTokens: z.number().int().positive().nullable(),
   capabilities: z.array(capabilitySchema),
   source: z.enum(MODEL_INFO_SOURCES),
+  /** The most the model can take, when the server says; `contextWindow` is what is in effect. */
+  maxContextWindow: z.number().int().positive().nullable().optional(),
+  quantization: z.string().max(40).nullable().optional(),
+  parameterSize: z.string().max(40).nullable().optional(),
 });
 export type ModelInfo = z.infer<typeof modelInfoSchema>;
 
@@ -82,6 +86,7 @@ export const modelRequestSchema = z.object({
   /** Effective output reservation computed by the runtime (CONTEXTO §3). */
   maxOutputTokens: z.number().int().positive().optional(),
   temperature: z.number().min(0).max(2).optional(),
+  topP: z.number().min(0).max(1).optional(),
   /** Tools offered to the model (R3). Only sent to models that support them. */
   tools: z.array(modelToolSpecSchema).max(32).optional(),
   /** Reasoning budget when the model exposes reasoning (R1: display only). */

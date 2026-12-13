@@ -24,6 +24,9 @@ export interface ModelOverrides {
   readonly maxOutputTokens?: number | null;
   /** R3: the user's decision on tool calling for this model; absent = the provider kind decides. */
   readonly toolCalling?: boolean | null;
+  readonly temperature?: number | null;
+  readonly topP?: number | null;
+  readonly keepAliveSeconds?: number | null;
 }
 
 export interface ModelUpsertInput {
@@ -47,7 +50,11 @@ function parseOverrides(json: string | null): ModelOverrides {
     throw new CasError('E_VALIDATION', 'model user overrides must be an object');
   }
   const record = raw as Record<string, unknown>;
-  const result: { contextWindow?: number | null; maxOutputTokens?: number | null; toolCalling?: boolean | null } = {};
+  const result: { -readonly [Key in keyof ModelOverrides]: ModelOverrides[Key] } = {};
+  for (const key of ['temperature', 'topP', 'keepAliveSeconds'] as const) {
+    const value = record[key];
+    if (typeof value === 'number' && Number.isFinite(value)) result[key] = value;
+  }
   const cw = record['contextWindow'];
   const mo = record['maxOutputTokens'];
   const tc = record['toolCalling'];
@@ -85,6 +92,9 @@ function toProviderModel(row: ModelRow): ProviderModel {
     contextWindowOverride: overrides.contextWindow ?? null,
     maxOutputTokensOverride: overrides.maxOutputTokens ?? null,
     toolCallingOverride: overrides.toolCalling ?? null,
+    temperatureOverride: overrides.temperature ?? null,
+    topPOverride: overrides.topP ?? null,
+    keepAliveSecondsOverride: overrides.keepAliveSeconds ?? null,
   });
   if (!parsed.success) {
     throw new CasError('E_VALIDATION', 'model row failed schema validation', parsed.error.issues);
@@ -166,6 +176,19 @@ export class ModelRepository {
     const { toolCalling: _previous, ...rest } = current;
     void _previous;
     const next: ModelOverrides = enabled === null ? rest : { ...rest, toolCalling: enabled };
+    this.setOverrides(providerId, modelId, Object.keys(next).length === 0 ? null : next);
+  }
+
+  /** Replaces the person's values for a model, keeping their tool-calling decision. */
+  setParameters(providerId: string, modelId: string, values: Omit<ModelOverrides, 'toolCalling'>): void {
+    const row = this.driver.get<{ user_overrides_json: string | null }>(
+      'SELECT user_overrides_json FROM models WHERE provider_id = ? AND model_id = ?',
+      [providerId, modelId],
+    );
+    if (row === undefined) return;
+    const { toolCalling } = parseOverrides(row.user_overrides_json);
+    const set = Object.fromEntries(Object.entries(values).filter(([, value]) => value !== null && value !== undefined)) as ModelOverrides;
+    const next: ModelOverrides = typeof toolCalling === 'boolean' ? { ...set, toolCalling } : set;
     this.setOverrides(providerId, modelId, Object.keys(next).length === 0 ? null : next);
   }
 

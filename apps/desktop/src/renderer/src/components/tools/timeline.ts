@@ -47,3 +47,32 @@ export function timeline(text: string, calls: readonly ToolCallDTO[], marks: rea
   if (rest.trim() !== '') segments.push({ kind: 'text', from: shown, text: rest });
   return segments;
 }
+
+/** What of a run is drawn with each of its pieces of answer, and what is still to be drawn after them. */
+export interface Stretch {
+  /** ISO time the piece was saved; its items happened before it. */
+  readonly until: string;
+}
+
+/**
+ * A run that was paused and continued has several answers, and the positions of its calls and plans
+ * are relative to the one being written when they happened. Drawing them all over one answer cuts its
+ * words apart. Each item goes with the first answer saved after it began; `last` is the run being
+ * written now (nothing left over goes to a saved answer) or finished (the last answer takes the rest).
+ */
+export function splitStretches<T>(
+  items: readonly T[],
+  at: (item: T) => string,
+  stretches: readonly Stretch[],
+  live: boolean,
+): { readonly saved: readonly T[][]; readonly rest: readonly T[] } {
+  const saved: T[][] = stretches.map(() => []);
+  const rest: T[] = [];
+  for (const item of items) {
+    let index = stretches.findIndex((stretch) => Date.parse(at(item)) <= Date.parse(stretch.until));
+    if (index < 0 && !live) index = stretches.length - 1;
+    if (index < 0) rest.push(item);
+    else saved[index]!.push(item);
+  }
+  return { saved, rest };
+}

@@ -135,6 +135,7 @@ async function initialize(
     driver,
     secretChannel,
     pickFolder,
+    confirmFolderTrust: confirmers.folderTrust,
     dbPath,
     profile: { dir: join(dirname(dbPath), 'profile'), pickAvatar },
     tools: {

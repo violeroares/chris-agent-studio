@@ -77,7 +77,12 @@ import type { ToolCallingSupport } from './provider-registry';
 export const CHECKPOINT_RETENTION = 50;
 
 /** Native confirmation (main) before a folder gets write access: the renderer cannot raise it alone. */
-export type WriteAccessConfirmer = (info: { readonly projectName: string; readonly folderPath: string }) => Promise<boolean>;
+export type WriteAccessConfirmer = (info: {
+  readonly projectName: string;
+  readonly folderPath: string;
+  /** What a write will need once granted, under the permissions in force. */
+  readonly writes: 'allow' | 'ask' | 'deny';
+}) => Promise<boolean>;
 
 /** Native confirmation before a change that widens what agents may do (UX-06). */
 export type PermissionConfirmer = (info: {
@@ -137,7 +142,7 @@ export function createToolsService(options: ToolsServiceOptions) {
       return {
         projectId: project?.id ?? null,
         agentId: agent?.id ?? null,
-        folders: (project?.folders ?? []).map<GrantedFolder>((folder) => ({ id: folder.id, path: folder.path, access: folder.access })),
+        folders: (project?.folders ?? []).filter((folder) => folder.trusted).map<GrantedFolder>((folder) => ({ id: folder.id, path: folder.path, access: folder.access })),
         policy: agent?.toolPolicy ?? DEFAULT_AGENT_TOOL_POLICY,
         permissions: layersFor(project?.id ?? null, agent?.id ?? null),
       };
@@ -443,6 +448,9 @@ export function createToolsService(options: ToolsServiceOptions) {
       [CHECKPOINTS_CREATE_METHOD]: async (params) => {
         const input = checkpointsCreateParamsSchema.parse(params ?? {});
         const { folder } = requireFolder(input.projectId, input.folderId);
+        if (!folder.trusted) {
+          throw new DomainError('PERMISSION_DENIED', 'the project does not trust this folder', { retryable: false });
+        }
         const created = await capture({
           folder: { id: folder.id, path: folder.path, access: folder.access },
           mode: { kind: 'folder' },
@@ -465,7 +473,7 @@ export function createToolsService(options: ToolsServiceOptions) {
           throw new DomainError('VALIDATION', 'checkpoint not found');
         }
         const project = projects.get(checkpoint.projectId);
-        const folder = project?.folders.find((candidate) => candidate.path.toLowerCase() === checkpoint.folderPath.toLowerCase());
+        const folder = project?.folders.find((candidate) => candidate.trusted && candidate.path.toLowerCase() === checkpoint.folderPath.toLowerCase());
         if (folder === undefined) {
           throw new DomainError('PERMISSION_DENIED', 'the folder is no longer granted to the project', { retryable: false });
         }
@@ -483,7 +491,11 @@ export function createToolsService(options: ToolsServiceOptions) {
         if (input.access === 'write' && folder.access !== 'write') {
           const confirmed = options.confirmWriteAccess === undefined
             ? false
-            : await options.confirmWriteAccess({ projectName: project.name, folderPath: folder.path });
+            : await options.confirmWriteAccess({
+                projectName: project.name,
+                folderPath: folder.path,
+                writes: effectivePermissions(layersFor(project.id, null)).write,
+              });
           if (!confirmed) {
             throw new DomainError('PERMISSION_DENIED', 'write access was not confirmed', { retryable: false });
           }

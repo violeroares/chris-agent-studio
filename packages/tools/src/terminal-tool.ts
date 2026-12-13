@@ -1,12 +1,15 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { z } from 'zod';
 import {
   DomainError,
+  MAX_COMMAND_CHARS,
   type OperationWarning,
   type PreparedOperation,
   type ToolDefinition,
   type ToolOutput,
 } from '@cas/protocol';
-import { isConfinedCommand, isReadOnlyCommand, looksDestructive, referencesSensitiveFile } from './command-classifier';
+import { classifyCommand } from './command-classifier';
 import { PathGuard, type ResolvedPath } from './path-guard';
 import type { ProcessSupervisor } from './process-supervisor';
 import { clip } from './util';
@@ -86,7 +89,7 @@ function shellInvocation(shell: 'powershell' | 'cmd', command: string): { file: 
 
 const schema = z
   .object({
-    command: z.string().min(1).max(8_000),
+    command: z.string().min(1).max(MAX_COMMAND_CHARS),
     cwd: z.string().min(1).max(400).optional(),
     shell: z.enum(['powershell', 'cmd']).optional(),
     timeoutSeconds: z.number().int().min(1).max(MAX_TIMEOUT_SECONDS).optional(),
@@ -123,10 +126,8 @@ export function createTerminalTool(options: TerminalToolOptions): ToolDefinition
       }
       const guard = await PathGuard.create(ctx.folders, { protectedRoots: options.protectedRoots });
       const cwd: ResolvedPath = await guard.resolve(args.cwd ?? '.', { expect: 'dir' });
-      const readOnly = isReadOnlyCommand(args.command);
-      const destructive = looksDestructive(args.command);
       // ADR-055: a sensitive file is asked for one by one, in every mode, and never becomes a rule.
-      const sensitiveFile = referencesSensitiveFile(args.command);
+      const { readOnly, destructive, sensitiveFile, confined, repeatable } = classifyCommand(args.command, shell, (name) => existsSync(join(cwd.absolute, name)));
       const timeoutSeconds = args.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
       const warnings: OperationWarning[] = ['n2_full_permissions', 'network_not_controlled'];
       if (!readOnly) warnings.push('command_not_read_only');
@@ -159,7 +160,8 @@ export function createTerminalTool(options: TerminalToolOptions): ToolDefinition
               : { kind: 'command', folder: cwd.root, command: args.command, cwd: cwd.absolute, shell, timeoutSeconds },
           checkpoint: readOnly ? { mode: 'none' } : { mode: 'folder' },
           dataLeavesDevice: false,
-          confined: isConfinedCommand(args.command),
+          confined,
+          repeatable,
         },
         handle: { shell, command: args.command, cwd, timeoutSeconds },
       };
@@ -182,7 +184,8 @@ export function createTerminalTool(options: TerminalToolOptions): ToolDefinition
         file: invocation.file,
         args: invocation.args,
         cwd: again.absolute,
-        env: (options.environment ?? childEnvironment)(),
+        // cmd would otherwise run a `git.bat` of the working folder in place of git.
+        env: { ...(options.environment ?? childEnvironment)(), NoDefaultCurrentDirectoryInExePath: '1' },
         timeoutMs: timeoutSeconds * 1000,
         signal: ctx.signal,
         bucket: ctx.projectId ?? again.root,
@@ -201,6 +204,7 @@ export function createTerminalTool(options: TerminalToolOptions): ToolDefinition
         text: `${head}\n${clip(clipped, MODEL_OUTPUT_CHARS + 200)}${dropped}`,
         isError: result.timedOut || (result.exitCode !== 0 && result.exitCode !== null) || result.cancelled,
         truncated: text.length > MODEL_OUTPUT_CHARS || result.discardedBytes > 0,
+        timedOut: result.timedOut,
       };
     },
   };

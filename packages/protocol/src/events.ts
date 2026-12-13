@@ -141,6 +141,9 @@ export type ThreadUpdatedPayload = z.infer<typeof threadUpdatedPayloadSchema>;
 export const compactionStatePayloadSchema = z.object({
   threadId: entityIdSchema,
   status: z.enum(['started', 'failed', 'finished']),
+  /** Which request of the summary is being made, of how many. */
+  part: z.number().int().positive().optional(),
+  parts: z.number().int().positive().optional(),
 });
 export type CompactionStatePayload = z.infer<typeof compactionStatePayloadSchema>;
 

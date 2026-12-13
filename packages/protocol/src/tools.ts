@@ -79,10 +79,13 @@ export const OPERATION_WARNINGS = [
 export type OperationWarning = (typeof OPERATION_WARNINGS)[number];
 export const operationWarningSchema = z.enum(OPERATION_WARNINGS);
 
+/** Longest command line a tool accepts. The approval view and command rules must hold all of it. */
+export const MAX_COMMAND_CHARS = 8_000;
+
 /** What the user sees (built by the tool, never by the model). */
 export const operationViewSchema = z.object({
   title: z.string().max(200),
-  target: z.string().max(2_000),
+  target: z.string().max(MAX_COMMAND_CHARS),
   cwd: z.string().max(2_000).nullable(),
   lines: z.array(z.object({ label: z.string().max(80), value: z.string().max(2_000) })).max(24),
   preview: z.string().max(8_000).nullable(),
@@ -173,7 +176,7 @@ export const rulePatternSchema = z.object({
   /** Canonical root of the granted folder. */
   folder: z.string().max(1_024),
   /** `command` only: exact command line and working directory. */
-  command: z.string().max(4_000).nullable(),
+  command: z.string().max(MAX_COMMAND_CHARS).nullable(),
   cwd: z.string().max(1_024).nullable(),
   /** `command` only: the interpreter and the timeout are part of the operation identity. */
   shell: z.enum(['powershell', 'cmd']).nullable().default(null),
@@ -280,6 +283,7 @@ export const CHECKPOINTS_RESTORE_METHOD = 'checkpoints.restore';
 export const CHECKPOINTS_DELETE_METHOD = 'checkpoints.delete';
 export const CHECKPOINTS_FILES_METHOD = 'checkpoints.files';
 export const PROJECTS_SET_FOLDER_ACCESS_METHOD = 'projects.setFolderAccess';
+export const PROJECTS_SET_FOLDER_TRUST_METHOD = 'projects.setFolderTrust';
 
 export const toolsListParamsSchema = z.object({}).strict();
 export const toolsListResultSchema = z.object({ tools: z.array(toolInfoSchema) });
@@ -373,6 +377,11 @@ export const checkpointsFilesResultSchema = z.object({ files: z.array(checkpoint
  */
 export const projectsSetFolderAccessParamsSchema = z
   .object({ projectId: entityIdSchema, folderId: entityIdSchema, access: z.enum(['read', 'write']) })
+  .strict();
+
+/** Revoking is immediate; trusting again is confirmed in a window of `main` (ADR-104). */
+export const projectsSetFolderTrustParamsSchema = z
+  .object({ projectId: entityIdSchema, folderId: entityIdSchema, trusted: z.boolean() })
   .strict();
 
 // ---- Events ----

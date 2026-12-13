@@ -29,6 +29,7 @@ interface FolderRow {
   readonly path: string;
   readonly kind: string;
   readonly access: string;
+  readonly trusted: number;
   readonly added_at: number;
 }
 
@@ -122,7 +123,7 @@ export class ProjectRepository {
     this.driver.run(
       `INSERT INTO project_folders (id, project_id, path, path_key, kind, access, added_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (project_id, path_key) DO UPDATE SET kind = excluded.kind`,
+       ON CONFLICT (project_id, path_key) DO UPDATE SET kind = excluded.kind, trusted = 1`,
       [newEntityId('fld', now), projectId, input.path, input.path.toLowerCase(), input.kind, input.access, now],
     );
     return this.require(projectId);
@@ -131,6 +132,12 @@ export class ProjectRepository {
   /** Changing the level never creates a grant: only an existing folder of the project. */
   setFolderAccess(projectId: string, folderId: string, access: FolderAccess): ProjectDTO {
     this.driver.run('UPDATE project_folders SET access = ? WHERE id = ? AND project_id = ?', [access, folderId, projectId]);
+    return this.require(projectId);
+  }
+
+  /** Trusting or distrusting never changes the access level, nor creates a grant. */
+  setFolderTrust(projectId: string, folderId: string, trusted: boolean): ProjectDTO {
+    this.driver.run('UPDATE project_folders SET trusted = ? WHERE id = ? AND project_id = ?', [trusted ? 1 : 0, folderId, projectId]);
     return this.require(projectId);
   }
 
@@ -149,7 +156,7 @@ export class ProjectRepository {
 
   private toDto(row: ProjectRow): ProjectDTO {
     const folders = this.driver.all<FolderRow>(
-      `SELECT id, path, kind, access, added_at FROM project_folders
+      `SELECT * FROM project_folders
        WHERE project_id = ? ORDER BY added_at ASC, rowid ASC`,
       [row.id],
     );
@@ -165,6 +172,7 @@ export class ProjectRepository {
         path: folder.path,
         kind: folder.kind,
         access: folder.access,
+        trusted: folder.trusted === 1,
         addedAt: toIso(folder.added_at),
       })),
       createdAt: toIso(row.created_at),

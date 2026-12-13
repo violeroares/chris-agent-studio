@@ -12,7 +12,11 @@ import { DomainError } from '@cas/protocol';
  * The deadlines bound pathological silence, not slow-but-healthy generation.
  */
 export interface TransportTimeouts {
-  /** From request start until the response headers arrive. */
+  /**
+   * From request start until the response headers arrive. A local engine sends them only once the
+   * model is loaded and the prompt processed, so this is not a connection deadline: an unreachable
+   * server fails at once with a connection error.
+   */
   readonly connectMs: number;
   /** From response headers until the first output fragment (prefill window). */
   readonly firstByteMs: number;
@@ -21,10 +25,25 @@ export interface TransportTimeouts {
 }
 
 export const DEFAULT_TRANSPORT_TIMEOUTS: TransportTimeouts = {
-  connectMs: 30_000,
+  // Node's fetch gives up on headers at 300 s by itself; a shorter default here cut cold loads off.
+  connectMs: 300_000,
   firstByteMs: 300_000,
   idleMs: 180_000,
 };
+
+/** Cloud APIs answer with headers at once; waiting longer only delays reporting a stuck one. */
+export const CLOUD_CONNECT_MS = 120_000;
+/** The longest wait for headers Node's fetch allows. */
+export const MAX_HEADERS_WAIT_MS = 300_000;
+
+/** The deadlines of a provider: its location, or what the user set for it. */
+export function providerTimeouts(location: 'local' | 'cloud' | string, responseTimeoutSeconds?: number): TransportTimeouts {
+  if (responseTimeoutSeconds === undefined) {
+    return { ...DEFAULT_TRANSPORT_TIMEOUTS, connectMs: location === 'cloud' ? CLOUD_CONNECT_MS : DEFAULT_TRANSPORT_TIMEOUTS.connectMs };
+  }
+  const wait = responseTimeoutSeconds * 1000;
+  return { connectMs: Math.min(wait, MAX_HEADERS_WAIT_MS), firstByteMs: wait, idleMs: wait };
+}
 
 /** Phase whose deadline fired; drives the CAS-generated timeout message. */
 export type TimeoutPhase = 'connect' | 'first-byte' | 'idle' | 'total' | 'terminal';
@@ -34,7 +53,7 @@ const TERMINAL_GRACE_MS = 2_000;
 export const MAX_GENERATED_CHARS = 8 * 1024 * 1024;
 
 const TIMEOUT_MESSAGES: Record<TimeoutPhase, string> = {
-  connect: 'provider did not respond within the connection deadline',
+  connect: 'provider did not start responding within the deadline (it may still be loading the model)',
   'first-byte': 'provider did not emit the first event within the deadline',
   idle: 'provider stopped making progress within the inactivity deadline',
   total: 'provider exceeded the total generation deadline',

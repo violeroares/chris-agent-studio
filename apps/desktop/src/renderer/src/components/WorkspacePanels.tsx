@@ -7,11 +7,13 @@ import { Illustration } from './Illustrations';
 import type { ModelRef } from '@cas/protocol';
 import { MEMORY_LIST_METHOD, contextCompactResultSchema, memoryListResultSchema } from '@cas/protocol';
 import { useToolCalls, type ToolsClient } from './tools/data';
-import { EnvironmentSection, ThresholdSelect, ToolsFold } from './workspace/context-sections';
+import { EnvironmentSection, ThresholdSelect, ToolsFold, ContextFold, CompactionHistory } from './workspace/context-sections';
 import { BudgetCard, formatTokens, Tokens, tokensToThreshold } from './workspace/budget';
 import { compactContext, useContextPlan, useContextRefresh, useProjects, useRemote, useThreads, type WorkspaceClient } from './workspace/data';
 import { NA, Soon, SoonIcon } from './projected/ui';
 import { RepositoryControls } from './WorkspaceControls';
+import { CompactionProgress } from './CompactionProgress';
+import { compactionErrorText } from './compaction-error';
 
 function Files() {
   const { t } = useTranslation();
@@ -257,7 +259,7 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
       setOutcome(t(compaction === null ? 'r2_nothingToCompact' : 'r2_compacted'));
       context.reload();
     } catch (cause) {
-      setFailure(cause instanceof Error ? cause.message : String(cause));
+      setFailure(compactionErrorText(cause, t));
     } finally {
       setCompacting(false);
     }
@@ -277,13 +279,7 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
       <EnvironmentSection client={client} project={project} modelRef={modelRef} />
       <h2 className="sec">{t('ctxp_context')}</h2>
       <BudgetCard flat plan={context.data?.plan} updatedAt={context.updatedAt} />
-      <h2 className="sec">{t('ctxp_compaction')}</h2>
       <ThresholdSelect client={client} onChanged={context.reload} />
-      {context.data?.compactionCount !== undefined && (
-        <p className="ctx-meta" data-testid="context-compaction-count">
-          {t('ctxp_compactionCount', { count: context.data.compactionCount })}
-        </p>
-      )}
       <div className="row ctx-actions">
         <button
           type="button"
@@ -294,6 +290,7 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
           <Icon name="compress" size="xs" />
           {t(compacting ? 'r2_compacting' : 'projectedCompactNow')}
         </button>
+        {compacting && client !== null && threadId !== null && <CompactionProgress client={client} threadId={threadId} />}
         {remaining !== null && (
           <span
             className="ctx-meta grow"
@@ -306,7 +303,13 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
       </div>
       {(failure ?? context.error) != null && <p className="note err" role="alert">{failure ?? context.error}</p>}
       {outcome !== null && failure === null && <p className="note" role="status">{outcome}</p>}
-      <h2 className="sec">{t('r2_cumulative')}</h2>
+      {threadId !== null && context.data?.compactionCount !== undefined && (
+        <>
+          <p className="sr" data-testid="context-compaction-count">{t('ctxp_compactionCount', { count: context.data.compactionCount })}</p>
+          {context.data.compactionCount > 0 && <CompactionHistory client={client} threadId={threadId} count={context.data.compactionCount} />}
+        </>
+      )}
+      <ContextFold testId="context-consumption" label={t('r2_cumulative')}>
       <p className="ctx-meta">{t('r2_cumulativeNote')}</p>
       {usage !== undefined && !usage.complete && (
         <p className="ctx-meta" role="note" data-testid="context-usage-partial">
@@ -342,13 +345,9 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
           {NA}
         </div>
       </div>
+      </ContextFold>
       {threadId !== null && <ToolsFold client={client} threadId={threadId} />}
-      <details className="ctx-fold" data-testid="context-memories">
-        <summary>
-          <Icon name="chevR" size="xs" />
-          <span className="grow">{t('v24_usedMemories')}</span>
-          <span className="n">{memories?.length ?? 0}</span>
-        </summary>
+      <ContextFold testId="context-memories" label={t('v24_usedMemories')} count={memories?.length ?? 0}>
         {memories === undefined || memories.length === 0 ? (
           <p className="muted">{t('wsEmptyMemory')}</p>
         ) : (
@@ -358,7 +357,7 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
             ))}
           </ul>
         )}
-      </details>
+      </ContextFold>
       {onOpenMemory !== undefined && (
         <div className="after-list">
           <button type="button" className="btn ghost sm" onClick={onOpenMemory}>

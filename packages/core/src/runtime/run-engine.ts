@@ -56,6 +56,8 @@ export interface ActiveRunRecord {
   readonly controller: AbortController;
   readonly startedAt: number;
   cancelRequested: boolean;
+  /** The user has something to say: stop before the next inference, nothing cut off. */
+  yieldRequested?: boolean;
   finalized: boolean;
   stepId: string | null;
   text: string;
@@ -146,6 +148,7 @@ function buildRequest(record: ActiveRunRecord, plan: ContextPlan): ModelRequest 
     ...(record.offered !== null ? { tools: record.offered.specs } : {}),
     ...(plan.maxOutputTokens !== undefined ? { maxOutputTokens: plan.maxOutputTokens } : {}),
     ...(settings?.temperature !== undefined ? { temperature: settings.temperature } : {}),
+    ...(settings?.topP !== undefined ? { topP: settings.topP } : {}),
     ...(settings?.reasoningBudgetTokens !== undefined
       ? { reasoning: { budgetTokens: settings.reasoningBudgetTokens } }
       : {}),
@@ -211,9 +214,18 @@ export type RunOutcome =
   | { readonly kind: 'cancelled' }
   | {
       readonly kind: 'interrupted';
-      readonly reason: 'round_fuse' | 'loop_detected' | 'storage_limit' | 'provider_transient' | 'provider_wait' | 'output_truncated' | 'content_filtered' | 'abnormal_end';
+      readonly reason: 'round_fuse' | 'loop_detected' | 'storage_limit' | 'provider_transient' | 'provider_wait' | 'engine_oom' | 'output_truncated' | 'content_filtered' | 'abnormal_end';
       readonly detail?: string;
     };
+
+/** What the expandable details of a stopped run show: CAS's own words plus a local server's excerpt. */
+function technicalDetail(error: unknown): string {
+  if (!(error instanceof DomainError)) return '';
+  const status = error.details?.['status'];
+  const said = error.details?.['providerDetail'];
+  const parts = [error.code, typeof status === 'number' && !error.message.startsWith('HTTP') ? `HTTP ${String(status)}` : '', error.message, typeof said === 'string' ? said : ''];
+  return parts.filter((part) => part !== '').join(' · ').slice(0, 200);
+}
 
 const FUSE: RunOutcome = { kind: 'interrupted', reason: 'round_fuse' };
 const TRUNCATED: RunOutcome = { kind: 'interrupted', reason: 'output_truncated' };
@@ -258,6 +270,10 @@ export class RunEngine {
     this.random = options.retry?.random ?? Math.random;
   }
 
+  settleTools(threadId: string, runId: string): void {
+    this.tools?.settleRun(threadId, runId);
+  }
+
   flushPartial(record: ActiveRunRecord): void {
     if (record.stepId !== null) {
       this.runSteps.updatePayload(record.stepId, partialPayload(record));
@@ -275,6 +291,12 @@ export class RunEngine {
     // Replies cut off one after another.
     let cuts = 0;
     while (!stopped()) {
+      if (record.yieldRequested === true && record.turn > 0 && record.chain.length === 0 && cuts === 0) {
+        // What the last reply said is already in its turn: nothing is repeated as an answer.
+        record.parts = [];
+        record.continued = [];
+        break;
+      }
       if (record.spent >= INFERENCE_FUSE) return FUSE;
       if (record.stored >= this.maxTranscriptChars) return { kind: 'interrupted', reason: 'storage_limit' };
       const ended = await this.infer(record);
@@ -400,9 +422,10 @@ export class RunEngine {
           return {
             kind: 'interrupted',
             reason: decision.reason,
-            ...(decision.retryAfterMs === undefined
-              ? {}
-              : { detail: new Date(this.clock.now() + Math.min(decision.retryAfterMs, MAX_REPORTED_WAIT_MS)).toISOString() }),
+            detail:
+              decision.retryAfterMs === undefined
+                ? technicalDetail(error)
+                : new Date(this.clock.now() + Math.min(decision.retryAfterMs, MAX_REPORTED_WAIT_MS)).toISOString(),
           };
         }
         if (record.spent >= INFERENCE_FUSE) return FUSE;

@@ -62,6 +62,7 @@ export function Icon({ name, size }: { name: IconName; size?: IconSize }): React
       className={className}
       viewBox="0 0 24 24"
       aria-hidden="true"
+      data-icon={name}
       {...(missing ? { 'data-icon-missing': name } : {})}
       // The markup comes from ICON_PATHS: generated from the approved Icon
       // System 1.0.0 SVGs and re-validated at build time (pnpm

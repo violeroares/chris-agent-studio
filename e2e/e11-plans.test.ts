@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type ElectronApplication, type Page, _electron as electron, expect, test } from '@playwright/test';
+import { allowConfirmations } from './confirmations';
 
 /**
  * E11.1: a work plan in the real app, with a scripted local model and a temporary profile.
@@ -76,6 +77,13 @@ interface Wire {
 type Action = { tool: string; args: unknown; text?: string } | { say: string } | 'hang';
 
 const update = (plan: number, v: number, rest: object): Action => ({ tool: 'plan__update', args: { plan, v, ...rest } });
+
+/** Whether the first element comes before the second one in the conversation. */
+const precedes = (page: Page, first: string, second: string): Promise<boolean> =>
+  page.evaluate(
+    ([a, b]) => (document.querySelector(a!)!.compareDocumentPosition(document.querySelector(b!)!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+    [first, second],
+  );
 
 /** One scripted turn per request, chosen by the last thing the user said. */
 const SCRIPTS: Record<string, Action[]> = {
@@ -186,9 +194,9 @@ test('a plan is followed in the conversation through approval, stop and restart'
   let app: ElectronApplication | null = null;
   const launch = async (): Promise<Page> => {
     app = await electron.launch({ args: [APP_ENTRY, `--user-data-dir=${join(root, 'profile')}`, '--force-device-scale-factor=1'] });
+    allowConfirmations(app);
     await app.evaluate(({ dialog }, path) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
-      dialog.showMessageBox = (async () => ({ response: 1, checkboxChecked: false })) as unknown as typeof dialog.showMessageBox;
     }, work);
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
     const page = await app.firstWindow();
@@ -223,7 +231,7 @@ test('a plan is followed in the conversation through approval, stop and restart'
       await page.getByTestId('cmp-send').click();
     };
 
-    // Created where the agent made it, updated in place while the run goes on.
+    // Under what the run has produced, above its activity line, and updated in place.
     await send('planifica el informe');
     const card = page.getByTestId('plan-card-1');
     await expect(page.locator('[data-testid^="approval-apr_"]')).toBeVisible();
@@ -234,6 +242,9 @@ test('a plan is followed in the conversation through approval, stop and restart'
     await expect(page.locator('.plan-card')).toHaveCount(1);
     await expect(page.getByTestId('chat')).not.toContainText('plan__');
     await expect(page.getByTestId('chat')).not.toContainText('"replaces"');
+    expect(await precedes(page, '[data-testid="chat-streaming"]', '[data-testid="plan-card-1"]')).toBe(true);
+    expect(await precedes(page, '[data-testid="plan-card-1"]', '[data-testid="run-status"]')).toBe(true);
+    await expect(page.getByTestId('run-status')).toBeInViewport();
     await shot('plan-1-aprobacion-claro');
     await page.getByTestId('approval-allow-once').click();
 
@@ -255,7 +266,7 @@ test('a plan is followed in the conversation through approval, stop and restart'
 
     // The line by the composer only when the card is out of sight, and it leads back to it.
     const indicator = page.getByTestId('plan-indicator');
-    await page.getByTestId('chat-scroll').evaluate((element) => element.scrollTo(0, element.scrollHeight));
+    await page.getByTestId('chat-scroll').evaluate((element) => element.scrollTo(0, 0));
     await expect(indicator).toContainText('Plan 2 de 4');
     await shot('plan-3-indicador-claro');
     await indicator.click();
@@ -275,7 +286,16 @@ test('a plan is followed in the conversation through approval, stop and restart'
     const second = page.getByTestId('plan-card-2');
     await expect(second).toHaveAttribute('data-mood', 'running');
     await expect(second).toContainText('En curso');
+    expect(await precedes(page, '[data-testid="chat-streaming"]', '[data-testid="plan-card-2"]')).toBe(true);
+    expect(await precedes(page, '[data-testid="plan-card-2"]', '[data-testid="run-status"]')).toBe(true);
+    // The closed plan stays with the run that closed it, above what was said next.
+    expect(await precedes(page, '[data-testid="plan-card-1"]', '[data-testid="chat-streaming"]')).toBe(true);
     await shot('plan-4-en-ejecucion-claro');
+    // Reading further up is the person's choice: more activity does not pull them down.
+    await page.getByTestId('chat-scroll').evaluate((element) => element.scrollTo(0, 0));
+    await page.waitForTimeout(600);
+    expect(await page.getByTestId('chat-scroll').evaluate((element) => element.scrollTop)).toBe(0);
+    await page.getByTestId('chat-to-bottom').click();
     await page.getByTestId('cmp-stop').click();
     await expect(second).toHaveAttribute('data-mood', 'stopped');
     await expect(second).toContainText('Interrumpida');
@@ -285,12 +305,16 @@ test('a plan is followed in the conversation through approval, stop and restart'
     // Closed in the middle of a run: the plan survives and shows as paused.
     await send('retoma lo pendiente');
     await expect(second).toContainText('Revisar el anexo completo');
+    await expect(page.locator('.plan-card')).toHaveCount(2);
+    expect(await precedes(page, '[data-testid="plan-card-2"]', '[data-testid="run-status"]')).toBe(true);
     await app!.close();
     page = await launch();
     await page.getByTestId(`thread-${thread.id}`).click();
     const again = page.getByTestId('plan-card-2');
     await expect(again).toHaveAttribute('data-mood', 'paused');
     await expect(again).toContainText('Interrumpida');
+    // After restarting, the plan with work left is still the last thing in the conversation.
+    expect(await precedes(page, '[data-testid="chat-scroll"] article:last-of-type', '[data-testid="plan-card-2"]')).toBe(true);
     await expect(page.getByTestId('plan-card-1')).toContainText('Cerrado con pendientes');
     await shot('plan-6-tras-reinicio-claro');
 

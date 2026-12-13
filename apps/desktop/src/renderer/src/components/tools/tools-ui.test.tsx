@@ -152,9 +152,21 @@ describe('ToolCallGroup', () => {
     expect(screen.getByTestId(`tool-call-tcl_${ID(3)}`).getAttribute('data-status')).toBe('denied');
   });
 
-  it('keeps the group open while a call waits for approval', () => {
+  it('never opens by itself, and says in its line what is waiting', () => {
     wrap(<ToolCallGroup calls={[call({ status: 'pending_approval', resultText: null, endedAt: null, durationMs: null })]} />);
-    expect(screen.getByTestId('tool-group').hasAttribute('open')).toBe(true);
+    const group = screen.getByTestId('tool-group');
+    expect(group.hasAttribute('open')).toBe(false);
+    expect(group.querySelector(':scope > summary')!.textContent).toContain("esperando aprobación");
+  });
+
+  it('counts the lines the writes that happened added and removed', () => {
+    const write = (over: Partial<ToolCallDTO>) =>
+      call({ toolName: 'fs.write_file', view: { title: 'Create file', target: 'C:\\w\\a.ts', cwd: null, lines: [{ label: 'diff', value: '+252 -0' }], preview: null, warnings: [] }, ...over });
+    wrap(<ToolCallGroup calls={[write({ runId: 'run_counts' }), write({ id: 'denied', runId: 'run_counts', status: 'denied' })]} />);
+    const line = screen.getByTestId('tool-group').querySelector(':scope > summary')!.textContent!;
+    expect(line).toContain('Creó un archivo');
+    expect(line).toContain('+252');
+    expect(line).not.toContain('+504');
   });
 });
 
@@ -227,5 +239,37 @@ describe('ToolCallGroup in a long run', () => {
     const target = `C:\\work\\${'deep\\'.repeat(20)}file.ts`;
     render(tree([call({ runId: 'run_path', view: { title: 'x', target, cwd: null, lines: [], preview: null, warnings: [] } })]));
     expect(screen.getByTestId('tool-path').textContent).toBe(target);
+  });
+
+  it('offers kinds for commands, creations and edits, and only the ones present', () => {
+    const view = (title: string, target: string) => ({ title, target, cwd: null, lines: [], preview: null, warnings: [] });
+    const calls = [
+      call({ id: 'c1', runId: 'run_cat', toolName: 'terminal.run', inputSummary: '{"command":"dir"}' }),
+      call({ id: 'w1', runId: 'run_cat', toolName: 'fs.write_file', inputSummary: '{"path":"nuevo.txt"}', view: view('Create file', 'C:\\p\\nuevo.txt') }),
+      call({ id: 'e1', runId: 'run_cat', toolName: 'fs.edit', inputSummary: '{"path":"viejo.txt"}', view: view('Edit file', 'C:\\p\\viejo.txt') }),
+      call({ id: 'r1', runId: 'run_cat', view: view('Read file', 'C:\\p\\r1.txt') }),
+    ];
+    render(tree(calls));
+    // The chips are drawn only for kinds that have operations.
+    expect(screen.getByTestId('tool-filter-command')).toBeTruthy();
+    expect(screen.getByTestId('tool-filter-create')).toBeTruthy();
+    // fs.edit is an edit; fs.write_file over an existing file is one too.
+    expect(screen.getByTestId('tool-filter-edit')).toBeTruthy();
+    expect(screen.getByTestId('tool-filter-read')).toBeTruthy();
+    expect(screen.queryByTestId('tool-filter-list')).toBeNull();
+    fireEvent.click(screen.getByTestId('tool-filter-create'));
+    expect(rows().map((row) => row.getAttribute('data-testid'))).toEqual(['tool-call-w1']);
+    fireEvent.click(screen.getByTestId('tool-filter-edit'));
+    expect(rows().map((row) => row.getAttribute('data-testid'))).toEqual(['tool-call-e1']);
+    fireEvent.click(screen.getByTestId('tool-filter-command'));
+    expect(rows().map((row) => row.getAttribute('data-testid'))).toEqual(['tool-call-c1']);
+  });
+
+  it('says what the search looked for, next to where', () => {
+    const view = { title: 'Search text', target: 'C:\\p\\repo', cwd: null, preview: null, warnings: [], lines: [{ label: 'query', value: 'todoTODO' }, { label: 'glob', value: '*.ts' }] };
+    render(tree([call({ id: 's1', runId: 'run_query', toolName: 'fs.search', inputSummary: '{"query":"todoTODO"}', view })]));
+    const row = screen.getByTestId('tool-call-s1');
+    expect(row.textContent).toContain('todoTODO');
+    expect(row.textContent).toContain('*.ts');
   });
 });

@@ -84,12 +84,17 @@ export function usePendingApprovalCount(client: ToolsClient | null): number {
   return usePendingApprovals(client).count;
 }
 
-export function useToolsStatus(client: ToolsClient | null, threadId: string | null, modelRef: ModelRef | null): ToolsStatus | undefined {
+export function useToolsStatus(client: ToolsClient | null, threadId: string | null, modelRef: ModelRef | null, settingsOpen = false): ToolsStatus | undefined {
   const params = useMemo(
     () => (threadId === null ? null : { threadId, ...(modelRef !== null ? { modelRef } : {}) }),
     [threadId, modelRef],
   );
-  return useRemote(client, TOOLS_STATUS_METHOD, params, toolsStatusResultSchema).data;
+  const { data, reload } = useRemote(client, TOOLS_STATUS_METHOD, params, toolsStatusResultSchema);
+  // Settings can change what is offered: read again when they close.
+  useEffect(() => {
+    if (!settingsOpen) reload();
+  }, [reload, settingsOpen]);
+  return data;
 }
 
 export function useNow(intervalMs = 1_000): number {

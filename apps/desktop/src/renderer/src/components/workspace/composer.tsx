@@ -65,6 +65,7 @@ export function AssignmentPills({
         >
           <Icon name="folder" size="sm" />
           <span className="pl">{project?.name ?? t('r2_noProject')}</span>
+          <Icon name="chevD" size="xs" />
         </button>
       )}
       {agents.length > 0 && (
@@ -78,6 +79,7 @@ export function AssignmentPills({
         >
           <Icon name="user" size="sm" />
           <span className="pl">{agent?.name ?? t('r2_noAgent')}</span>
+          <Icon name="chevD" size="xs" />
         </button>
       )}
       <Menu

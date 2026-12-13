@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Mode } from '../routes';
-import { Icon, type IconName } from './icons';
+import { GENERAL_SUGGESTIONS, suggestionsForRole, type HomeSuggestion } from './agent-suggestions';
+import { Icon } from './icons';
 import { Logo } from './Logo';
 import { RepositoryControls, WorkControls } from './WorkspaceControls';
 
@@ -11,11 +12,21 @@ const SUB_KEY: Record<Mode, string> = {
   code: 'homeSubCode',
 };
 
-const SUGGESTIONS = {
-  chat: [['doc', 'suggestSummary'], ['chat', 'suggestMeeting'], ['bulb', 'suggestConcept'], ['edit', 'suggestEmail']],
-  work: [['globe', 'suggestResearch'], ['artifacts', 'suggestReport'], ['table', 'suggestTable'], ['clock', 'suggestTask']],
-  code: [['branch', 'suggestReview'], ['flask', 'suggestTests'], ['alert', 'suggestDebug'], ['server', 'suggestServers']],
-} as const satisfies Record<Mode, readonly (readonly [IconName, string])[]>;
+const SUGGESTIONS: Record<Mode, readonly HomeSuggestion[]> = {
+  chat: GENERAL_SUGGESTIONS,
+  work: [
+    { icon: 'globe', labelKey: 'suggestResearch' },
+    { icon: 'artifacts', labelKey: 'suggestReport' },
+    { icon: 'table', labelKey: 'suggestTable' },
+    { icon: 'clock', labelKey: 'suggestTask' },
+  ],
+  code: [
+    { icon: 'branch', labelKey: 'suggestReview' },
+    { icon: 'flask', labelKey: 'suggestTests' },
+    { icon: 'alert', labelKey: 'suggestDebug' },
+    { icon: 'server', labelKey: 'suggestServers' },
+  ],
+} as const satisfies Record<Mode, readonly HomeSuggestion[]>;
 
 function greetingKey(hour: number): string {
   if (hour < 6 || hour >= 20) {
@@ -26,7 +37,10 @@ function greetingKey(hour: number): string {
 
 /** Welcome screen (NAVEGACION.md §5, DESIGN-SYSTEM.md §13): 80 px logo,
  * serif greeting by hour of day, mode subtitle and the tagline.
- * `noUsableModels` renders the honest §3.7 note with a settings deep link. */
+ * `noUsableModels` renders the honest §3.7 note with a settings deep link.
+ * In Chat mode the suggestions follow the specialty of `agentRole`
+ * (agent-suggestions.ts): a development agent offers development
+ * suggestions instead of the general ones; any other role keeps them. */
 export function Home({
   mode,
   noUsableModels = false,
@@ -35,6 +49,7 @@ export function Home({
   onSuggest,
   repository,
   greetingName = null,
+  agentRole = '',
 }: {
   mode: Mode;
   noUsableModels?: boolean;
@@ -45,9 +60,13 @@ export function Home({
   repository?: ReactNode;
   /** null greets without a name. */
   greetingName?: string | null;
+  /** Free-text role of the selected agent; '' (default) = general suggestions. */
+  agentRole?: string;
 }) {
   const { t } = useTranslation();
   const hour = new Date().getHours();
+  const suggestions: readonly HomeSuggestion[] =
+    mode === 'chat' ? suggestionsForRole(agentRole) : SUGGESTIONS[mode];
   return (
     <div className="home" data-testid="home">
       <Logo className="logo-big" />
@@ -88,11 +107,11 @@ export function Home({
       )}
       {children}
       {onSuggest !== undefined && (
-        <div className="home-suggestions">
-          {SUGGESTIONS[mode].map(([icon, label]) => (
-            <button key={label} type="button" className="btn sec sm" disabled={mode !== 'chat'} onClick={() => onSuggest(t(label))}>
+        <div className="home-suggestions" data-testid="home-suggestions">
+          {suggestions.map(({ icon, labelKey }) => (
+            <button key={labelKey} type="button" className="btn sec sm" disabled={mode !== 'chat'} onClick={() => onSuggest(t(labelKey))}>
               <Icon name={icon} size="sm" />
-              {t(label)}
+              {t(labelKey)}
             </button>
           ))}
         </div>

@@ -243,6 +243,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
       response.status,
       detail,
       parseRetryAfterMs(response.headers?.['retry-after']),
+      this.location === 'local',
     );
   }
 
@@ -306,6 +307,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
       stream_options: { include_usage: true },
       ...(request.maxOutputTokens !== undefined ? { max_tokens: request.maxOutputTokens } : {}),
       ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+      ...(request.topP !== undefined ? { top_p: request.topP } : {}),
     });
     // R1-UX.1 audit P2: connect/first-byte/inactivity deadlines bound a server
     // that leaves the connection open; the watchdog aborts the transport and
@@ -327,6 +329,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
           response.status,
           detail,
           parseRetryAfterMs(response.headers?.['retry-after']),
+          this.location === 'local',
         );
       }
       watchdog.armFirstByte();
@@ -355,7 +358,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
         }
         // Some compatible servers emit usage after finish_reason, so the stop
         // event is not necessarily the last one; keep consuming until [DONE].
-        for (const event of decodeChunk(message, toolCalls)) {
+        for (const event of decodeChunk(message, toolCalls, this.location === 'local')) {
           if (event.type === 'tool_call') {
             toolCallsSeen = true;
           }
@@ -436,7 +439,8 @@ export class OpenAICompatibleProvider implements ModelProvider {
     };
     if (payload.error !== undefined && payload.error !== null) {
       const error = typeof payload.error === 'object' ? payload.error as Record<string, unknown> : {};
-      throw mapProtocolError(error['code'], error['type'], 'response');
+      const said = error['message'];
+      throw mapProtocolError(error['code'], error['type'], 'response', this.location === 'local' && typeof said === 'string' ? said : '');
     }
     const choice = payload.choices?.[0];
     const content = choice?.message?.content;
@@ -505,7 +509,7 @@ interface StreamDelta {
   readonly tool_calls?: unknown;
 }
 
-function* decodeChunk(message: SseMessage, toolCalls: ToolCallAccumulator): Generator<ModelEvent> {
+function* decodeChunk(message: SseMessage, toolCalls: ToolCallAccumulator, local: boolean): Generator<ModelEvent> {
   let parsed: unknown;
   try {
     parsed = JSON.parse(message.data);
@@ -520,7 +524,8 @@ function* decodeChunk(message: SseMessage, toolCalls: ToolCallAccumulator): Gene
   if (errorField !== undefined && errorField !== null) {
     const errorRecord =
       typeof errorField === 'object' ? (errorField as Record<string, unknown>) : undefined;
-    throw mapProtocolError(errorRecord?.['code'], errorRecord?.['type'], 'stream');
+    const said = typeof errorField === 'string' ? errorField : errorRecord?.['message'];
+    throw mapProtocolError(errorRecord?.['code'], errorRecord?.['type'], 'stream', local && typeof said === 'string' ? said : '');
   }
   const delta = (parsed as { choices?: readonly { delta?: StreamDelta; finish_reason?: unknown }[] }).choices?.[0];
   const streamDelta = delta?.delta;

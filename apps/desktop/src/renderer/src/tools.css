@@ -126,6 +126,9 @@
 }
 .auth-it.live .cmd {
   overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  max-height: 220px;
+  overflow: auto;
   margin: 0;
 }
 .warn-list {
@@ -205,19 +208,27 @@ fieldset.field {
   height: 16px;
 }
 
-/* V2.5 (UX-10, UX-11, UX-14): tool activity is a quiet line, not a card; long lists scroll inside. */
+/* E8: tool activity as in Claude Code Desktop — one quiet line, a ruled list, a detail per row. */
 .tool-group,
 .t-dark .tool-group {
   border: 0;
   background: transparent;
-  margin: 4px 0 12px;
+  margin: 2px 0 10px;
 }
 .tool-group > summary {
-  padding: 4px 0;
-  font-size: 13.5px;
+  display: inline-flex;
+  max-width: 100%;
+  gap: 6px;
+  padding: 3px 6px;
+  margin-left: -6px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-ui);
 }
 .tool-group > summary:hover {
   color: var(--ink);
+}
+.tool-group[open] > summary .ic:last-child {
+  transform: none;
 }
 .tool-summary {
   min-width: 0;
@@ -226,9 +237,79 @@ fieldset.field {
   max-height: 340px;
   overflow: auto;
   border: 1px solid var(--line2);
-  border-radius: var(--r-md);
+  border-radius: var(--r-lg);
   margin-top: 6px;
 }
+.tool-row > summary {
+  gap: 6px;
+  padding: 7px 12px;
+  font-size: var(--fs-ui);
+}
+.tool-row > summary:hover {
+  color: var(--ink);
+}
+.tool-row[open] > summary .ic:last-child {
+  transform: rotate(90deg);
+}
+/* The verb keeps its width and the chevron is never pushed out: only the
+   target/command text truncates (a long command no longer overlaps «Ejecutó»). */
+.tool-row > summary .tool-verb,
+.tool-row > summary .ic {
+  flex: none;
+}
+.tool-verb {
+  font-weight: 400;
+  color: inherit;
+}
+.tool-target {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tool-note {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.tool-note.err {
+  color: var(--err);
+}
+.tool-detail {
+  margin: 0;
+  padding: 0 12px 10px;
+  background: transparent;
+  font-size: 12.5px;
+}
+.tool-facts {
+  margin: 4px 0 0;
+  color: var(--ink2s);
+  overflow-wrap: anywhere;
+}
+.tool-detail pre {
+  max-height: 220px;
+  overflow: auto;
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  background: var(--code-bg);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cmdline .run { font-weight: 600; }
+.cmdline .flag { color: var(--info); }
+.cmdline .str { color: var(--ok); }
+.cmdline .op { color: var(--ink2); }
+.counts { display: inline-flex; gap: 6px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.counts .add, .tool-result .add { color: var(--ok); }
+.counts .del, .tool-result .del { color: var(--err); }
+.files-card { margin: 8px 0 6px; border: 1px solid var(--line2); border-radius: var(--r-lg); font-size: var(--fs-ui); }
+.files-card h4 { margin: 0; padding: 8px 12px; font-weight: 500; border-bottom: 1px solid var(--line2); }
+.files-card ul { margin: 0; padding: 4px 0; list-style: none; max-height: 240px; overflow: auto; }
+.files-card li { display: flex; align-items: center; gap: 8px; padding: 3px 12px; }
+.files-card li .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files-card p { margin: 0; padding: 0 12px 8px; display: flex; gap: 8px; }
 .rsn-b {
   max-height: 280px;
   overflow: auto;

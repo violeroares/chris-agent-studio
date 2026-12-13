@@ -31,6 +31,8 @@ export function createGitHandlers(deps: GitHandlerDeps): { handlers: Record<stri
   const folderOf = (projectId: string, folderId: string) => {
     const folder = deps.requireProject(projectId).folders.find((candidate) => candidate.id === folderId);
     if (folder === undefined) throw new DomainError('VALIDATION', 'that folder is not part of the project');
+    // Git runs what a repository configures: not in a folder the user does not trust (ADR-104).
+    if (!folder.trusted) throw new DomainError('PERMISSION_DENIED', 'the folder is not trusted', { retryable: false });
     return folder;
   };
   const changeable = (projectId: string, folderId: string) => {
@@ -49,7 +51,7 @@ export function createGitHandlers(deps: GitHandlerDeps): { handlers: Record<stri
       [GIT_STATUS_METHOD]: async (params) => {
         const { projectId } = gitStatusParamsSchema.parse(params ?? {});
         const folders = await Promise.all(
-          deps.requireProject(projectId).folders.map(async (folder) => {
+          deps.requireProject(projectId).folders.filter((folder) => folder.trusted).map(async (folder) => {
             const base = { folderId: folder.id, path: folder.path, writable: folder.access === 'write' };
             try {
               return { ...base, repository: await git.status(folder.path), error: null };

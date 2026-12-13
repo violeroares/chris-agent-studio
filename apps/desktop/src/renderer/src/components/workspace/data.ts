@@ -21,6 +21,8 @@ import {
 
 export interface WorkspaceClient {
   request(method: string, params?: unknown, options?: { timeoutMs?: number }): Promise<unknown>;
+  /** Present on the real client; progress is only shown where events arrive. */
+  onEvent?(topic: 'compaction.state', listener: (payload: unknown) => void): () => void;
 }
 
 /** Summarizing a long conversation takes minutes, far past the default RPC wait. */
@@ -85,8 +87,23 @@ const NO_PARAMS = {};
 
 export const useAgents = (client: WorkspaceClient | null) =>
   useRemote(client, AGENTS_LIST_METHOD, NO_PARAMS, agentsListResultSchema);
-export const useProjects = (client: WorkspaceClient | null) =>
+const PROJECTS_CHANGED = 'cas:projects-changed';
+/** Said after a folder or its access changes, so what shows them asks again. */
+export const announceProjectsChanged = (): void => void window.dispatchEvent(new Event(PROJECTS_CHANGED));
+function useProjectsRefresh(reload: () => void): void {
+  useEffect(() => {
+    window.addEventListener(PROJECTS_CHANGED, reload);
+    return () => window.removeEventListener(PROJECTS_CHANGED, reload);
+  }, [reload]);
+}
+
+const useProjectList = (client: WorkspaceClient | null) =>
   useRemote(client, PROJECTS_LIST_METHOD, NO_PARAMS, projectsListResultSchema);
+export const useProjects = (client: WorkspaceClient | null) => {
+  const projects = useProjectList(client);
+  useProjectsRefresh(projects.reload);
+  return projects;
+};
 export const useThreads = (client: WorkspaceClient | null) =>
   useRemote(client, THREADS_LIST_METHOD, NO_PARAMS, threadsListResultSchema);
 

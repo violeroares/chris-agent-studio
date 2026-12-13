@@ -213,6 +213,10 @@ export class RunRepository {
     this.driver.run('UPDATE runs SET stop_reason = NULL WHERE id = ?', [runId]);
   }
 
+  setModelRef(runId: string, modelRef: ModelRef): void {
+    this.driver.run('UPDATE runs SET model_ref_json = ? WHERE id = ?', [JSON.stringify(modelRef), runId]);
+  }
+
   markCompleted(runId: string, at: number, usage: RunUsage | null): void {
     this.patch(runId, 'completed', { endedAt: at, usage });
   }

@@ -103,6 +103,7 @@ interface FakeClientOptions {
   agents?: unknown[];
   projects?: unknown[];
   plan?: unknown;
+  plans?: unknown[];
 }
 
 function interruptedRun(overrides: Partial<RunDTO> = {}): RunDTO {
@@ -163,6 +164,8 @@ function fakeClient(options: FakeClientOptions = {}): FakeClient {
           return { projects: options.projects ?? [] };
         case 'context.get':
           return { plan: options.plan, usage: { runs: 0, inputTokens: null, outputTokens: null, exact: true, complete: true } };
+        case 'plan.list':
+          return { plans: options.plans ?? [] };
         case 'threads.assign':
           return { thread };
         default:
@@ -854,6 +857,28 @@ describe('R1-UX1-B.3 V2.4 conversation surface', () => {
     expect(screen.getByText('Sin modelos descubiertos')).toBeTruthy();
   });
 
+  it('says so when a finished run answered nothing', async () => {
+    renderChat(fakeClient({ messages: [message(), message({ id: MSG_ASSISTANT, role: 'assistant', text: '', runId: RUN_ID })] }), { modelRef: MODEL_REF });
+    await loadChat();
+    expect(screen.getByTestId(`empty-answer-${MSG_ASSISTANT}`)).toBeTruthy();
+  });
+
+  it('offers the next step of a finished answer and sends it only when chosen', async () => {
+    const client = fakeClient({
+      messages: [message(), message({ id: MSG_ASSISTANT, role: 'assistant', text: 'No pude.', runId: RUN_ID })],
+      toolCalls: [{
+        id: `tcl_${'0'.repeat(25)}1`, runId: RUN_ID, threadId: THREAD_ID, seq: 0, toolName: 'terminal.run', toolVersion: '1', trustLevel: 'N2', effects: ['exec'], status: 'failed',
+        inputSummary: 'npm test', view: null, resultText: null, resultTruncated: false, errorCode: null, approvalId: null, operationDigest: null, checkpointId: null, startedAt: TS, endedAt: TS, durationMs: 1,
+      }],
+    });
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    const chip = await screen.findByTestId('suggestion-retry');
+    expect(client.requests.filter((entry) => entry.method === 'chat.send')).toHaveLength(0);
+    fireEvent.click(chip);
+    await waitFor(() => expect(client.requests.filter((entry) => entry.method === 'chat.send')).toHaveLength(1));
+  });
+
   it('regenerates the last user message from the last assistant response', async () => {
     const client = fakeClient({
       messages: [
@@ -975,6 +1000,43 @@ describe('ChatView — agent, project and context (R2)', () => {
     fireEvent.click(await screen.findByTestId('cmp-project'));
     fireEvent.click(screen.getByRole('menuitemradio', { name: 'Melodya' }));
     expect(onDraftAssignmentChange).toHaveBeenCalledWith({ projectId: project.id, agentId: agent.id });
+  });
+
+  it('offers the suggestions of the selected agent on the welcome screen', async () => {
+    const devAgent = { ...agent, id: `agt_${'0'.repeat(25)}2`, name: 'Devon', role: 'Desarrollador de software' };
+    const { rerender } = render(
+      <I18nextProvider i18n={i18n}>
+        <ChatView
+          client={fakeClient({ agents: [devAgent] })}
+          thread={null}
+          chatWidth="normal"
+          modelRef={null}
+          onModelRefChange={vi.fn()}
+          onOpenSettings={vi.fn()}
+          interactive
+          draftAssignment={{ projectId: null, agentId: devAgent.id }}
+        />
+      </I18nextProvider>,
+    );
+    await screen.findByTestId('home-suggestions');
+    expect(screen.getByTestId('home-suggestions').textContent).toContain('Implementar una funcionalidad');
+    expect(screen.queryByText('Resumir un documento')).toBeNull();
+
+    rerender(
+      <I18nextProvider i18n={i18n}>
+        <ChatView
+          client={fakeClient({ agents: [devAgent] })}
+          thread={null}
+          chatWidth="normal"
+          modelRef={null}
+          onModelRefChange={vi.fn()}
+          onOpenSettings={vi.fn()}
+          interactive
+          draftAssignment={{ projectId: null, agentId: null }}
+        />
+      </I18nextProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('home-suggestions').textContent).toContain('Resumir un documento'));
   });
 
   it('shows how much of the context window the conversation uses', async () => {
@@ -1099,14 +1161,14 @@ describe('ChatView — run status and recoverable stops (R3.1 E3)', () => {
     await streaming(fakeClient({ toolCalls: [call('pending_approval')] }));
     await waitFor(() => expect(screen.getByTestId('run-status').textContent).toContain('Esperando aprobación'));
     expect(screen.getByTestId('run-status').textContent).toContain('1 operación');
-    expect(screen.getByTestId('run-status').textContent).toMatch(/\d+:\d{2}/);
+    expect(screen.getByTestId('run-status').textContent).toMatch(/\d+s/);
   });
 
   it('keeps saying it is cancelling until the operation ends', async () => {
     const snapshot: { unconfirmed: { runId: string; stillRunning: boolean }[] } = { unconfirmed: [] };
     const client = fakeClient(snapshot);
     await streaming(client);
-    expect(screen.getByTestId('run-status').textContent).toContain('Ejecutando');
+    expect(screen.getByTestId('run-status').textContent).toContain('Pensando');
     client.emit('run.state', { ...at, status: 'streaming', cancelling: true });
     expect(screen.getByTestId('run-status').textContent).toContain('Cancelando');
     snapshot.unconfirmed = [{ runId: RUN_ID, stillRunning: true }];
@@ -1244,7 +1306,7 @@ describe('ChatView: states of a run (R3.1 E6)', () => {
         operationDigest: null, checkpointId: null, startedAt: TS, endedAt: null, durationMs: null,
       }],
     });
-    await waitFor(() => expect(status()).toContain('Ejecutando herramientas'));
+    await waitFor(() => expect(status()).toContain('Leyendo archivos'));
   });
 
   it('does not offer to continue before the wait is over, and dates it in the app language', async () => {
@@ -1336,5 +1398,216 @@ describe('ChatView: message queue (V2.5 E11)', () => {
     await waitFor(() => expect(screen.queryByTestId('chat-streaming')).toBeNull());
     expect(screen.getByTestId('message-queue').textContent).toContain('después');
     expect(sent(client)).toBe(1);
+  });
+});
+
+describe('ChatView: composer states (Claude Code Desktop parity)', () => {
+  /** The send button in a thread: visible, with its glyph kind and readiness. */
+  const sendState = () => {
+    const send = screen.getByTestId('cmp-send');
+    return {
+      kind: send.getAttribute('data-icon-kind'),
+      ready: send.classList.contains('ready'),
+      disabled: (send as HTMLButtonElement).disabled,
+    };
+  };
+
+  it('welcome composer: up arrow, disabled and visible without text, solid with text', async () => {
+    const client = fakeClient();
+    const create = vi.fn(async () => thread);
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ChatView client={client} thread={null} draftMode="work" chatWidth="normal"
+          modelRef={MODEL_REF} onModelRefChange={vi.fn()} onOpenSettings={vi.fn()}
+          onCreateThread={create} interactive />
+      </I18nextProvider>,
+    );
+    // Without text: the up arrow stays visible, disabled, with no solid fill.
+    const empty = screen.getByTestId('cmp-send');
+    expect(empty.getAttribute('data-icon-kind')).toBe('up');
+    expect(empty.querySelector('svg[data-icon="up"]')).toBeTruthy();
+    expect((empty as HTMLButtonElement).disabled).toBe(true);
+    expect(empty.classList.contains('ready')).toBe(false);
+    // With text: same up arrow, now a solid ready button and enabled.
+    fireEvent.change(screen.getByTestId('cmp-input'), { target: { value: 'hola' } });
+    await waitFor(() => {
+      const state = sendState();
+      expect(state.kind).toBe('up');
+      expect(state.ready).toBe(true);
+      expect(state.disabled).toBe(false);
+    });
+    // The mic always sits immediately left of the send button (visual order,
+    // which flex `order` may define independently of the DOM order).
+    const composer = screen.getByTestId('chat-composer');
+    const visual = (a: HTMLElement, b: HTMLElement): number =>
+      a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
+    const ordered = [...composer.querySelectorAll('[data-testid="cmp-input"],[data-testid="cmp-mic"],[data-testid="cmp-send"]')]
+      .sort((a, b) => visual(a as HTMLElement, b as HTMLElement));
+    expect(ordered.map((node) => node.getAttribute('data-testid'))).toEqual(['cmp-input', 'cmp-mic', 'cmp-send']);
+  });
+
+  it('conversation composer: return arrow, disabled and visible without text, solid with text', async () => {
+    const client = fakeClient({ messages: [message()] });
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    // Without text: the corner-down-left arrow stays visible, disabled.
+    const empty = screen.getByTestId('cmp-send');
+    expect(empty.getAttribute('data-icon-kind')).toBe('return');
+    expect(empty.querySelector('svg[data-icon="return"]')).toBeTruthy();
+    expect((empty as HTMLButtonElement).disabled).toBe(true);
+    expect(empty.classList.contains('ready')).toBe(false);
+    // With text: same return arrow inside the solid ready button.
+    fireEvent.change(screen.getByTestId('cmp-input'), { target: { value: 'hola' } });
+    await waitFor(() => {
+      const state = sendState();
+      expect(state.kind).toBe('return');
+      expect(state.ready).toBe(true);
+      expect(state.disabled).toBe(false);
+    });
+    expect(screen.getByTestId('chat-composer').querySelector('svg[data-icon="return"]')).toBeTruthy();
+  });
+
+  it('running: the bare stop square replaces the send button, mic stays at its left', async () => {
+    const client = fakeClient({ messages: [message()] });
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    await startStreaming(client);
+    expect(screen.queryByTestId('cmp-send')).toBeNull();
+    const stop = screen.getByTestId('cmp-stop');
+    expect(stop.classList.contains('stop')).toBe(true);
+    // No solid container: the control itself is the square, on a plain surface.
+    expect(stop.classList.contains('ready')).toBe(false);
+    const composer = screen.getByTestId('chat-composer');
+    const visual = (a: HTMLElement, b: HTMLElement): number =>
+      a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
+    const order = [...composer.querySelectorAll('[data-testid]')]
+      .filter((node) => node.hasAttribute('data-testid'))
+      .sort((a, b) => visual(a as HTMLElement, b as HTMLElement))
+      .map((node) => node.getAttribute('data-testid'));
+    expect(order).toEqual(['cmp-input', 'cmp-add', 'cmp-mic', 'cmp-stop']);
+    // Stopping still works and the send button returns when idle.
+    fireEvent.click(screen.getByTestId('cmp-stop'));
+    await waitFor(() => {
+      expect(client.requests.some((entry) => entry.method === 'run.cancel')).toBe(true);
+    });
+    await waitFor(() => expect(screen.queryByTestId('cmp-stop')).toBeNull());
+    expect(screen.getByTestId('cmp-send')).toBeTruthy();
+  });
+
+  it('the layout does not jump between empty and filled drafts', async () => {
+    const client = fakeClient();
+    const create = vi.fn(async () => thread);
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ChatView client={client} thread={null} draftMode="work" chatWidth="normal"
+          modelRef={MODEL_REF} onModelRefChange={vi.fn()} onOpenSettings={vi.fn()}
+          onCreateThread={create} interactive />
+      </I18nextProvider>,
+    );
+    const composer = screen.getByTestId('chat-composer');
+    const before = [...composer.children]
+      .filter((child): child is HTMLElement => child instanceof HTMLElement && child.hasAttribute('data-testid'))
+      .map((child) => child.getAttribute('data-testid'));
+    fireEvent.change(screen.getByTestId('cmp-input'), { target: { value: 'hola' } });
+    await waitFor(() => expect(sendState().ready).toBe(true));
+    fireEvent.change(screen.getByTestId('cmp-input'), { target: { value: '' } });
+    await waitFor(() => expect(sendState().ready).toBe(false));
+    const after = [...composer.children]
+      .filter((child): child is HTMLElement => child instanceof HTMLElement && child.hasAttribute('data-testid'))
+      .map((child) => child.getAttribute('data-testid'));
+    // Same controls, same positions, same count: nothing moves while typing.
+    expect(after).toEqual(before);
+  });
+
+  it('Enter sends and Shift+Enter does not in the compact composer', async () => {
+    const client = fakeClient({ messages: [message()] });
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    const input = screen.getByTestId('cmp-input');
+    fireEvent.change(input, { target: { value: 'hola' } });
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    expect(client.requests.some((entry) => entry.method === 'chat.send')).toBe(false);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => {
+      expect(client.requests.some((entry) => entry.method === 'chat.send')).toBe(true);
+    });
+  });
+});
+
+describe('where the work plan is drawn', () => {
+  beforeAll(async () => {
+    await initI18n('es');
+  });
+  afterEach(cleanup);
+
+  const PLAN_ID = `pln_${'0'.repeat(25)}1`;
+  const plan = (over: Record<string, unknown> = {}) => ({
+    id: PLAN_ID,
+    threadId: THREAD_ID,
+    number: 1,
+    title: 'Informe',
+    state: 'active',
+    version: 1,
+    anchor: { runId: OTHER_RUN_ID, textOffset: 0 },
+    lastRunId: OTHER_RUN_ID,
+    createdAt: TS,
+    updatedAt: TS,
+    tasks: [{ key: 't1', parent: null, title: 'Revisar', status: 'pending', reason: null, after: [], declared: [], observed: [] }],
+    ...over,
+  });
+  const earlier = [
+    message({ text: 'planifica' }),
+    message({ id: MSG_ASSISTANT, role: 'assistant', text: 'Primera respuesta.', runId: OTHER_RUN_ID }),
+  ];
+  const follows = (first: Element, second: Element): boolean => (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  const card = () => screen.findByTestId('plan-card-1');
+
+  it('keeps the active plan under everything the run produces, above the activity line, as one element', async () => {
+    const client = fakeClient({ messages: earlier, plans: [plan()] });
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    const atRest = await card();
+    expect(follows(screen.getByTestId(`msg-${MSG_ASSISTANT}`), atRest)).toBe(true);
+
+    await startStreaming(client);
+    // A later run that has not touched the plan yet: what it writes still goes above it.
+    client.emit('run.delta', { runId: RUN_ID, threadId: THREAD_ID, part: 'text', text: 'Respuesta parcial' });
+    await waitFor(() => expect(screen.getByTestId('chat-streaming').textContent).toContain('parcial'));
+    expect(follows(screen.getByTestId('chat-streaming'), atRest)).toBe(true);
+    expect(follows(atRest, screen.getByTestId('run-status'))).toBe(true);
+
+    client.emit('plan.updated', { threadId: THREAD_ID, plan: plan({ version: 2, lastRunId: RUN_ID, title: 'Informe revisado' }) });
+    await waitFor(() => expect(screen.getByTestId('plan-card-1').textContent).toContain('Informe revisado'));
+    expect(screen.getAllByTestId('plan-card-1')).toHaveLength(1);
+    expect(screen.getByTestId('plan-card-1')).toBe(atRest);
+    expect(follows(atRest, screen.getByTestId('run-status'))).toBe(true);
+  });
+
+  it('keeps what the person folded while the run goes on', async () => {
+    const client = fakeClient({ messages: earlier, plans: [plan()] });
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    fireEvent.click((await card()).querySelector('.plan-head')!);
+    await startStreaming(client);
+    client.emit('plan.updated', { threadId: THREAD_ID, plan: plan({ version: 2, lastRunId: RUN_ID }) });
+    expect(screen.getByTestId('plan-card-1').querySelector('.plan-head')!.getAttribute('aria-expanded')).toBe('false');
+    globalThis.localStorage.clear();
+  });
+
+  it('leaves a finished plan with the run that finished it and a replaced one where it was made', async () => {
+    const done = [{ key: 't1', parent: null, title: 'Revisar', status: 'completed', reason: null, after: [], declared: [], observed: [] }];
+    const client = fakeClient({
+      messages: [
+        ...earlier,
+        message({ id: `msg_${'0'.repeat(25)}3`, text: 'otra cosa' }),
+        message({ id: `msg_${'0'.repeat(25)}4`, role: 'assistant', text: 'Segunda respuesta.', runId: RUN_ID }),
+      ],
+      plans: [plan({ state: 'closed', tasks: done })],
+    });
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    const finished = await card();
+    expect(follows(finished, screen.getByTestId(`msg-msg_${'0'.repeat(25)}3`))).toBe(true);
+    expect(screen.getByTestId(`msg-${MSG_ASSISTANT}`).contains(finished)).toBe(true);
   });
 });

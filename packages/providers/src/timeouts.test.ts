@@ -56,7 +56,7 @@ describe('createStreamWatchdog', () => {
     expect(error).toBeInstanceOf(DomainError);
     expect(error.code).toBe('TIMEOUT');
     expect(error.retryable).toBe(true);
-    expect(error.message).toBe('provider did not respond within the connection deadline');
+    expect(error.message).toBe('provider did not start responding within the deadline (it may still be loading the model)');
     watchdog.dispose();
   });
 

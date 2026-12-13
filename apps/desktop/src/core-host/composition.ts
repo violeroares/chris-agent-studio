@@ -21,6 +21,7 @@ import {
   RUN_CANCEL_METHOD,
   RUN_DISCARD_METHOD,
   RUN_RESUME_METHOD,
+  RUN_YIELD_METHOD,
   RUNS_LIST_METHOD,
   THREADS_FORK_METHOD,
   THREADS_ORGANIZE_METHOD,
@@ -48,6 +49,7 @@ import {
   providersTestParamsSchema,
   providersUpsertParamsSchema,
   runCancelParamsSchema,
+  runYieldParamsSchema,
   runDiscardParamsSchema,
   runResumeParamsSchema,
   runsListParamsSchema,
@@ -76,6 +78,8 @@ import {
   type SqlDriver,
 } from '@cas/persistence';
 import type { SecretChannel } from '../shared/secrets';
+import type { ProviderFetch } from '@cas/providers';
+import { createLocalModels } from './local-models';
 import { createProviderRegistry, toolCallingSupport, type ProviderFactory } from './provider-registry';
 import { createGitHandlers } from './git-handlers';
 import { createProfileHandlers, type AvatarPicker } from './profile';
@@ -83,7 +87,7 @@ import { createToolsService, type PermissionConfirmer, type WriteAccessConfirmer
 import { createPrivacyService } from './privacy-service';
 import { createSecretResolver } from './secrets';
 import type { FolderPicker } from './folders';
-import { createWorkspace } from './workspace-handlers';
+import { createWorkspace , type TrustConfirmer } from './workspace-handlers';
 
 /**
  * Core Host composition (pure: no electron, no process globals). Builds the
@@ -151,9 +155,13 @@ export interface CoreHostServicesOptions {
   readonly shutdownSignal?: AbortSignal;
   readonly cancelRetryMs?: number;
   /** Test seam (R1-D14); production builds OpenAI-compatible adapters. */
+  /** Test seam: the HTTP client of the local engine's own API. */
+  readonly ollamaFetch?: ProviderFetch | undefined;
   readonly providerFactory?: ProviderFactory;
   /** Native folder dialog (main). Without it no folder can be granted. */
   readonly pickFolder?: FolderPicker;
+  /** `main` asking the user to trust a folder; without it nothing is ever trusted. */
+  readonly confirmFolderTrust?: TrustConfirmer;
   /** The profile database file; without it there are no copies to manage nor cleanup. */
   readonly dbPath?: string;
   /** Where the avatar lives and how it is chosen; without it the profile has no picture. */
@@ -277,6 +285,14 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     ...(options.shutdownSignal !== undefined ? { shutdownSignal: options.shutdownSignal } : {}),
   });
 
+  const localRuntime = createLocalModels({
+    bus,
+    providers: providersRepo,
+    models: modelsRepo,
+    inUse: () => runtime.modelsInUse(),
+    ...(options.ollamaFetch !== undefined ? { fetchImpl: options.ollamaFetch } : {}),
+  });
+
   async function discoverModels(providerId: string) {
     const provider = providersRepo.get(providerId);
     if (provider === null) {
@@ -289,7 +305,8 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
       }
     };
     assertCurrent();
-    const discovered = await adapter.listModels(AbortSignal.timeout(PROVIDER_CALL_TIMEOUT_MS));
+    const listed = await adapter.listModels(AbortSignal.timeout(PROVIDER_CALL_TIMEOUT_MS));
+    const discovered = await localRuntime.enrich(provider, listed, AbortSignal.timeout(PROVIDER_CALL_TIMEOUT_MS));
     withTransaction(driver, () => {
       assertCurrent();
       for (const info of discovered) {
@@ -396,9 +413,13 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
       const run = runtime.cancelRun(parsed.runId);
       return { runId: run.id, status: run.status, ...(runtime.isCancelling(run.id) ? { cancelling: true } : {}) };
     },
+    [RUN_YIELD_METHOD]: (params) => {
+      const { runId, withdraw } = runYieldParamsSchema.parse(params ?? {});
+      return { runId, accepted: runtime.yieldRun(runId, withdraw) };
+    },
     [RUN_RESUME_METHOD]: async (params) => {
       const parsed = runResumeParamsSchema.parse(params ?? {});
-      const run = await runtime.resumeRun(parsed.runId);
+      const run = await runtime.resumeRun(parsed.runId, parsed.modelRef);
       return { runId: run.id, status: run.status };
     },
     [RUN_DISCARD_METHOD]: (params) => {
@@ -555,6 +576,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
       return { models: await discoverModels(parsed.providerId) };
     },
 
+    ...localRuntime.handlers,
     [MODELS_SET_TOOL_CALLING_METHOD]: (params) => {
       const parsed = modelsSetToolCallingParamsSchema.parse(params ?? {});
       modelsRepo.setToolCalling(parsed.providerId, parsed.modelId, parsed.enabled);
@@ -571,7 +593,12 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
           removeCheckpoint: toolsService.removeCheckpoint,
           signal: options.shutdownSignal,
         }).handlers),
-    ...workspace.handlers({ runtime, bus, pickFolder: options.pickFolder ?? (async () => null) }),
+    ...workspace.handlers({
+      runtime,
+      bus,
+      pickFolder: options.pickFolder ?? (async () => null),
+      confirmTrust: options.confirmFolderTrust ?? (async () => false),
+    }),
   };
   const git = createGitHandlers({
     requireProject: (projectId) => workspace.requireProject(projectId),
@@ -595,6 +622,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     runtime,
     handlers,
     dispose: () => {
+      localRuntime.dispose();
       runtime.dispose();
       void git.dispose().catch(() => undefined);
       if (toolsService !== null) {

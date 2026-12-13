@@ -2,6 +2,70 @@
 
 Versiones de la aplicación de escritorio (`apps/desktop/package.json`). Los paquetes internos del monorepo no se publican y no se versionan con ella.
 
+## 0.0.7 — composer refinado y plan de tareas dinámico (candidato, 2026-12-13)
+
+Sin publicar y sin firma. Sin migraciones nuevas. Desarrollado por CAS (primera pasada del composer) y Claude (corrección visual y plan de tareas). Sin verificación por un agente distinto.
+
+### Composer
+
+- Los dos composers se corrigieron por comparación visual con Claude Code Desktop: iconos y texto legibles, selectores debajo de la caja en bienvenida y repartidos a izquierda y derecha en la conversación (`DESIGN-SYSTEM.md` §20.1).
+- Envío siempre visible: atenuado sin texto y sobre fondo de acento al escribir, con flecha arriba en bienvenida y de retorno en la conversación. Micrófono a la izquierda del envío y cuadrado de detención pequeño.
+
+### Plan de tareas
+
+- El plan de trabajo activo ya no queda atrás: acompaña la ejecución, debajo de lo último que hizo el agente y encima del indicador de actividad (`DESIGN-SYSTEM.md` §20.2).
+- El plan se actualiza en el mismo elemento, conserva si estaba contraído y no baja a quien subió a leer. Es un cambio de presentación: el runtime de planificación no cambia.
+
+## 0.0.6 — consolidación del desarrollo autónomo (candidato, 2026-12-13)
+
+Sin publicar y sin firma. Verificado por un agente distinto, solo en los cambios de 0.0.6 (`ENTREGA-CANDIDATO-0.0.6.md`). Migración 0028 (confianza por carpeta).
+
+### Confianza y permisos
+
+- Confianza en el espacio de trabajo por carpeta, persistente y revocable (ADR-104). Las carpetas ya concedidas quedan confiables con su acceso; las nuevas se añaden con lectura y escritura tras confirmarlo.
+- En Acceso completo, editar, volver a editar, probar, compilar y cambiar de rama ya no pide confirmación (ADR-105). Una inserción repetida no duplica contenido y un comando de efectos desconocidos se confirma antes de repetirse.
+- Las formas forzadas o destructivas de Git, las publicaciones y `format` de una unidad piden aprobación también envueltas, redirigidas o con otra escritura del programa (hallazgos de la verificación independiente).
+- Un comando detenido por tiempo límite se confirma antes de repetirse. No se crean puntos de restauración de una carpeta sin confianza.
+- `cmd /c` se clasifica por lo que ejecuta: un borrado envuelto ahora pide aprobación. Publicar fuera del equipo también.
+
+### Interfaz
+
+- Sugerencias de inicio por especialidad del agente (ADR-103).
+- Actividad de herramientas, grupo de conversaciones, separadores y composer (ADR-106).
+
+## 0.0.5 — candidato de uso interno (2026-12-13)
+
+Sin publicar y sin firma. La verificación por un agente distinto que exige `AGENTS.md` queda **pendiente** para el cierre formal de la versión. Sin migraciones de base de datos nuevas.
+
+### Fiabilidad
+
+- Una aprobación de un comando largo ya no rompe la lista de aprobaciones ni deja la herramienta en curso (E0, ADR-094).
+- Errores de proveedores locales distinguidos por causa: conexión, carga del modelo, primer token e inactividad (E1, ADR-096).
+- Se puede reanudar con otro modelo, a elección; las interrupciones tienen cierre visible (E2, ADR-097).
+- La compactación tiene presupuesto de salida suficiente, progreso y cancelación (E3, ADR-098).
+
+### Permisos
+
+- Menos confirmaciones para consultas de solo lectura, también compuestas, sin relajar las operaciones sensibles, destructivas o inciertas (E6, ADR-095).
+- Las confirmaciones son ventanas propias de CAS y reflejan el permiso efectivo (E8, ADR-101).
+
+### Modelos locales
+
+- Ventana de contexto y capacidades leídas de Ollama, parámetros por modelo, carga y descarga manual (E4 y E5, ADR-099).
+
+### Interfaz
+
+- «Enviar ahora» sin cortar la operación en curso; Ctrl+Intro pone en cola (E7, ADR-100).
+- Lista de tareas, actividad de herramientas en tres niveles, tarjeta de archivos, panel de contexto y composer compacto según Claude Code Desktop (E8, `DESIGN-SYSTEM.md` §20).
+- Indicador de actividad con estado real, botón para volver al final y credenciales ocultas en el historial de comandos (E9).
+- Sugerencias de continuación sin solicitudes adicionales al modelo (E10, ADR-102).
+
+### Limitaciones conocidas
+
+- Sin validar con Ollama ni Basalt reales.
+- `pnpm check` puede fallar de forma intermitente en `transport-robustness.test.ts` (ver `BACKLOG.md`).
+- Adjuntar archivos y dictado siguen deshabilitados.
+
 ## 0.0.4 — candidato (2026-12-13)
 
 Sin publicar. Instalación limpia recomendada.

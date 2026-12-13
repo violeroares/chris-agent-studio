@@ -47,6 +47,15 @@ export interface OperationClassification {
   readonly dataLeavesDevice: boolean;
   /** Commands only: nothing in it reaches outside the working folder or names a sensitive file. */
   readonly confined?: boolean;
+  /** Running it again after a known outcome duplicates nothing: a verification, or a write of what is already there. */
+  readonly repeatable?: boolean;
+  /**
+   * Checked against the current state of its target when prepared (an expected content hash), so it
+   * cannot apply a second time unnoticed: it is never asked about as a repetition.
+   */
+  readonly stateBound?: boolean;
+  /** What it would add is already there; if it already succeeded once, running it again is a no-op. */
+  readonly effectPresent?: boolean;
 }
 
 export interface PreparedOperation {
@@ -62,6 +71,8 @@ export interface ToolOutput {
   readonly text: string;
   readonly isError?: boolean;
   readonly truncated?: boolean;
+  /** It was stopped by its time limit, so how far it got is not known. */
+  readonly timedOut?: boolean;
   /** Post-state the journal can use to reconcile after a crash (e.g. new sha256). */
   readonly effectHash?: string;
 }

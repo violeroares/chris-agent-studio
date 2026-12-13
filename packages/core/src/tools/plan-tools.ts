@@ -60,6 +60,25 @@ export const PLAN_TOOL_LIST: readonly PlanTool[] = [
   ),
 ];
 
+/** Limits the host checks on arrival; repeated in every request they only cost tokens. */
+const HOST_CHECKED = new Set(['minLength', 'maxLength', 'minimum', 'maximum', 'exclusiveMinimum', 'minItems', 'maxItems', 'pattern']);
+
+function lean(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(lean);
+  if (typeof schema !== 'object' || schema === null) return schema;
+  return Object.fromEntries(
+    Object.entries(schema)
+      .filter(([key]) => !HOST_CHECKED.has(key))
+      // The keys under "properties" are names of fields, never keywords.
+      .map(([key, value]) => [key, key === 'properties' ? Object.fromEntries(Object.entries(value as object).map(([name, inner]) => [name, lean(inner)])) : lean(value)]),
+  );
+}
+
+/** A plan tool as it is offered: same fields, types and required ones, without the limits. */
+export function leanSpec<Spec extends { readonly inputSchema: Record<string, unknown> }>(spec: Spec): Spec {
+  return { ...spec, inputSchema: lean(spec.inputSchema) as Record<string, unknown> };
+}
+
 /** Fixed text: nothing that changes between requests goes in the instructions. */
 export const PLAN_INSTRUCTIONS = [
   'Use a work plan (plan__create) for work with several stages: changes across files or components, audits and research, work that needs implementation and then validation, or work likely to span several runs. Do not plan for simple questions or direct answers.',

@@ -28,6 +28,22 @@
   --f-response: var(--f-sans);
   --f-code: var(--f-mono);
   --code-size: 13px;
+  /* Claude Code Desktop density (E8): interface text and rows. */
+  --fs-ui: 14px;
+  --fs-meta: 12.5px;
+  /* Composer scale, measured on Claude Code Desktop screenshots (DESIGN-SYSTEM.md §20.1).
+   * Icon sizes are the SVG box; the official glyphs draw about 60-70 % of it, so the
+   * box is chosen for the visible drawing. Do not shrink these to look compact. */
+  --cmp-fs-input: 15px;
+  --cmp-fs-select: 14px;
+  --cmp-ic: 21px;
+  --cmp-ic-pill: 19px;
+  --cmp-ic-chev: 20px;
+  --cmp-ic-return: 20px;
+  --cmp-btn: 28px;
+  --cmp-btn-r: 8px;
+  --cmp-stop: 12px;
+  --cmp-stop-r: 3px;
   --r-sm: 6px;
   --r-md: 10px;
   --r-lg: 14px;
@@ -547,6 +563,14 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
 
 .rz-v.drag {
   background: var(--acc);
+}
+
+/* Claude Code Desktop edges (ADR-106): while the context panel
+   occupies its edge, the header draws a 1 px `--line` bottom separator that
+   meets the panel resizer, itself 1 px of `--line`. With the panel closed,
+   maximized away or fullscreen the header draws none. */
+.tb.edge {
+  border-bottom: 1px solid var(--line);
 }
 
 /* Bottom-panel resizer (V2.4 `.rz-h`): same hit-area/hover/drag pattern. */
@@ -3169,7 +3193,7 @@ html[data-motion='reduced'] .cursor::after {
 }
 
 .cmp:focus-within {
-  border-color: var(--ink3);
+  border-color: color-mix(in srgb, var(--ink3) 45%, var(--line));
 }
 
 .cmp-input {
@@ -3177,24 +3201,58 @@ html[data-motion='reduced'] .cursor::after {
   border: 0;
   background: transparent;
   resize: none;
-  padding: 16px 18px 6px;
+  padding: 13px 16px 0;
   font-family: var(--f-response);
-  font-size: 15px;
+  /* Claude Code Desktop parity: typed text and placeholder. */
+  font-size: var(--cmp-fs-input);
   line-height: 1.55;
   min-height: 56px;
   max-height: 240px;
   outline: none;
+  color: var(--ink);
 }
 
 .cmp-input::placeholder {
-  color: var(--ink3);
+  /* A readable secondary tone, never a barely visible one. */
+  color: var(--ink2);
 }
 
 .cmp-bar {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 6px 10px 10px 10px;
+  padding: 4px 6px 8px;
+}
+
+/* Composer icons: the visible drawing matches the reference, in full ink. */
+.cmp .ib .ic {
+  width: var(--cmp-ic);
+  height: var(--cmp-ic);
+  stroke-width: 1.75;
+}
+
+.cmp .pill .ic,
+.cmp-under .pill .ic {
+  width: var(--cmp-ic-pill);
+  height: var(--cmp-ic-pill);
+  stroke-width: 1.9;
+}
+
+/* The chevron draws only 10 of 24 units: a larger box, pulled in so it takes no extra room. */
+.cmp-under .pill .ic.xs {
+  width: var(--cmp-ic-chev);
+  height: var(--cmp-ic-chev);
+  margin: 0 -5px;
+}
+
+/* Attach, tools and dictation are not available yet: still dimmed, but readable. */
+.cmp .ib {
+  color: var(--ink);
+}
+
+.cmp .ib[disabled] {
+  opacity: 0.8;
+  cursor: default;
 }
 
 .cmp-phase {
@@ -3216,6 +3274,13 @@ html[data-motion='reduced'] .cursor::after {
   color: var(--ink2);
   white-space: nowrap;
   max-width: 300px;
+}
+
+/* The icon never shrinks: only the label truncates, and only when the bar
+   truly has no room left for it (the pills keep their natural width while
+   space is available). */
+.pill > .ic {
+  flex: none;
 }
 
 .pill > span {
@@ -3244,20 +3309,12 @@ html[data-motion='reduced'] .cursor::after {
   color: var(--ink2);
 }
 
-.cmp-bar .pill {
-  height: 36px;
-  padding: 0 11px;
-  font-size: 13px;
-  gap: 7px;
-  flex-shrink: 1;
-}
-
 .cmp {
   container-type: inline-size;
 }
 
 @container (max-width: 310px) {
-  .cmp-bar .pill .pl {
+  .cmp-under .pill .pl {
     display: none;
   }
 }
@@ -3270,6 +3327,16 @@ html[data-motion='reduced'] .cursor::after {
 .chat-draft .composer-dock {
   padding: 8px 0 0;
   background: none;
+}
+
+/* Welcome screen: narrower than the conversation column, as in the reference; the context
+   selectors sit under the box. */
+.chat-draft .composer-dock .dock-col {
+  max-width: 660px;
+}
+
+.chat-draft .cmp-bar {
+  width: 100%;
 }
 
 .chat-draft .dock-note {
@@ -3349,43 +3416,96 @@ html[data-motion='reduced'] .cursor::after {
   }
 }
 
-/* Send/stop button (prototype 249-252 + 478-479). */
+/* Send/stop button (Claude Code Desktop parity): 28 × 28 px surface, 8 px
+ * radius, 16 px glyph. Empty draft: the icon stays visible in a muted tone
+ * without a solid background (like Claude's disabled send). With text: a
+ * solid rounded button in the primary action color and a contrasting icon.
+ * The stop control is the bare 12 px rounded square, on a 28 × 28 px
+ * surface, without any solid container around it. */
 .send {
-  width: 38px;
-  height: 38px;
-  border-radius: 11px;
-  background: var(--acc);
-  color: var(--on-acc);
+  width: var(--cmp-btn);
+  height: var(--cmp-btn);
+  border-radius: var(--cmp-btn-r);
   display: grid;
   place-items: center;
   flex: none;
+  padding: 0;
+  color: var(--ink3);
+  background: transparent;
   transition:
-    opacity var(--t-fast),
+    background var(--t-fast),
+    color var(--t-fast),
     transform var(--t-fast);
 }
 
 .send:hover:not([disabled]) {
-  opacity: 0.9;
+  color: var(--ink2);
 }
 
 .send:active:not([disabled]) {
   transform: scale(0.96);
 }
 
+/* Disabled (no text yet, or nothing to send): visible, muted, no solid fill. */
 .send[disabled] {
-  opacity: 0.35;
   cursor: default;
 }
 
-.send .ic {
-  width: 20px;
-  height: 20px;
+.send.ready {
+  /* Shorthand (not the longhand): the base rule transitions the `background`
+   * shorthand, and a longhand override does not retrigger it consistently. */
+  background: var(--acc);
+  /* Contrast per theme: white glyph on the light-theme accent, dark on dark
+   * (both tokens are defined by the @cas/ui palette per scheme). */
+  color: var(--on-acc);
 }
 
-.send.stop {
-  background: var(--btn);
-  color: var(--on-btn);
+.send.ready:hover:not([disabled]) {
+  background: var(--acc);
+  filter: brightness(1.06);
 }
+
+/* Stop: the interactive surface stays 28 × 28 while the square is 12 × 12. */
+.send.stop {
+  background: transparent;
+  color: var(--ink);
+}
+
+.send.stop:hover:not([disabled]) {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.send .ic {
+  width: var(--cmp-ic);
+  height: var(--cmp-ic);
+  stroke-width: 1.75;
+}
+
+/* The return arrow fills more of its box than the up arrow. */
+.send[data-icon-kind='return'] .ic {
+  width: var(--cmp-ic-return);
+  height: var(--cmp-ic-return);
+}
+
+/* The stop square: 12 × 12 px visible with a 3 px radius, whatever the
+ * zoom. The glyph is rendered at 24 CSS px (1 viewBox unit = 1 px) and the
+ * rect geometry is restated in px (SVG2 geometry properties), so the square
+ * lands exactly on the required measure regardless of the official
+ * 10-unit construction. */
+.send.stop .ic {
+  width: 24px;
+  height: 24px;
+}
+
+.send.stop .ic rect {
+  x: 6px;
+  y: 6px;
+  width: var(--cmp-stop);
+  height: var(--cmp-stop);
+  rx: var(--cmp-stop-r);
+}
+
 
 /* Error card (V2.4 `.card`/`.errc`, prototype 306-307 + 4127-4128): alert
  * surface with icon, provider-prefixed title, mono code tag and actions. */
@@ -3611,6 +3731,8 @@ html[data-motion='reduced'] .dot.run {
   animation: none !important;
 }
 
+.model-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--s2) var(--s3); margin-bottom: var(--s3); }
+.model-fields label { display: grid; gap: 4px; font-size: 12.5px; }
 .projected-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
@@ -3796,3 +3918,74 @@ html[data-motion='reduced'] .dot.run {
   z-index: 20;
   border-left: 0;
 }
+
+/* E8: the task list, as in Claude Code Desktop — compact, one mark per state, details on demand. */
+.plan-card { margin: 8px 0 12px; padding: 8px 6px; border: 1px solid var(--line2); border-radius: var(--r-lg); background: transparent; box-shadow: none; font-size: var(--fs-ui); }
+.plan-card .plan-head { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 26px; padding: 0 8px; border: 0; background: none; color: var(--ink); text-align: left; cursor: pointer; }
+.plan-card .plan-head b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.plan-card .plan-count, .plan-card .plan-chip { flex: none; color: var(--ink2s); font-size: var(--fs-meta); }
+.plan-card .plan-head .ic { margin-left: auto; color: var(--ink2); }
+.plan-card .plan-bar { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.plan-card ul { margin: 4px 0 0; padding: 0; list-style: none; max-height: 320px; overflow: auto; }
+.plan-card .plan-task { display: block; margin: 0; padding: 0; border: 0; color: var(--ink2s); }
+.plan-card .plan-task.sub { padding-left: 22px; }
+.plan-card .task-row { display: flex; align-items: center; gap: 8px; min-height: 26px; padding: 1px 8px; list-style: none; }
+.plan-card summary.task-row { cursor: pointer; border-radius: var(--r-sm); }
+.plan-card summary.task-row::-webkit-details-marker { display: none; }
+.plan-card summary.task-row:hover { background: var(--hover); }
+.plan-card summary.task-row .ic { opacity: 0.6; }
+.plan-card details[open] > summary .ic { transform: rotate(90deg); }
+.plan-card .plan-text { min-width: 0; overflow-wrap: anywhere; }
+.plan-card small { display: block; padding: 0 8px 2px 30px; color: var(--ink2s); font-size: var(--fs-meta); }
+.plan-card .plan-task[data-status='in_progress'], .plan-card .plan-task[data-status='awaiting'], .plan-card .plan-task[data-status='failed'], .plan-card .plan-task[data-status='blocked'] { color: var(--ink); }
+.task-mark { flex: none; box-sizing: border-box; display: grid; place-items: center; width: 14px; height: 14px; border-radius: 50%; border: 1.5px dashed var(--ink3); font: 700 9px/1 var(--f-ui); }
+[data-status='completed'] .task-mark { border: 0; background: var(--ink2); }
+[data-status='completed'] .task-mark::after { content: ''; width: 3px; height: 6px; margin-top: -2px; border: solid var(--bg); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+[data-status='in_progress'] .task-mark { border: 1.5px solid var(--line); border-top-color: var(--ink); animation: cas-turn 0.9s linear infinite; }
+[data-status='interrupted'] .task-mark { border: 1.5px solid var(--ink); }
+[data-status='interrupted'] .task-mark::after { content: '…'; margin-top: -5px; }
+[data-status='awaiting'] .task-mark { border: 1.5px solid var(--warn); color: var(--warn); animation: cas-breathe 1.6s ease-in-out infinite; }
+[data-status='awaiting'] .task-mark::after { content: '?'; }
+[data-status='blocked'] .task-mark { border: 1.5px solid var(--warn); color: var(--warn); }
+[data-status='blocked'] .task-mark::after { content: '!'; }
+[data-status='failed'] .task-mark { border: 1.5px solid var(--err); color: var(--err); }
+[data-status='failed'] .task-mark::after { content: '×'; font-size: 11px; }
+[data-status='skipped'] .task-mark { border: 1.5px solid var(--ink3); }
+[data-status='skipped'] .task-mark::after { content: '–'; }
+@keyframes cas-turn { to { transform: rotate(360deg); } }
+@keyframes cas-breathe { 50% { opacity: 0.4; } }
+
+/* E9: the activity line — four dots, what is happening and for how long. */
+.work-dots { display: grid; grid-template-columns: repeat(2, 4px); gap: 4px; flex: none; }
+.work-dots i { width: 4px; height: 4px; border-radius: 50%; background: var(--acc); animation: cas-dot 1.2s ease-in-out infinite; }
+.work-dots i:nth-child(2) { animation-delay: 0.15s; }
+.work-dots i:nth-child(4) { animation-delay: 0.3s; }
+.work-dots i:nth-child(3) { animation-delay: 0.45s; }
+@keyframes cas-dot { 40% { opacity: 0.25; transform: scale(0.7); } }
+@media (prefers-reduced-motion: reduce) { .work-dots i, .task-mark { animation: none !important; } }
+
+/* E8: sidebar type and icons at Claude Code Desktop size. */
+.ni { height: 32px; font-size: var(--fs-ui); }
+.ni .ic { width: 19px; height: 19px; }
+.cv-item { font-size: var(--fs-ui); }
+.sb-sec { font-size: var(--fs-meta); }
+.msg { margin: 16px 0; }
+.msg.msg-user { margin-bottom: 4px; }
+/* The activity line of the run going on, under the plan it is following. */
+.run-tail { display: flex; flex-direction: column; gap: 6px; margin: 0 0 16px; }
+
+/* E9: back to the end of the conversation, when there is something below. */
+.composer-dock .dock-col { position: relative; }
+.to-bottom { position: absolute; top: -38px; left: 50%; transform: translateX(-50%); z-index: 5; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--line); background: var(--raise); color: var(--ink2); box-shadow: var(--shadow); }
+.to-bottom:hover { color: var(--ink); }
+
+/* E9: a task settles when it is done; the indicator over the composer breathes while work goes on. */
+.task-mark { transition: background-color var(--t-med), border-color var(--t-med); }
+.plan-mini[data-mood='running'] .ic:first-child { animation: cas-breathe 1.6s ease-in-out infinite; }
+.plan-mini[data-mood='awaiting'] { border-color: var(--warn); }
+@media (prefers-reduced-motion: reduce) { .plan-mini .ic { animation: none !important; } }
+
+/* E10: optional next steps, quiet until wanted. */
+.suggestions { display: flex; flex-wrap: wrap; gap: 6px; }
+.suggestion { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; height: 28px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--surface); color: var(--ink2); font-size: var(--fs-meta); }
+.suggestion:hover { background: var(--hover); color: var(--ink); }

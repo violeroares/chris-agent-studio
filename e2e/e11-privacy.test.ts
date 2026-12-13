@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { type Page, _electron as electron, expect, test } from '@playwright/test';
+import { allowConfirmations } from './confirmations';
 
 /** Deleting, cleaning up and the app's own copies (E11.1a), on a temporary profile. Screenshots: CAS_SHOTS=<folder>. */
 const OUT = process.env['CAS_SHOTS'] ?? '';
@@ -127,9 +128,9 @@ test('deletes a conversation, cleans up an earlier deletion and manages the copi
   const fake = await startFake();
   const launch = async () => {
     const app = await electron.launch({ args: [APP_ENTRY, `--user-data-dir=${profile}`, '--force-device-scale-factor=1'] });
+    allowConfirmations(app);
     await app.evaluate(({ dialog }, path) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
-      dialog.showMessageBox = (async () => ({ response: 1, checkboxChecked: false })) as unknown as typeof dialog.showMessageBox;
     }, work);
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 800));
     const page = await app.firstWindow();

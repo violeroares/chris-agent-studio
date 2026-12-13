@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   SETTINGS_GET_METHOD,
@@ -7,6 +7,10 @@ import {
   TOOLS_STATUS_METHOD,
   providersListResultSchema,
   PROVIDERS_LIST_METHOD,
+  COMPACTIONS_LIST_METHOD,
+  MODELS_LIST_METHOD,
+  modelsListResultSchema,
+  compactionsListResultSchema,
   settingsGetResultSchema,
   toolsListResultSchema,
   toolsStatusResultSchema,
@@ -14,6 +18,7 @@ import {
   type ProjectDTO,
 } from '@cas/protocol';
 import { Icon } from '../icons';
+import { formatTokens, relativeTime } from './budget';
 import { useRemote, type WorkspaceClient } from './data';
 
 const NO_PARAMS = {};
@@ -22,9 +27,11 @@ const THRESHOLDS = [80, 70, 60, 50] as const;
 
 /** Project, folders and model of the conversation, as they are. */
 export function EnvironmentSection({ client, project, modelRef }: { client: WorkspaceClient | null; project: ProjectDTO | undefined; modelRef: ModelRef | null }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const providers = useRemote(client, PROVIDERS_LIST_METHOD, NO_PARAMS, providersListResultSchema).data?.providers;
   const provider = providers?.find((candidate) => candidate.id === modelRef?.providerId);
+  const models = useRemote(client, MODELS_LIST_METHOD, modelRef === null ? null : { providerId: modelRef.providerId }, modelsListResultSchema).data?.models;
+  const maxWindow = models?.find((model) => model.id === modelRef?.modelId)?.maxContextWindow;
   return (
     <section className="ctx-sec" data-testid="context-environment">
       <h2 className="sec">{t('ctxp_environment')}</h2>
@@ -47,10 +54,49 @@ export function EnvironmentSection({ client, project, modelRef }: { client: Work
           <span>
             {modelRef.modelId}
             {provider === undefined ? '' : ` · ${provider.name}`}
+            {maxWindow != null && <span className="ctx-meta"> · {t('ctxp_maxWindow', { n: formatTokens(maxWindow, i18n.language) })}</span>}
           </span>
         </div>
       )}
     </section>
+  );
+}
+
+/** A closed row of the panel that opens in place, with how much is inside. */
+export function ContextFold({ label, count, testId, children }: { label: string; count?: number; testId: string; children: ReactNode }) {
+  return (
+    <details className="ctx-fold" data-testid={testId}>
+      <summary>
+        <Icon name="chevR" size="xs" />
+        <span className="grow">{label}</span>
+        {count !== undefined && <span className="n">{count}</span>}
+      </summary>
+      {children}
+    </details>
+  );
+}
+
+/** What each compaction of this conversation did, newest first. */
+export function CompactionHistory({ client, threadId, count }: { client: WorkspaceClient | null; threadId: string; count: number }) {
+  const { t, i18n } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const list = useRemote(client, COMPACTIONS_LIST_METHOD, open ? { threadId, n: count } : null, compactionsListResultSchema).data?.compactions;
+  return (
+    <details className="ctx-fold" data-testid="context-compaction-history" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>
+        <Icon name="chevR" size="xs" />
+        <span className="grow">{t('ctxp_history')}</span>
+        <span className="n">{count}</span>
+      </summary>
+      <ul>
+        {[...(list ?? [])].reverse().map((compaction) => (
+          <li key={compaction.id}>
+            {relativeTime(compaction.createdAt, i18n.language)} · {formatTokens(compaction.tokensBefore, i18n.language)} →{' '}
+            {formatTokens(compaction.tokensAfter, i18n.language)}
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 

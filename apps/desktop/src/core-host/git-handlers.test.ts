@@ -7,7 +7,7 @@ describe('worktree creation', () => {
   const make = (during: (state: { access: 'read' | 'write'; busy: boolean }) => void) => {
     const state = { access: 'write' as 'read' | 'write', busy: false };
     const { handlers } = createGitHandlers({
-      requireProject: () => ({ folders: [{ id: 'fld_01M9PMZW3E9MVV1Q3KAFFPB5M2', path: 'C:/no/such/repository', access: state.access }] }) as unknown as ProjectDTO,
+      requireProject: () => ({ folders: [{ id: 'fld_01M9PMZW3E9MVV1Q3KAFFPB5M2', path: 'C:/no/such/repository', access: state.access, trusted: true }] }) as unknown as ProjectDTO,
       busy: () => state.busy,
       pickFolder: async () => {
         during(state);

@@ -56,6 +56,8 @@ si no                                          → compactar (§4) y recalcular;
 - **Historial original intacto**: la compactación nunca borra mensajes; solo cambia lo que se envía. El usuario puede ver el resumen y el original.
 - **Instrucciones y decisiones** se extraen además a memoria de proyecto cuando el usuario lo aprueba (o por regla), para que sobrevivan a cualquier compactación.
 
+> **0.0.5 (ADR-098)**: con ventana desconocida, el resumen pide hasta 4.096 tokens de salida (o el límite configurado, máximo 8.192) y la entrada se sigue troceando para 8.192. Una respuesta cortada se pide una vez más, con más margen. Máximo 32 partes. La compactación manual muestra la parte en curso y se puede cancelar (`context.cancelCompact`); en cualquier fallo el historial y el resumen anterior quedan como estaban.
+
 > **Implementado en R2 (ADR-048)**: el disparador es `entrada + reserva > 80 %` de la ventana. Quedan pendientes los turnos fijados, la elección del modelo de compactación y el umbral configurable.
 
 ## 5. Conteo de tokens

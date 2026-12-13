@@ -6,7 +6,12 @@ import { Home } from './Home';
 
 function renderHome(
   mode: 'chat' | 'work' | 'code',
-  extra: { noUsableModels?: boolean; onOpenProviders?: () => void } = {},
+  extra: {
+    noUsableModels?: boolean;
+    onOpenProviders?: () => void;
+    onSuggest?: (message: string) => void;
+    agentRole?: string;
+  } = {},
 ) {
   return render(
     <I18nextProvider i18n={i18n}>
@@ -14,6 +19,8 @@ function renderHome(
         mode={mode}
         noUsableModels={extra.noUsableModels ?? false}
         {...(extra.onOpenProviders === undefined ? {} : { onOpenProviders: extra.onOpenProviders })}
+        {...(extra.onSuggest === undefined ? {} : { onSuggest: extra.onSuggest })}
+        {...(extra.agentRole === undefined ? {} : { agentRole: extra.agentRole })}
       />
     </I18nextProvider>,
   );
@@ -109,5 +116,69 @@ describe('Home', () => {
     cleanup();
     renderHome('chat');
     expect(screen.queryByTestId('home-no-models')).toBeNull();
+  });
+
+  it('offers development suggestions for a development agent role', () => {
+    renderHome('chat', { onSuggest: vi.fn(), agentRole: 'Desarrollador de software' });
+    const suggestions = screen.getByTestId('home-suggestions');
+    const texts = [...suggestions.querySelectorAll('button')].map((button) => button.textContent);
+    expect(texts).toEqual(['Implementar una funcionalidad', 'Corregir un error', 'Revisar el código', 'Crear pruebas']);
+  });
+
+  it('keeps the general suggestions for any other role or none', () => {
+    renderHome('chat', { onSuggest: vi.fn() });
+    expect([...screen.getByTestId('home-suggestions').querySelectorAll('button')].map((button) => button.textContent)).toEqual([
+      'Resumir un documento',
+      'Preparar una reunión',
+      'Explicar un concepto',
+      'Redactar un correo',
+    ]);
+
+    cleanup();
+    renderHome('chat', { onSuggest: vi.fn(), agentRole: 'Analista' });
+    expect([...screen.getByTestId('home-suggestions').querySelectorAll('button')].map((button) => button.textContent)).toEqual([
+      'Resumir un documento',
+      'Preparar una reunión',
+      'Explicar un concepto',
+      'Redactar un correo',
+    ]);
+  });
+
+  it('updates the suggestions when the agent role changes, without remounting', () => {
+    const { rerender } = render(
+      <I18nextProvider i18n={i18n}>
+        <Home mode="chat" onSuggest={vi.fn()} agentRole="Analista" />
+      </I18nextProvider>,
+    );
+    expect(screen.getByTestId('home-suggestions').textContent).toContain('Resumir un documento');
+    rerender(
+      <I18nextProvider i18n={i18n}>
+        <Home mode="chat" onSuggest={vi.fn()} agentRole="Desarrolladora" />
+      </I18nextProvider>,
+    );
+    expect(screen.getByTestId('home-suggestions').textContent).toContain('Implementar una funcionalidad');
+    expect(screen.queryByText('Resumir un documento')).toBeNull();
+  });
+
+  it('sends the translated suggestion text when picked', () => {
+    const onSuggest = vi.fn();
+    renderHome('chat', { onSuggest, agentRole: 'Software Engineer' });
+    fireEvent.click(screen.getByText('Crear pruebas'));
+    expect(onSuggest).toHaveBeenCalledWith('Crear pruebas');
+  });
+
+  it('leaves the Work and Code suggestions and their disabled state untouched', () => {
+    const onSuggest = vi.fn();
+    renderHome('work', { onSuggest, agentRole: 'Desarrollador' });
+    const workButtons = [...screen.getByTestId('home-suggestions').querySelectorAll('button')];
+    expect(workButtons.map((button) => button.textContent)).toEqual([
+      'Investigar un tema con fuentes',
+      'Crear un informe con artefacto',
+      'Analizar una planilla',
+      'Automatizar una tarea semanal',
+    ]);
+    expect(workButtons.every((button) => button.hasAttribute('disabled'))).toBe(true);
+    fireEvent.click(workButtons[0]!);
+    expect(onSuggest).not.toHaveBeenCalled();
   });
 });

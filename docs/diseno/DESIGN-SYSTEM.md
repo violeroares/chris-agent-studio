@@ -404,3 +404,60 @@ Prototipo vigente: `prototipos/claude-v2.5.html` (V2.4 queda como referencia his
 - **Superficies:** filas limpias con separadores suaves antes que tarjetas; sombra solo en capas flotantes y en el composer.
 - **Acciones secundarias:** visibles al pasar el cursor y con el foco del teclado; donde no hay hover, siempre visibles. Las acciones importantes no dependen del ratón.
 
+## 20. Referencia visual y de experiencia: Claude Code Desktop (CAS 0.0.5)
+
+**Directiva vigente, también para los desarrollos futuros.** La referencia visual y de experiencia de CAS es Claude Code Desktop. Se reproduce con la mayor fidelidad posible su distribución, proporciones, densidad, espaciados, jerarquías, interacciones, animaciones y comportamiento. Si un componente ya está bien resuelto allí, se reproduce en lugar de inventar otro.
+
+Reglas:
+
+- Se conservan la identidad, el nombre, los colores de marca, el Icon System propio y las funciones específicas de CAS. No se usan recursos gráficos, código ni logotipos propietarios de Claude.
+- Las referencias son las capturas que aporta el usuario y las de `referencias/`. Cuando falte una referencia concreta, no se le atribuye a Claude Desktop ningún detalle: se resuelve con el criterio de esta guía y se dice que es propio.
+- Donde esta sección contradiga a las anteriores, vale esta.
+
+| Elemento | Medida o comportamiento |
+|---|---|
+| Texto de interfaz y barra lateral | 14 px (`--fs-ui`); texto auxiliar 12,5 px (`--fs-meta`) |
+| Filas de navegación | 32 px, iconos de 19 px |
+| Lista de tareas | Contenedor con borde y radio 14; filas de 26 px; hecha = círculo lleno con marca y texto atenuado; en curso = arco girando y texto pleno; pendiente = círculo discontinuo; en espera, bloqueada, fallida y omitida con marca propia. Sin etiqueta de estado visible en cada fila (sigue disponible para lectores de pantalla); detalles bajo demanda |
+| Actividad de herramientas | Nivel 1: una sola línea de texto, sin tarjeta, cerrada siempre por defecto, con contadores, errores y líneas +/−. Nivel 2: lista con separadores finos. Nivel 3: comando coloreado, salida con desplazamiento interno, diff |
+| Archivos creados o cambiados | Tarjeta al final de la respuesta, una fila por archivo con sus líneas |
+| Indicador de actividad | Cuatro puntos animados, tiempo transcurrido, tokens estimados (≈) y estado real; desaparece al terminar |
+| Composer en una conversación | Una línea, radio 12, «+» a la izquierda, micrófono y detener/enviar a la derecha (el micrófono siempre inmediatamente a la izquierda de enviar/detener); agente y modo debajo a la izquierda, modelo y anillo de contexto a la derecha. En el inicio conserva la forma amplia |
+| Panel de contexto | Porcentaje y total arriba, barra segmentada fina, leyenda densa, umbral, compactar, y el resto plegado |
+| Confirmaciones | Ventana propia de CAS; nunca el cuadro de mensaje del sistema ni `window.confirm` |
+| Movimiento reducido | Las animaciones se detienen sin perder la información del estado |
+
+### 20.1 Escala del composer (CAS 0.0.7)
+
+Referencia: capturas de Claude Code Desktop a la misma resolución que CAS, comparadas lado a lado. **El criterio es el dibujo visible, no la caja del SVG**: los glifos oficiales ocupan entre el 42 % (chevrón) y el 75 % de su `viewBox` de 24. Cambiar una medida exige repetir la comparación visual, no solo las pruebas.
+
+| Elemento | Caja | Dibujo visible aprox. | Regla |
+|---|---|---|---|
+| Texto escrito y placeholder | 15 px | — | `--cmp-fs-input`; placeholder en `--ink2` |
+| Selectores (proyecto, agente, permisos, modelo) | 14 px, color `--ink` | — | `--cmp-fs-select` |
+| Adjuntar, herramientas, micrófono, flecha arriba | 21 px, trazo 1,75 | «+» 12 px, micrófono 15 px | `--cmp-ic` |
+| Iconos de selectores | 19 px, trazo 1,9 | 12–14 px | `--cmp-ic-pill` |
+| Chevrón (solo bienvenida) | 20 px, margen −5 px, trazo 1,5, `--ink2` | 8 × 4 px | `--cmp-ic-chev`; oculto en `.cmp-under.in-thread` |
+| Flecha de retorno (conversación) | 20 px | 12,5 px | `--cmp-ic-return`, `ReturnArrow` |
+| Botón de envío/detención | 28 × 28, radio 8 | — | `--cmp-btn`, `--cmp-btn-r` |
+| Cuadrado de detención | 12 × 12, radio 3, `--ink`, sin contenedor | — | `.send.stop` |
+| Anillo de contexto | 16 px, trazo 3 | 14 px | `.cmp-under .ctx-ring` |
+
+Disposición:
+
+- **Bienvenida:** columna de 660 px; caja de dos líneas (unos 104 px) con «+» y herramientas a la izquierda, micrófono y envío a la derecha. Los selectores van **debajo** de la caja: contexto a la izquierda, modelo a la derecha.
+- **Conversación:** una línea (unos 46 px, radio 12); «+» a la izquierda, micrófono y envío/detención a la derecha. Debajo, agente y permisos a la izquierda; modelo y anillo de contexto a la derecha, sin chevrones.
+- **Envío:** sin texto, glifo atenuado y sin fondo; con texto, fondo `--acc` y glifo `--on-acc`. Bienvenida usa la flecha arriba (`up`); conversación, la de retorno.
+- **Foco:** borde suave (`--ink3` al 45 % sobre `--line`); el cursor señala el foco del texto.
+- Los controles aún no disponibles (adjuntar, herramientas, dictado) se muestran atenuados pero legibles (opacidad 0,8).
+- El anillo de contexto solo aparece cuando el modelo informa su ventana.
+
+### 20.2 Dónde se dibuja el plan de trabajo (CAS 0.0.7)
+
+Como en Claude Code Desktop, el plan acompaña al trabajo en vez de quedarse donde se creó. Durante una ejecución el orden es: mensaje de la persona → razonamiento, respuestas parciales y grupos de operaciones, en orden cronológico → **plan activo** → indicador de actividad → composer.
+
+- **Plan activo con tareas por hacer:** último elemento de la conversación, también detenido, fallido, pausado o tras reiniciar. Es un único elemento que se actualiza en el sitio; ni fijo ni pegajoso.
+- **Plan terminado o cerrado:** al final de la ejecución que lo modificó por última vez; la siguiente conversación continúa debajo.
+- **Plan sustituido o abandonado:** donde se creó, como historial.
+- El desplazamiento solo sigue al final si la persona ya estaba al final. La línea junto al composer (plan fuera de la vista) no cambia.
+- Es una regla de presentación: el runtime de planificación y lo persistido no cambian.

@@ -611,3 +611,123 @@ Cada llamada guarda `textOffset`: la longitud de la respuesta cuando el modelo l
 **Consecuencias.** Lo conversado después de leer o escribir un plan deja de enviarse al modelo si la conversación cambia de proyecto o de agente, incluido el paso de «sin proyecto» a un proyecto; la persona lo sigue viendo. Es la misma frontera que ya tenía el plan. No hay migración: el dato vive en las columnas JSON de acceso existentes. Los registros anteriores sin `within` no quedan restringidos por él.
 
 **Otras correcciones de la auditoría.** Un nombre de archivo sensible escrito en un comando exige aprobación individual en cualquier modo y no crea regla (ADR-055; es detección por nombre, la terminal sigue siendo N2). Un plan con 500 eventos admite el evento que lo cierra o sustituye (máximo 501). El límite de 25 cambios es del lote completo. Con subtareas sin completar el porcentaje nunca es 100. Una escritura que la base descarta no se informa como éxito.
+
+## ADR-094 — Lo que se guarda de una aprobación siempre se puede volver a leer (E0, 0.0.5)
+
+**Contexto.** En CAS 0.0.4 un comando de más de 2.000 caracteres se guardaba en `approvals.view_json` y `tool_calls.view_json` y después no superaba el esquema al leerlo: la lista de aprobaciones y la conversación dejaban de cargar y la aprobación quedaba huérfana.
+
+**Decisión.** El límite de la vista y de la regla de comando es el mismo que el de la herramienta (`MAX_COMMAND_CHARS`, 8.000): la persona aprueba el texto completo, sin recortes. Se valida al escribir, y una operación que no cabe en la vista falla sin ejecutarse. Al leer, una fila ilegible no oculta a las demás: una aprobación pendiente ilegible se cancela (nunca se permite) y una llamada ilegible se muestra sin vista.
+
+**Consecuencias.** Las filas largas escritas por 0.0.4 vuelven a ser legibles sin migración.
+
+## ADR-095 — Clasificación de comandos por segmentos y repeticiones sin efecto (E6, 0.0.5)
+
+**Contexto.** En el dogfooding de 0.0.4, cualquier `;`, `|`, paréntesis o comilla convertía una consulta en «escritura»: pedía permiso, activaba la protección contra repeticiones y, por coincidencia de palabras, marcaba como sensible o destructivo un simple patrón de búsqueda.
+
+**Decisión.**
+1. `shell-parse` lee solo lo que puede seguir con certeza (palabras, comillas, `;`, `|`, saltos de línea, `( … ).Propiedad`, redirecciones que descartan). Variables, subexpresiones, bloques, `&`, redirecciones a archivo y comillas tipográficas dejan el comando como **desconocido**, tratado como escritura.
+2. Un comando es de solo lectura si **todos** sus segmentos son consultas conocidas (lista cerrada de cmdlets, alias y subcomandos de Git; `-c`, `--output`, `--ext-diff`, `-O` quedan fuera).
+3. El texto buscado (`Select-String -Pattern`, `findstr`, `git grep`, `git log --grep/-S/-G`) no cuenta como archivo sensible ni como borrado. Las rutas sí.
+4. Las verificaciones conocidas (pruebas, lint, typecheck, build) y las escrituras que dejan el archivo como está se pueden repetir sin volver a preguntar, salvo resultado incierto. Las verificaciones siguen requiriendo el permiso de «comandos que escriben»: en modo Desarrollo se preguntan.
+5. Los procesos hijos llevan `NoDefaultCurrentDirectoryInExePath` para que `cmd` no ejecute un `git.bat` de la carpeta.
+
+**Consecuencias.** La matriz de modos no cambia. La clasificación sigue siendo una ayuda: la terminal es N2, no un sandbox; un comando permitido (p. ej. `git status`) puede ejecutar lo que la configuración del repositorio indique.
+
+## ADR-096 — Plazos, falta de memoria y detalle técnico de proveedores (E1, 0.0.5)
+
+**Contexto.** El plazo de 30 s hasta las cabeceras cancelaba a Ollama mientras cargaba el modelo o leía el contexto (HTTP 499 y 500 a los 30 s). Basalt rechazaba por falta de RAM y CAS insistía.
+
+**Decisión.**
+1. El plazo de cabeceras es 300 s en locales (límite propio de `fetch` en Node) y 120 s en nube. «Espera máxima sin respuesta» por proveedor (30–3.600 s) gobierna primer fragmento e inactividad; las cabeceras no pasan de 300 s. Un servidor inalcanzable sigue fallando al momento.
+2. Un mensaje de falta de memoria es `ENGINE_OUT_OF_MEMORY`: no se reintenta y la ejecución queda pausada (`engine_oom`).
+3. Excepción a «nada remoto se publica»: solo para proveedores **locales**, un extracto ≤ 140 caracteres, sin claves, tokens, credenciales de URL, correos ni nombre de usuario, visible como «Detalles técnicos». No entra en el contexto del modelo.
+
+**Consecuencias.** Un proveedor que cierre el flujo sin explicar el motivo sigue viéndose como fallo transitorio. No se distingue «cargando» de «procesando» porque la API compatible no lo informa.
+
+## ADR-097 — Reanudar con el modelo elegido y cierre de ejecuciones (E2, 0.0.5)
+
+**Contexto.** Reanudar usaba siempre el proveedor original aunque la pantalla mostrara otro. Una ejecución continuada tiene varias respuestas y las posiciones de sus operaciones son relativas a cada una: al dibujarlas todas en la última, partían palabras («rsiones.»).
+
+**Decisión.**
+1. `run.resume` admite `modelRef`. La tarjeta pausada dice con qué modelo se pausó y, si el del compositor es otro, ofrece «Reanudar con …» junto a «Reanudar». Nunca se cambia solo. La ejecución pasa a registrar el modelo elegido.
+2. Se rechaza (`model_incompatible`) un modelo sin herramientas si la ejecución ya las usó; el contexto se comprueba como antes.
+3. Cada respuesta dibuja las operaciones y planes de su propio tramo (por fecha).
+4. Al cerrar una ejecución no queda ninguna decisión de aprobación abierta. Lo registrado como en curso se deja para la reconciliación.
+5. Una respuesta completada sin texto se dice expresamente.
+
+**Consecuencias.** El historial no guarda qué modelo produjo cada tramo aparte del `modelRef` de cada mensaje. Las tareas de un plan siguen mostrando solo lo que el agente declaró.
+
+## ADR-098 — Presupuesto, progreso y cancelación de la compactación (E3, 0.0.5)
+
+**Contexto.** Con un modelo de Ollama sin ventana declarada se suponían 8.192 tokens para todo: entradas de unos 3.000 tokens y salida de 2.048. Un modelo que razona gasta ese límite antes de escribir el resumen; el reintento usaba el mismo límite y la compactación fallaba después de muchas solicitudes, sin progreso ni forma de cancelar.
+
+**Decisión.**
+1. Con ventana desconocida, la entrada se trocea para 8.192, pero la salida pide 4.096 (o la configurada, máximo 8.192). Con ventana declarada no cambia: un cuarto, máximo 8.192.
+2. Si la respuesta se corta, un solo reintento con más margen y pidiendo menos texto. Si vuelve a cortarse, se abandona sin guardar nada.
+3. Más de 32 partes se rechaza antes de gastar (`summary_too_long`).
+4. `compaction.state` informa parte y total; `context.cancelCompact` detiene la compactación manual.
+5. Las definiciones de las herramientas de planificación se envían sin límites de longitud y rango; la app los sigue validando al recibirlas.
+
+**Consecuencias.** Un servidor que rechace 4.096 tokens de salida con una ventana menor mostrará su propio error. El número de partes sigue siendo alto mientras la ventana no se declare (E4).
+
+## ADR-099 — Motor local: capacidades, contexto y modelos cargados (E4 y E5, 0.0.5)
+
+**Contexto.** De Ollama solo se usaba la API compatible con OpenAI: no se sabía la ventana real del modelo ni qué había cargado.
+
+**Decisión.**
+1. Si el servidor responde a la API nativa de Ollama, se leen de ella las capacidades, la ventana máxima, la cuantización y los modelos cargados. La ventana efectiva es la del modelo cargado o el `num_ctx` de su definición; nunca la máxima.
+2. Por modelo se pueden fijar ventana, salida máxima, temperatura, top_p y keep_alive (`models.setParameters`). Lo que no se fija no se envía.
+3. Carga y descarga manual (`models.load`, `models.unload`); descargar un modelo que una ejecución o compactación está usando se rechaza (`model_in_use`).
+
+**Consecuencias.** Otro motor local se añade con un cliente que ofrezca lo mismo. Falta validar con un Ollama real.
+
+## ADR-100 — «Enviar ahora» cede el turno en un límite seguro (E7, 0.0.5)
+
+**Decisión.** `run.yield` pide a la ejecución que termine después del paso en curso, sin cortar ninguna operación ni cambiar el formato del historial; el mensaje sale a continuación desde la cola. `withdraw` retira el pedido si el mensaje se quita antes. Intro envía ahora; Ctrl+Intro pone en cola.
+
+## ADR-101 — Confirmaciones en ventana propia (E8, 0.0.5)
+
+**Contexto.** Los permisos sensibles se confirmaban con el cuadro de mensaje de Windows, fuera del diseño de la app.
+
+**Decisión.** `main` abre una ventana modal propia, sin preload, sin script y sin canal hacia la interfaz; su contenido es HTML generado y escapado por `main`, con CSP `default-src 'none'`. Los botones son enlaces a una dirección reservada que `main` cancela y lee. Cerrar, Escape o un fallo equivalen a «no». El texto de escritura refleja el permiso efectivo. La autoridad sigue en `main`.
+
+**Consecuencias.** El renderer no puede contestar por el usuario. Se descartó un modal dentro de la interfaz por eso mismo.
+
+## ADR-102 — Sugerencias de continuación sin consultar al modelo (E10, 0.0.5)
+
+**Decisión.** Se derivan en la interfaz de lo registrado: última operación fallida, plan con tareas abiertas, archivos cambiados (y código sin ningún comando ejecutado). Como máximo tres, solo con la conversación en reposo y nunca si la respuesta termina preguntando. Al elegir una se envía como mensaje normal, con los mismos permisos.
+
+**Consecuencias.** Independiente del proveedor y sin tokens adicionales, a cambio de no proponer nada que no se deduzca de operaciones o planes.
+
+## ADR-103 — Sugerencias de inicio por especialidad del agente (0.0.5)
+
+**Decisión.** En modo Chat, la pantalla de bienvenida elige sus cuatro sugerencias según el rol del agente seleccionado (`AgentDTO.role`, texto libre): un catálogo local (`agent-suggestions.ts`) con reglas de detección textuales, sin acentos ni mayúsculas, sobre el rol normalizado. Hoy hay una especialidad (`dev`); cualquier otro rol o ninguno conserva las generales. Al seleccionarse una se envía como mensaje normal, igual que las anteriores. Las de Work y Code no cambian.
+
+**Consecuencias.** Sin solicitudes adicionales al modelo y sin cambios de protocolo ni de persistencia. La detección es textual y deliberadamente simple: un rol ambiguo recibe las sugerencias generales, que nunca dejan de estar disponibles. Incorporar otra especialidad es una entrada nueva en el catálogo, con sus pruebas.
+
+## ADR-104 — Confianza en el espacio de trabajo, por carpeta concedida (0.0.6)
+
+**Decisión.** Cada carpeta de un proyecto guarda si el usuario confía en ella (`project_folders.trusted`, migración 0028). Se pregunta al añadirla, en la ventana propia de `main` (sin preload ni scripts), con la ruta completa, el aviso de que la terminal corre sin sandbox y la guía de seguridad incluida en la aplicación. Confiar concede lectura y escritura; el modo de permisos, aparte, decide cuándo se pregunta. Una carpeta sin confianza queda fuera del alcance de las herramientas (se filtra en `ToolScopePort`), de la restauración de puntos y de Git: se deniega con las reglas que ya existían, sin un sistema de autorización paralelo. Retirar la confianza es inmediato; volver a darla se confirma. Las carpetas concedidas antes de la migración quedan confiables con el acceso que tenían. Referencia: la confianza de espacio de trabajo de Claude Code Desktop.
+
+**Consecuencias.** Una carpeta nueva se añade con escritura (antes, solo lectura): es lo que dice el diálogo, y en modo «Preguntar», el predeterminado, cada operación sigue pidiendo aprobación. La confianza es por proyecto y carpeta, no por ruta: la misma ruta en otro proyecto vuelve a preguntar. El texto en español del diálogo es el que dictó el usuario (voseo), distinto del español neutro del resto de la interfaz.
+
+## ADR-105 — La protección contra repeticiones no es la política de aprobación (0.0.6)
+
+**Contexto.** En Acceso completo, CAS 0.0.5 pedía confirmar ediciones reaplicadas tras revertirlas y pruebas vueltas a ejecutar: la guarda de repetición pesaba sobre el modo, comparaba ediciones por su resultado sin mirar el archivo, trataba un comando que terminó con error como incierto y no reconocía lo envuelto en `cmd /c`.
+
+**Decisión** (sustituye la tabla de R3.1-DISENO §5 y amplía ADR-070 y ADR-095):
+
+1. **Archivos.** `fs.write_file` y `fs.edit` se comprueban contra el hash actual (`stateBound`): no preguntan por repetición. Escribir lo que ya está no hace nada; una inserción que ya se hizo (mismo `oldText`/`newText`, todavía presente) devuelve «sin cambios» en vez de duplicarla.
+2. **Comandos.** Solo habla la última ejecución de la misma operación. Se repite sin preguntar lo que deja lo mismo que la primera vez: consultas, verificaciones, instalar dependencias, formatear, `git add` y cambiar de rama. Cualquier otro comando que ya terminó bien se confirma antes de ejecutarse otra vez, porque no se sabe si duplica un efecto. También se confirma lo interrumpido sin resultado conocido, incluido lo detenido por su límite de tiempo. Terminar con error es un resultado conocido. Las verificaciones (pruebas, lint, tipos, build) no preguntan.
+3. **Clasificación.** `cmd /c`, `powershell -Command` y `bash -c` se leen como lo que ejecutan, además del resto de la línea (solo `cmd` puede contar como consulta). Git se analiza en cualquier parte del texto, también con opciones globales, `git.exe` o redirecciones; borrar o forzar ramas, etiquetas, worktrees y referencias pregunta. Es un reconocimiento textual: un script, un alias o una línea construida con variables pueden no reconocerse. Publicar (`npm publish`, `gh pr create|merge`, `gh release`, `docker push`…) pide aprobación en todos los modos. `npm run format` deja de contar como destructivo.
+4. **Cambio de rama.** `git switch` y `git checkout` de una rama, o para crearla, no preguntan: git ya se niega a pisar trabajo local. Preguntan las formas forzadas o que descartan (`-f`, `-C`, `-B`, `-m`, `--discard-changes`, `.`, `--`) y un `checkout` cuyo argumento existe como archivo o carpeta, o que no se puede comprobar.
+
+**Consecuencias.** Volver a ejecutar un script propio (`node script.js`, `npm run dev`) después de que terminó bien pide una confirmación, aunque el código haya cambiado. Un comando que terminó con error se repite sin preguntar: si había hecho parte de su trabajo, esa parte puede duplicarse. Tras un corte o una cancelación, un comando que no sea verificación ni consulta todavía puede pedir confirmación una vez. Sigue siendo una ayuda, no una garantía de «exactamente una vez», y la terminal sigue sin sandbox.
+
+## ADR-106 — Ajustes visuales de 0.0.6 según Claude Code Desktop
+
+> **0.0.7:** las medidas del composer las sustituye `DESIGN-SYSTEM.md` §20.1, y la ubicación del plan de trabajo está en §20.2.
+
+**Decisión.** El encabezado lleva línea inferior de 1 px solo con el panel derecho en su borde; el separador vertical es el del redimensionador, también de 1 px. Sin texto, el botón de enviar no se ve y conserva su sitio; con texto es una flecha de retorno sin fondo; mientras corre, un cuadrado pequeño sin bloque. La flecha no está en Icon System 1.0.0: es un glifo local (`ReturnArrow.tsx`) hasta que el sistema de diseño la incorpore. En la actividad de herramientas, solo se recorta el texto del comando; hay filtros de creaciones, ediciones y comandos y las búsquedas muestran qué se buscó. El grupo «Conversaciones» no se dibuja vacío. La columna del composer de bienvenida mide 880 px para que quepan los cuatro nombres.
+
+**Consecuencias.** `docs/diseno/` no se modificó: estas reglas quedan aquí hasta que el hilo de diseño las recoja.

@@ -1665,6 +1665,7 @@ export function App() {
             awaitingApproval={conversationAwaiting}
             bottomPanelOpen={bpOpen}
             contextPanelOpen={rpVisible}
+            contextPanelAtEdge={rpVisible && !rpFullscreen}
             onToggleBottomPanel={toggleBp}
             onToggleContextPanel={toggleRp}
           />

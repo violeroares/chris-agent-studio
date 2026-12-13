@@ -1,4 +1,5 @@
 import {
+  operationViewSchema,
   ARTIFACT_TOOL,
   artifactToolInputSchema,
   type ArtifactInput,
@@ -15,6 +16,7 @@ import {
   toolJsonSchema,
   type ApprovalDTO,
   type ApprovalDecision,
+  type JsonValue,
   type ModelToolSpec,
   type OperationClassification,
   type PermissionLayers,
@@ -42,7 +44,7 @@ import type {
   ToolScopePort,
 } from './ports';
 import type { PlanService } from '../plan/plan-service';
-import { PLAN_INSTRUCTIONS, PLAN_TOOL_LIST, invalidArguments, type PlanTool } from './plan-tools';
+import { PLAN_INSTRUCTIONS, PLAN_TOOL_LIST, invalidArguments, leanSpec, type PlanTool } from './plan-tools';
 import { buildAppToolsPreamble, buildToolsPreamble, frameToolResult, newBoundaryToken } from './result-framing';
 
 export const APPROVAL_TTL_MS = 10 * 60 * 1000;
@@ -301,7 +303,7 @@ export class ToolHost {
         : [...this.tools.values()].filter((tool) => scope.policy[tool.group]).map((tool) => spec(tool.name, tool.description, tool.inputSchema));
     const folderTools = specs.length > 0;
     const planning = this.plans !== null && scope.policy.planning;
-    if (planning) specs.push(...PLAN_TOOL_LIST.map((tool) => spec(tool.name, tool.description, tool.inputSchema)));
+    if (planning) specs.push(...PLAN_TOOL_LIST.map((tool) => leanSpec(spec(tool.name, tool.description, tool.inputSchema))));
     if (this.artifacts !== null) specs.push(spec(ARTIFACT_TOOL, ARTIFACT_DESCRIPTION, artifactToolInputSchema));
     if (specs.length === 0) {
       return null;
@@ -643,12 +645,20 @@ export class ToolHost {
     let { prepared } = stable;
     if (prepared.classification.folderId !== null) touched.folderId = prepared.classification.folderId;
     touched.writes = prepared.classification.needsWrite;
+    // What cannot be shown to the user cannot be approved, stored or run.
+    if (!operationViewSchema.safeParse(prepared.view).success) {
+      return finish('failed', 'INVALID_ARGUMENTS', 'The operation is too large to be shown for approval; nothing was executed. Split it into smaller steps.', true);
+    }
     const digest = operationDigest(this.hash, tool, prepared.canonical);
     this.update(row.id, { view: prepared.view, operationDigest: digest });
 
     const decision = this.decide(params, tool, scope, prepared.classification);
     if (decision.kind === 'deny') {
       return finish('denied', decision.code, `Denied: ${decision.reason}.`, true, { view: prepared.view });
+    }
+
+    if (this.alreadyApplied(params, tool, prepared)) {
+      return finish('succeeded', null, 'No change: this edit was already applied and the file still contains it, so it was not applied a second time.', false, { view: prepared.view });
     }
 
     // Doing again what already happened, or may have, is always the user's call: no standing rule
@@ -724,9 +734,21 @@ export class ToolHost {
   }
 
   private repeatOf(params: InvokeParams, tool: ToolDefinition, prepared: PreparedOperation): RepeatVerdict {
-    if (!prepared.classification.needsWrite) return 'none';
+    const { needsWrite, stateBound, repeatable, sensitive } = prepared.classification;
+    if (!needsWrite || stateBound === true) return 'none';
     const priors = this.journal.priorOperations(params.threadId, params.runId, tool.name);
-    return classifyRepeat(priors, repeatKey(prepared.canonical));
+    return classifyRepeat(priors, repeatKey(prepared.canonical), { repeatable: repeatable === true, guarded: sensitive });
+  }
+
+  /** The same edit already succeeded and its text is still there: applying it again would double it. */
+  private alreadyApplied(params: InvokeParams, tool: ToolDefinition, prepared: PreparedOperation): boolean {
+    if (prepared.classification.effectPresent !== true) return false;
+    const { path, intentSha256 } = prepared.canonical;
+    return this.journal.priorOperations(params.threadId, params.runId, tool.name).some((prior) => {
+      if (prior.outcome !== 'succeeded' || prior.canonicalJson === null) return false;
+      const before = JSON.parse(prior.canonicalJson) as { [name: string]: JsonValue };
+      return before['path'] === path && before['intentSha256'] === intentSha256;
+    });
   }
 
   /**
@@ -926,7 +948,8 @@ export class ToolHost {
       return finish('cancelled', 'CANCELLED', `The run was cancelled; the command was stopped. Partial output:\n${output.text}`, true, { journal: 'failed' });
     }
     const failed = output.isError === true;
-    return finish(failed ? 'failed' : 'succeeded', failed ? 'TOOL_FAILED' : null, output.text, failed, { journal: failed ? 'failed' : 'succeeded' });
+    const code = output.timedOut === true ? 'TIMEOUT' : 'TOOL_FAILED';
+    return finish(failed ? 'failed' : 'succeeded', failed ? code : null, output.text, failed, { journal: failed ? 'failed' : 'succeeded' });
   }
 
   private async afterExecutionError(
@@ -1157,6 +1180,19 @@ export class ToolHost {
 
   private publish(dto: ToolCallDTO): void {
     this.bus.emit('tool.call', dto);
+  }
+
+  /**
+   * A run that ended leaves no decision open. Calls recorded as planned or running are left for
+   * reconciliation, which knows what they did.
+   */
+  settleRun(threadId: string, runId: string): void {
+    const at = this.clock.now();
+    for (const call of this.toolCalls.listByThread(threadId)) {
+      if (call.runId !== runId || call.status !== 'pending_approval') continue;
+      if (call.approvalId !== null) this.approvals.cancel(call.approvalId);
+      this.update(call.id, { status: 'cancelled', errorCode: 'CANCELLED', endedAt: at });
+    }
   }
 
   /** Releases waiting approvals (shutdown): they are cancelled in the store. */

@@ -25,6 +25,7 @@ import {
   type ProviderLocation,
   type ProviderModel,
 } from '@cas/protocol';
+import { ModelSettings } from './ModelSettings';
 import { formatContextWindow, formatCount } from '../chat-format';
 import { Icon, type IconName } from './icons';
 import { Illustration } from './Illustrations';
@@ -151,6 +152,7 @@ interface ProviderForm {
   maxOutputTokens: string;
   temperature: string;
   reasoningBudget: string;
+  responseTimeout: string;
   apiKey: string;
   enabled: boolean;
 }
@@ -164,6 +166,7 @@ const EMPTY_FORM: ProviderForm = {
   maxOutputTokens: '',
   temperature: '',
   reasoningBudget: '',
+  responseTimeout: '',
   apiKey: '',
   enabled: true,
 };
@@ -193,7 +196,7 @@ interface ProvStatusInfo {
 }
 
 interface SettingsResult {
-  settings?: { maxOutputTokens?: number; temperature?: number; reasoningBudgetTokens?: number };
+  settings?: ProviderDTO['settings'];
   errorKey: string | null;
 }
 
@@ -267,14 +270,16 @@ function formFromProvider(provider: ProviderDTO): ProviderForm {
       provider.settings.reasoningBudgetTokens === undefined
         ? ''
         : String(provider.settings.reasoningBudgetTokens),
+    responseTimeout:
+      provider.settings.responseTimeoutSeconds === undefined ? '' : String(provider.settings.responseTimeoutSeconds),
     apiKey: '',
     enabled: provider.enabled,
   };
 }
 
-/** Parses the three numeric settings fields; empty means "not set". */
+/** Parses the numeric settings fields; empty means "not set". */
 function parseSettings(form: ProviderForm): SettingsResult {
-  const settings: { maxOutputTokens?: number; temperature?: number; reasoningBudgetTokens?: number } = {};
+  const settings: ProviderDTO['settings'] = {};
 
   const maxOut = form.maxOutputTokens.trim();
   if (maxOut !== '') {
@@ -301,6 +306,15 @@ function parseSettings(form: ProviderForm): SettingsResult {
       return { errorKey: 'invalidSettings' };
     }
     settings.reasoningBudgetTokens = value;
+  }
+
+  const timeout = form.responseTimeout.trim();
+  if (timeout !== '') {
+    const value = Number(timeout);
+    if (!Number.isInteger(value) || value < 30 || value > 3_600) {
+      return { errorKey: 'invalidSettings' };
+    }
+    settings.responseTimeoutSeconds = value;
   }
 
   return { settings, errorKey: null };
@@ -1057,6 +1071,21 @@ export function ProvidersCategory({
                   value={form.reasoningBudget}
                   onChange={(event) => patchForm({ reasoningBudget: event.target.value })}
                 />
+                <label className="prov-field-label" htmlFor="prov-response-timeout">
+                  {t('responseTimeout')}
+                </label>
+                <input
+                  id="prov-response-timeout"
+                  className="txt"
+                  data-testid="prov-response-timeout"
+                  type="number"
+                  min={30}
+                  max={3600}
+                  placeholder={form.location === 'cloud' ? '120' : '300'}
+                  title={t('responseTimeoutHint')}
+                  value={form.responseTimeout}
+                  onChange={(event) => patchForm({ responseTimeout: event.target.value })}
+                />
               </div>
             </details>
 
@@ -1464,16 +1493,7 @@ export function ProvidersCategory({
           </select>
         </section>
 
-        <section className="set-section" data-testid="prov-model-projected-settings">
-          <h4 className="set-section-title">{t('providerModelParams')}</h4>
-          <p className="set-row-desc muted">{t('providerModelProjectedHelp')}</p>
-          <fieldset disabled className="projected-fields">
-            {['providerDisplayName', 'temperature', 'providerTopP', 'maxOutputTokens', 'providerManualContext',
-              ...(model.capabilities.includes('reasoning') ? ['reasoningBudget'] : [])].map((field) => (
-              <label key={field}>{t(field)}<input className="inp" /></label>
-            ))}
-          </fieldset>
-        </section>
+        <ModelSettings key={`${provider.id}:${model.id}`} client={client!} providerId={provider.id} model={model} onSaved={() => void loadProviders()} />
         {!isDefault && (
           <div className="prov-form-actions">
           <button
