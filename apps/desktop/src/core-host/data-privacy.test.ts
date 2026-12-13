@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { PrivacyStatus } from '@cas/protocol';
 import { createSqlDriver } from '@cas/persistence';
 import { afterEach, describe, expect, it } from 'vitest';
+import { createPrivacyService } from './privacy-service';
 import { runCleanups, say, setup, tempDir, useTool } from './tools-test-harness';
 
 afterEach(runCleanups);
@@ -106,5 +107,31 @@ describe('cleaning up what earlier deletions left (E11.1a)', () => {
       [thread.id],
     );
     expect(await ctx.call('privacy.deletePreview', { threadId: thread.id })).toEqual({ forks: 1, restorePoints: 0, approvedMemories: 0 });
+  });
+
+  it('removes what an interrupted copy left behind, which no list would show', async () => {
+    const { ctx } = await deletedByAnEarlierVersion();
+    const half = join(ctx.dataDir, 'backups', 'pre-purge-x.partial');
+    const database = join(ctx.dataDir, 'studio.db.pre-0022.partial');
+    mkdirSync(half, { recursive: true });
+    writeFileSync(join(half, 'studio.db'), 'x');
+    writeFileSync(database, 'x');
+    await ctx.restart();
+    await expect.poll(() => existsSync(half) || existsSync(database)).toBe(false);
+  });
+
+  it('removes nothing when it is cancelled', async () => {
+    const { ctx } = await deletedByAnEarlierVersion();
+    const stopping = new AbortController();
+    stopping.abort();
+    const service = createPrivacyService({
+      driver: ctx.driver,
+      dbPath: join(ctx.dataDir, 'studio.db'),
+      checkpointsDir: join(ctx.dataDir, 'checkpoints'),
+      removeCheckpoint: async () => true,
+      signal: stopping.signal,
+    });
+    await expect(service.handlers['privacy.cleanup']({ approvedMemories: 'keep', restorePoints: 'keep', backup: true })).rejects.toThrow();
+    expect(text(ctx)).toContain('MARK_ANSWER');
   });
 });

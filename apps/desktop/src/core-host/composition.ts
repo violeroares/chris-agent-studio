@@ -569,6 +569,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
           dbPath: options.dbPath,
           checkpointsDir: options.tools.checkpointsDir,
           removeCheckpoint: toolsService.removeCheckpoint,
+          signal: options.shutdownSignal,
         }).handlers),
     ...workspace.handlers({ runtime, bus, pickFolder: options.pickFolder ?? (async () => null) }),
   };

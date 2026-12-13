@@ -34,6 +34,8 @@ export interface PrivacyServiceOptions {
   readonly dbPath: string;
   readonly checkpointsDir: string;
   readonly removeCheckpoint: (checkpointId: string) => Promise<boolean>;
+  /** The app closing: checked until the removal starts; from there on it finishes. */
+  readonly signal?: AbortSignal | undefined;
 }
 
 async function filesUnder(directory: string): Promise<string[]> {
@@ -63,6 +65,21 @@ export function createPrivacyService(options: PrivacyServiceOptions) {
 
   memories.hashStoredRejections();
 
+  /** A copy cut short holds data and is listed nowhere. */
+  async function removeUnfinishedCopies(): Promise<void> {
+    const unfinished = (directory: string, matches: (name: string) => boolean) =>
+      readdir(directory).then(
+        (names) => names.filter((name) => name.endsWith('.partial') && matches(name)).map((name) => join(directory, name)),
+        () => [],
+      );
+    const found = [
+      ...(await unfinished(root, (name) => name.startsWith(`${basename(dbPath)}.pre-`))),
+      ...(await unfinished(backupsDir, (name) => name.startsWith(CLEANUP_PREFIX))),
+    ];
+    for (const path of found) await rm(path, { recursive: true, force: true }).catch(() => undefined);
+  }
+  const tidied = removeUnfinishedCopies();
+
   async function backups(): Promise<BackupDTO[]> {
     const found: BackupDTO[] = [];
     const add = async (id: string, path: string, kind: BackupDTO['kind'], restorePoints: number) => {
@@ -89,6 +106,7 @@ export function createPrivacyService(options: PrivacyServiceOptions) {
       await mkdir(temporary, { recursive: true });
       await copyDatabase(driver, join(temporary, DATABASE), '', driver.backend);
       for (const id of checkpointIds) {
+        options.signal?.throwIfAborted();
         const source = join(options.checkpointsDir, id);
         // A point whose files are already missing has nothing to copy; the listing says so.
         if (await stat(source).then(() => true, () => false)) {
@@ -120,8 +138,12 @@ export function createPrivacyService(options: PrivacyServiceOptions) {
   }
 
   async function cleanup(choices: PrivacyCleanupParams) {
+    // Not before the tidying at start is over: it must not take the copy being made now.
+    await tidied;
+    options.signal?.throwIfAborted();
     const points = choices.restorePoints === 'delete' ? privacy.pendingRestorePoints() : [];
     const backupId = choices.backup ? await copyBeforeCleanup(points) : null;
+    options.signal?.throwIfAborted();
     const conversations = privacy.purgePending({ approvedMemories: choices.approvedMemories });
     let filesPending = false;
     for (const id of points) {
