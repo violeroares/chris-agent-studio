@@ -136,6 +136,8 @@ Convenciones: `id TEXT PRIMARY KEY` (ULID con prefijo), `created_at`/`updated_at
 >
 > Migraciones: `0022` `thread_plans.origins_json`; `0023` disparadores contra escrituras en conversaciones eliminadas; `0024` `artifacts.project_id` y `memory_rejections.source_thread_id`; `0025` `pending_file_deletions`; `0026` `threads.purged_at` y `profile_keys`. Todas aditivas. Qué se borra y qué se conserva de una conversación: `packages/persistence/src/conversation-inventory.ts` y ADR-091.
 
+> **E11.1 (planes).** `0027_work_plans`: `plans(id, thread_id, number, state, anchor_run_id, anchor_offset, last_run_id, origin_plan_id, version, created_at, updated_at)` con un único plan `active` por conversación; `plan_events(plan_id, thread_id, seq, run_id, tool_call_id, change_json, origin_json, at)`; `tool_calls.plan_id` y `plan_task`. La migración traspasa `thread_plans` (no las conversaciones borradas; la tabla anterior se conserva) y añade las dos tablas nuevas a las protecciones de escrituras tardías y a la purga. El estado se deriva de los eventos (ADR-092). Copia previa: `studio.db.pre-XXXX`.
+
 ## 7. Evolución
 
 - Cifrado completo de la base (SQLCipher) evaluado como opción para V1+, no antes: los secretos ya están cifrados aparte. **[PENDIENTE]**

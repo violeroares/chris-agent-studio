@@ -49,12 +49,15 @@ describe('plans across the life of a conversation (E11.1e)', () => {
     expect(ctx.driver.all('SELECT 1 FROM plan_events WHERE thread_id = ?', [threadId])).toEqual([]);
   });
 
-  it('survives a restart, archiving and a change of model', async () => {
-    const { ctx, threadId } = await twoRuns([() => say('ok')]);
+  it('survives archiving and a restart, and stays with the conversation under another model', async () => {
+    const { ctx, threadId } = await twoRuns([() => useTool('c4', 'plan__get', {}), () => say('ok')]);
     const before = await plans(ctx, threadId);
     await ctx.call('threads.organize', { threadId, archived: true });
     await ctx.restart();
     expect(await plans(ctx, threadId)).toEqual(before);
+    await ctx.runUntilSettled(threadId, 'enséñame el plan', { ...ctx.modelRef, modelId: 'other-model' });
+    expect((await ctx.toolCalls(threadId)).at(-1)).toMatchObject({ toolName: 'plan.get', status: 'succeeded' });
+    expect((await ctx.toolCalls(threadId)).at(-1)!.resultText).toContain('uno');
   });
 
   it('is left alone by a summary, after which the note says where it stands', async () => {

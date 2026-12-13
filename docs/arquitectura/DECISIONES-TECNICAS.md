@@ -583,3 +583,18 @@ Cada llamada guarda `textOffset`: la longitud de la respuesta cuando el modelo l
 8. **Rechazos.** Se guardan como HMAC con una clave del perfil (misma base): no hay texto, pero sigue siendo un derivado; pueden vaciarse.
 
 **Consecuencias.** Se conservan nombres de herramienta, códigos de error, rutas de carpeta, registros de acceso y la lista de operaciones de resultado desconocido (sin descripción: aparecen como «—»). Las bifurcaciones, los archivos del usuario, las copias anteriores, los rechazos sin procedencia conocida y lo ya enviado a un proveedor no se tocan.
+
+## ADR-092 — Planes de trabajo como historial de eventos (E11.1b–f)
+
+**Contexto.** E11.1: varios planes por conversación, con subtareas, historial, seguimiento en la cronología y continuidad tras interrupciones, sin progreso inventado. Sustituye a ADR-089 en lo relativo al plan (`plan.update` de lista completa y `thread_plans`).
+
+**Decisión.**
+1. **Almacén.** Solo `plans` (cabecera) y `plan_events` (0027). El estado de tareas, dependencias y evidencias se obtiene reproduciendo los eventos; no hay tablas `plan_tasks`, `plan_dependencies` ni `plan_evidence` como preveía la propuesta §4.2. Una sola fuente de verdad para estado, historial y bifurcación. `tool_calls.plan_id`/`plan_task` registran las operaciones hechas mientras una tarea estaba en curso.
+2. **Herramientas.** `plan.create`, `plan.update` y `plan.get`, solo escriben estado de la app: sin permiso, también sin carpetas (igual `artifact.save`), y se pueden desactivar por agente. Las de archivos y terminal siguen exigiendo carpeta. Los campos de cada elemento se escriben además en la descripción de la herramienta y se repiten ante argumentos inválidos: algunas plantillas de modelos locales solo conservan el nivel exterior del esquema.
+3. **Contexto.** Instrucciones fijas en el mensaje de sistema; nada variable en él. Una nota con claves y estados, sin textos, se añade al último mensaje del usuario al empezar una ejecución (si el plan venía de antes) y tras compactar.
+4. **Ámbito.** Cada texto guarda la procedencia con la que se escribió; un plan con algún texto no visible en el ámbito actual es opaco para el modelo. La persona lo ve siempre.
+5. **Bifurcación.** Cada plan se copia tal como estaba en el punto elegido (eventos de las ejecuciones cuya respuesta se copia y anteriores al corte), con ids nuevos, `origin_plan_id` y la procedencia de cada texto. Las operaciones observadas no se copian.
+6. **Interfaz.** Una tarjeta por plan en el punto donde se creó; la actividad sale de la ejecución y la aprobación reales. Las llamadas de plan no se muestran como filas. Un indicador de una línea junto al composer solo cuando la tarjeta no está a la vista.
+
+**Consecuencias.** Leer un plan cuesta reproducir como mucho 500 eventos. `thread_plans` se conserva sin uso. El número de un plan nuevo revela que hubo otro antes, aunque sea opaco. Las definiciones de herramientas de plan ocupan más de lo estimado (~1.000 tokens frente a ~440). Un modelo sin soporte de herramientas no tiene plan.
+
