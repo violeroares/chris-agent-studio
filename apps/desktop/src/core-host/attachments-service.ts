@@ -79,6 +79,10 @@ export interface AttachmentService {
   stagedRecord(attachmentId: string): AttachmentRecord | null;
   /** Content of a ready attachment (for the model request); typed error when missing. */
   content(attachmentId: string): Promise<Uint8Array>;
+  /** The content of an attachment that is staged or sent, read at once. */
+  contentSync(attachmentId: string): Uint8Array;
+  /** What a message was sent with, in the order it was staged. */
+  ofMessage(messageId: string): readonly AttachmentRecord[];
   /** Metadata of an attachment, or null. */
   record(attachmentId: string): AttachmentRecord | null;
   /** Removes the blobs of deleted tombstones no longer referenced (cleanup pass). */
@@ -223,6 +227,17 @@ export function createAttachmentService(deps: AttachmentServiceDeps): Attachment
     return blobs.get(record.sha256);
   }
 
+  function contentSync(attachmentId: string): Uint8Array {
+    const item = repo.get(attachmentId);
+    if (item === null || item.status === 'deleted') {
+      throw new DomainError('VALIDATION', 'the attachment is not available');
+    }
+    return blobs.getSync(item.sha256);
+  }
+
+  const ofMessage = (messageId: string): readonly AttachmentRecord[] =>
+    repo.listByMessage(messageId).filter((item) => item.status === 'ready');
+
   function record(attachmentId: string): AttachmentRecord | null {
     return repo.get(attachmentId);
   }
@@ -265,9 +280,7 @@ export function createAttachmentService(deps: AttachmentServiceDeps): Attachment
         throw new DomainError('INVALID_REQUEST', 'attachments.stage requires the file content');
       }
       const staged = await stageFiles(parsed.threadId, files as readonly AttachmentFileInput[]);
-      return attachmentsStageResultSchema.parse({
-        staged: staged.map((item) => ({ name: item.name, sizeBytes: item.sizeBytes, sha256: item.sha256 })),
-      });
+      return attachmentsStageResultSchema.parse({ staged: staged.map(toDto) });
     },
     [ATTACHMENTS_CONFIRM_METHOD]: (params) => {
       const parsed = attachmentsConfirmParamsSchema.parse(params ?? {});
@@ -348,6 +361,8 @@ export function createAttachmentService(deps: AttachmentServiceDeps): Attachment
     stageFiles,
     stagedRecord,
     content,
+    contentSync,
+    ofMessage,
     record,
     cleanup,
     discardPending,

@@ -21,6 +21,7 @@ import {
   type LoggerPort,
   type MessageStorePort,
   type SummaryUsage,
+  AttachmentPart,
 } from '../ports';
 import {
   compactionInputThreshold,
@@ -38,6 +39,7 @@ import { estimateMessagesTokens, estimateTokens } from './tokens';
 import { transportFailure } from '../transport-failure';
 import { accessAllows, buildHistory, historyMessages, mergeWithin, scopeAllows, withinOf, type HistoryBlock } from './history';
 import type { RunTranscript, TranscriptPort } from './transcript';
+import { toModelParts } from './attachments';
 import { factsAccess, hasUnsettled, renderFacts, type OperationRecord } from './facts';
 import type { ModelMessagePart } from '@cas/protocol';
 
@@ -202,6 +204,8 @@ export interface ContextManagerOptions {
   readonly bus: StudioEventBus;
   readonly logger?: LoggerPort;
   /** Without it the history holds the visible messages only. */
+  /** What a past request of the person was sent with, besides its text. */
+  readonly attachments?: ((messageId: string, modelRef: ModelRef) => readonly AttachmentPart[]) | undefined;
   readonly transcripts?: Pick<TranscriptPort, 'load' | 'answerAccess' | 'cleanUntil'> | undefined;
   /** What the host recorded about operations that change things. */
   readonly operations?: ((threadId: string) => readonly OperationRecord[]) | undefined;
@@ -458,6 +462,7 @@ export class ContextManager {
   private readonly logger: LoggerPort;
   private readonly transcripts: Pick<TranscriptPort, 'load' | 'answerAccess' | 'cleanUntil'> | undefined;
   private readonly operations: (threadId: string) => readonly OperationRecord[];
+  private readonly attachments: ContextManagerOptions['attachments'];
   /**
    * Entries already read, per conversation. They are never changed once written, and every run's
    * scope and every permission is still read and applied on each request.
@@ -480,6 +485,7 @@ export class ContextManager {
     this.bus = options.bus;
     this.logger = options.logger ?? NULL_LOGGER;
     this.transcripts = options.transcripts;
+    this.attachments = options.attachments;
     this.operations = options.operations ?? (() => []);
     this.scope = options.scope ?? (() => NO_SCOPE);
     this.thresholdPercent = () => clampThresholdPercent(options.thresholdPercent?.());
@@ -488,6 +494,15 @@ export class ContextManager {
   /** Forgets what was read of a conversation, once nothing is running in it. */
   release(threadId: string): void {
     this.entries.delete(threadId);
+  }
+
+  /** A request with what it was sent with, as it went the first time. */
+  private attached(block: HistoryBlock, texts: ReadonlyMap<string, string>, modelRef: ModelRef): HistoryBlock {
+    if (block.kind !== 'message' || block.messageId === null || block.messages[0]?.role !== 'user') return block;
+    const text = texts.get(block.messageId);
+    if (text === undefined) return block;
+    const parts = this.attachments!(block.messageId, modelRef);
+    return parts.length === 0 ? block : { ...block, messages: [{ role: 'user', parts: toModelParts(text, parts) }] };
   }
 
   private loadTranscripts(threadId: string, triggers: readonly string[]): readonly RunTranscript[] {
@@ -540,7 +555,7 @@ export class ContextManager {
   }
 
   plan(input: ContextPlanInput): ContextPlan {
-    const assembled = this.assemble(input.threadId);
+    const assembled = this.assemble(input.threadId, input.model.modelRef);
     const { sources, compaction, scope, excluded } = assembled;
     let whole: HistoryBlock[] = assembled.blocks;
     // Parts of a request already in the history take its place.
@@ -829,7 +844,7 @@ export class ContextManager {
     }
   }
 
-  private assemble(threadId: string): Assembled {
+  private assemble(threadId: string, modelRef?: ModelRef): Assembled {
     const loaded = this.sources.load(threadId);
     const scope = this.scope(threadId);
     // Only what the user wrote is sent regardless of the folders and tool groups granted now.
@@ -878,13 +893,17 @@ export class ContextManager {
       return message.runId == null ? undefined : all.slice(0, at).findLast((earlier) => earlier.role === 'user')?.id;
     });
     const triggers = [...new Set([resumed?.role === 'user' ? resumed.id : undefined, ...requests].filter((id) => id !== undefined))];
-    const blocks = buildHistory({
+    let blocks = buildHistory({
       messages: tail,
       transcripts: this.loadTranscripts(threadId, triggers),
       scope,
       ...(this.transcripts === undefined ? {} : { answers: this.transcripts.answerAccess(threadId) }),
       ...(resumed === undefined ? {} : { resume: { trigger: resumed, afterSeq: compaction?.coversToEntrySeq ?? -1 } }),
     });
+    if (modelRef !== undefined && this.attachments !== undefined) {
+      const texts = new Map(tail.filter((message) => message.role === 'user').map((message) => [message.id, message.text]));
+      blocks = blocks.map((block) => this.attached(block, texts, modelRef));
+    }
     for (const block of blocks) {
       if (block.excluded !== undefined) excluded[block.excluded] = true;
     }
@@ -900,7 +919,7 @@ export class ContextManager {
       throw cancelled();
     }
     const before = this.plan({ ...input, floorInputTokens: undefined });
-    const { sources, known, compaction, blocks, scope } = this.assemble(input.threadId);
+    const { sources, known, compaction, blocks, scope } = this.assemble(input.threadId, input.model.modelRef);
     const all = withPending(blocks, input.pendingText);
     const historyTokens = blocks.reduce((total, block) => total + blockTokens(block), 0);
     const budget = before.dto.availableInputTokens ?? historyTokens;

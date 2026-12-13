@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DomainError } from '@cas/protocol';
@@ -88,6 +88,16 @@ export class BlobStore {
         retryable: false,
         details: { sha256 },
       });
+    }
+  }
+
+  /** As `get`, for a caller that builds a request without waiting. */
+  getSync(sha256: string): Uint8Array {
+    const path = this.blobPath(sha256);
+    try {
+      return readFileSync(path);
+    } catch {
+      throw new DomainError('VALIDATION', 'the attachment content is missing from storage', { retryable: false, details: { sha256 } });
     }
   }
 

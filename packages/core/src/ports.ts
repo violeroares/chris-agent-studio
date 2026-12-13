@@ -314,6 +314,14 @@ export interface AttachmentContentPort {
     modelRef: { readonly providerId: string; readonly modelId: string },
   ): Promise<AttachmentPart[]>;
   /**
+   * Parts of what a past message was sent with, so later requests still carry it. The same
+   * message and model give the same parts, byte for byte, or a prefix cache reads it all again.
+   */
+  partsOfMessage?(
+    messageId: string,
+    modelRef: { readonly providerId: string; readonly modelId: string },
+  ): readonly AttachmentPart[];
+  /**
    * Whether the model may receive images. `unknown` (nothing declared) is
    * treated as "no" for sending: the part carries an honest note instead
    * (E5: never silently dropped, capabilities differentiated).

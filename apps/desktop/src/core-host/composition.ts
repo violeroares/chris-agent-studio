@@ -2,6 +2,7 @@ import { version as desktopVersion } from '../../package.json';
 import type { ClockPort, LoggerPort, MetricsSink, UnitOfWorkPort } from '@cas/core';
 import { ConversationRuntime, StudioEventBus, type ConversationRuntimeOptions } from '@cas/core';
 import {
+  type AttachmentRecord,
   APP_INFO_METHOD,
   CHAT_SEND_METHOD,
   CREDENTIAL_TRANSPORT_MESSAGE,
@@ -215,6 +216,12 @@ export interface CoreHostServicesOptions {
   };
 }
 
+/** Attachment parts kept built; past it the oldest is built again. */
+const MAX_BUILT_PARTS = 64;
+
+/** The order they were staged in, the same whoever asks. */
+const byStaging = (a: AttachmentRecord, b: AttachmentRecord): number => a.createdAt - b.createdAt || a.id.localeCompare(b.id);
+
 export interface CoreHostServices {
   readonly bus: StudioEventBus;
   readonly runtime: ConversationRuntime;
@@ -316,6 +323,70 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
             return toolCallingSupport(provider.kind, modelsRepo.get(provider.id, modelRef.modelId));
           },
         });
+  // One record, one part. Kept while the app runs: a request is built from them every time, and
+  // the same message has to give the same bytes (and a PDF is not worth reading twice).
+  const builtParts = new Map<string, AttachmentPart>();
+  const partOf = (
+    service: AttachmentService,
+    record: AttachmentRecord,
+    modelRef: { readonly providerId: string; readonly modelId: string },
+  ): AttachmentPart => {
+    // E5: capabilities confirmed by the catalog or by an explicit override; unknown (nothing
+    // declared) is treated as unsupported for sending, with an honest note instead of the image.
+    const vision = modelsRepo.get(modelRef.providerId, modelRef.modelId)?.capabilities.includes('vision') === true ? 'supported' : 'unknown';
+    const key = `${record.id}|${vision}`;
+    const known = builtParts.get(key);
+    if (known !== undefined) return known;
+    const build = (): AttachmentPart => {
+      const bytes = service.contentSync(record.id);
+      if (record.kind === 'image') {
+        if (vision === 'supported') {
+          return {
+            kind: 'image',
+            mimeType: record.mimeType,
+            data: Buffer.from(bytes).toString('base64'),
+            attachmentId: record.id,
+          };
+        } else {
+          // Never dropped silently (E5): the model cannot receive the image.
+          return {
+            kind: 'text',
+            attachmentId: record.id,
+            name: record.name,
+            mimeType: record.mimeType,
+            text:
+              `[the image "${record.name}" was not sent: the selected model does not declare ` +
+              `image support (vision: ${vision}). Choose a vision-capable model to send it.]`,
+            reason: 'model_without_vision',
+          };
+        }
+      }
+      const extracted = extractAttachment(record, bytes);
+      if (extracted.text !== null) {
+        return {
+          kind: 'text',
+          attachmentId: record.id,
+          name: record.name,
+          mimeType: record.mimeType,
+          text: extracted.text,
+          ...(extracted.transformed ? { transformed: true } : {}),
+        };
+      } else {
+        return {
+          kind: 'text',
+          attachmentId: record.id,
+          name: record.name,
+          mimeType: record.mimeType,
+          text: `[no content could be extracted from "${record.name}" (${record.mimeType}): ${extracted.reason ?? 'unsupported_format'}]`,
+          ...(extracted.reason === undefined ? {} : { reason: extracted.reason }),
+        };
+      }
+    };
+    const part = build();
+    builtParts.set(key, part);
+    if (builtParts.size > MAX_BUILT_PARTS) builtParts.delete(builtParts.keys().next().value!);
+    return part;
+  };
   // E8: the seam the runtime uses to resolve staged attachment ids into model
   // parts, exposed for verification tests; the production path is the runtime.
   const attachmentPartsFor =
@@ -325,68 +396,39 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
           threadId: string,
           attachmentIds: readonly string[],
           modelRef: { readonly providerId: string; readonly modelId: string },
-        ): Promise<AttachmentPart[]> => {
-          const stored = modelsRepo.get(modelRef.providerId, modelRef.modelId);
-          // E5: capabilities confirmed by the catalog or by an explicit
-          // override; unknown (nothing declared) is treated as unsupported
-          // for sending, with an honest note instead of the image.
-          const vision = stored !== null && stored.capabilities.includes('vision') ? 'supported' : 'unknown';
-          const parts: AttachmentPart[] = [];
-          for (const id of attachmentIds) {
-            const record = attachments.record(id);
-            if (record === null || record.threadId !== threadId) {
-              throw new DomainError('VALIDATION', `attachment "${id}" does not belong to this conversation`);
-            }
-            if (record.status !== 'ready') {
-              throw new DomainError('VALIDATION', `attachment "${id}" is not ready`);
-            }
-            const bytes = await attachments.content(id);
-            if (record.kind === 'image') {
-              if (vision === 'supported') {
-                parts.push({
-                  kind: 'image',
-                  mimeType: record.mimeType,
-                  data: Buffer.from(bytes).toString('base64'),
-                  attachmentId: record.id,
-                });
-              } else {
-                // Never dropped silently (E5): the model cannot receive the image.
-                parts.push({
-                  kind: 'text',
-                  attachmentId: record.id,
-                  name: record.name,
-                  mimeType: record.mimeType,
-                  text:
-                    `[the image "${record.name}" was not sent: the selected model does not declare ` +
-                    `image support (vision: ${vision}). Choose a vision-capable model to send it.]`,
-                  reason: 'model_without_vision',
-                });
+        ): Promise<AttachmentPart[]> =>
+          attachmentIds
+            .map((id) => {
+              const record = attachments.record(id);
+              if (record === null || record.threadId !== threadId) {
+                throw new DomainError('VALIDATION', `attachment "${id}" does not belong to this conversation`);
               }
-              continue;
-            }
-            const extracted = extractAttachment(record, bytes);
-            if (extracted.text !== null) {
-              parts.push({
-                kind: 'text',
-                attachmentId: record.id,
-                name: record.name,
-                mimeType: record.mimeType,
-                text: extracted.text,
-                ...(extracted.transformed ? { transformed: true } : {}),
-              });
-            } else {
-              parts.push({
-                kind: 'text',
-                attachmentId: record.id,
-                name: record.name,
-                mimeType: record.mimeType,
-                text: `[no content could be extracted from "${record.name}" (${record.mimeType}): ${extracted.reason ?? 'unsupported_format'}]`,
-                ...(extracted.reason === undefined ? {} : { reason: extracted.reason }),
-              });
-            }
-          }
-          return parts;
+              // Staged until the message exists: that is what a send carries.
+              if (record.status !== 'pending' && record.status !== 'ready') {
+                throw new DomainError('VALIDATION', `attachment "${id}" is not available`);
+              }
+              return record;
+            })
+            .sort(byStaging)
+            .map((record) => partOf(attachments, record, modelRef));
+  const attachmentPartsOfMessage = (messageId: string, modelRef: { readonly providerId: string; readonly modelId: string }): readonly AttachmentPart[] => {
+    if (attachments === null) return [];
+    return [...attachments.ofMessage(messageId)].sort(byStaging).map((record) => {
+      try {
+        return partOf(attachments, record, modelRef);
+      } catch {
+        // Content gone from storage: the request still goes, saying so.
+        return {
+          kind: 'text',
+          attachmentId: record.id,
+          name: record.name,
+          mimeType: record.mimeType,
+          text: `[the content of "${record.name}" is no longer available]`,
         };
+      }
+    });
+  };
+
   const runtime = new ConversationRuntime({
     compactions: workspace.compactions,
     contextSources: workspace.contextSources,
@@ -410,7 +452,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     transcripts,
     // 0.0.8: the host resolves staged attachment ids into model parts; images
     // travel only when the model declares vision, documents as extracted text.
-    ...(attachmentPartsFor === undefined ? {} : { attachments: { partsFor: attachmentPartsFor } }),
+    ...(attachmentPartsFor === undefined ? {} : { attachments: { partsFor: attachmentPartsFor, partsOfMessage: attachmentPartsOfMessage } }),
     ...(options.logger !== undefined ? { logger: options.logger } : {}),
     ...(options.clock !== undefined ? { clock: options.clock } : {}),
     ...(options.shutdownSignal !== undefined ? { shutdownSignal: options.shutdownSignal } : {}),
