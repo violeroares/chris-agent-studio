@@ -1,4 +1,13 @@
 import {
+  ARTIFACT_TOOL,
+  artifactToolInputSchema,
+  type ArtifactInput,
+  type AccessOwner,
+  type TranscriptAccess,
+  type TranscriptScope,
+  PLAN_GET_TOOL,
+} from '@cas/protocol';
+import {
   DomainError,
   fromWireToolName,
   isAbortError,
@@ -8,6 +17,7 @@ import {
   type ApprovalDecision,
   type ModelToolSpec,
   type OperationClassification,
+  type PermissionLayers,
   type PreparedOperation,
   type ToolCallDTO,
   type ToolDefinition,
@@ -15,7 +25,8 @@ import {
   type ToolInfo,
 } from '@cas/protocol';
 import type { StudioEventBus } from '../event-bus';
-import { evaluatePolicy } from '../policy/policy-engine';
+import { withinOf } from '../context/history';
+import { evaluatePolicy, type PolicyDecision } from '../policy/policy-engine';
 import { NULL_LOGGER, SYSTEM_CLOCK, type ClockPort, type LoggerPort, type UnitOfWorkPort } from '../ports';
 import { persisting } from '../persistence-failure';
 import { canonicalJson, operationDigest, summarizeArguments, type HashPort } from './canonical';
@@ -30,7 +41,9 @@ import type {
   ToolScope,
   ToolScopePort,
 } from './ports';
-import { buildToolsPreamble, frameToolResult, newBoundaryToken } from './result-framing';
+import type { PlanService } from '../plan/plan-service';
+import { PLAN_INSTRUCTIONS, PLAN_TOOL_LIST, invalidArguments, type PlanTool } from './plan-tools';
+import { buildAppToolsPreamble, buildToolsPreamble, frameToolResult, newBoundaryToken } from './result-framing';
 
 export const APPROVAL_TTL_MS = 10 * 60 * 1000;
 /** Largest argument document accepted from a model. */
@@ -51,6 +64,10 @@ export interface ToolHostOptions {
   readonly logger?: LoggerPort;
   readonly clock?: ClockPort;
   readonly approvalTtlMs?: number;
+  /** The agent's work plans; without it the plan tools are not offered. */
+  readonly plans?: PlanService;
+  /** Where saved results go; without it the artifact tool is not offered. */
+  readonly artifacts?: ArtifactSinkPort;
   /** Makes an outcome, its audit row and its transcript entry commit together. */
   readonly uow?: UnitOfWorkPort;
 }
@@ -67,6 +84,10 @@ export interface InvokeParams {
   readonly onRecord?: (result: InvokeResult) => void;
   /** A note of the host to add after the result the model receives. */
   readonly annotate?: (outcome: CallOutcome) => string | null;
+  /** What the request that produced the call held. */
+  readonly access?: TranscriptAccess;
+  /** What that request was offered. The call never does more than it allowed, whatever changed since. */
+  readonly offered?: OfferGrant;
   /** The tool is about to run: from here on it may change things until `invoke` returns. */
   readonly onExecute?: (access: { readonly folderIds: string[]; readonly toolGroups: string[] }) => void;
 }
@@ -87,13 +108,20 @@ export interface InvokeResult {
   readonly toolGroup?: string;
   /** When no single folder can be named: every folder the content may have come from. */
   readonly folderIds?: readonly string[];
+  /** Every tool group the content depends on, when it is not the one group of the tool. */
+  readonly toolGroups?: readonly string[];
+  /** The project and agent the content may only be sent back to. */
+  readonly within?: AccessOwner[];
   /** A successful read that can be asked for again. */
   readonly replayable?: boolean;
 }
 
 interface Extra {
+  /** What the content depends on when the tool itself has no folder. */
+  readonly access?: TranscriptAccess;
   readonly view?: ToolCallDTO['view'];
   readonly checkpointId?: string | null;
+  readonly replayable?: boolean;
   /** Journal outcome recorded together with the call's final state. */
   readonly journal?: 'succeeded' | 'failed' | 'unknown';
 }
@@ -113,24 +141,53 @@ const SKIPPED: Record<SkipReason, readonly [ToolCallDTO['status'], ToolErrorCode
   filtered: ['not_executed', 'NOT_EXECUTED', 'The reply was stopped by the provider content filter, so this call was not executed.'],
 };
 
+/** What one request offered the model, and the scope it was offered in. */
+export interface OfferGrant {
+  readonly names: readonly string[];
+  readonly scope: ToolScope;
+}
+
+const MOVED_TEXT = 'The project or agent of this conversation changed after this call was requested; nothing was executed.';
+
+/** The current scope without anything the earlier one did not have. */
+function restrictScope(current: ToolScope, offered: ToolScope): ToolScope {
+  const granted = new Map(offered.folders.map((folder) => [folder.id, folder]));
+  return {
+    ...current,
+    folders: current.folders.flatMap((folder) => {
+      const before = granted.get(folder.id);
+      if (before === undefined || before.path !== folder.path) return [];
+      return [before.access === 'write' ? folder : { ...folder, access: 'read' as const }];
+    }),
+    policy: {
+      files: current.policy.files && offered.policy.files,
+      terminal: current.policy.terminal && offered.policy.terminal,
+      planning: current.policy.planning && offered.policy.planning,
+    },
+  };
+}
+
 export interface OfferedTools {
+  readonly grant: OfferGrant;
   readonly specs: ModelToolSpec[];
   readonly preamble: string;
   /** Rough token weight of the specs (JSON length / 4). */
   readonly specTokens: number;
+  readonly note?: string | null;
 }
 
 const MAX_PREPARE_ATTEMPTS = 3;
 
 type StablePrepare =
-  | { readonly kind: 'ok'; readonly scope: ToolScope; readonly prepared: PreparedOperation }
+  | { readonly kind: 'ok'; readonly scope: ToolScope; readonly basis: string; readonly prepared: PreparedOperation }
+  | { readonly kind: 'moved' }
   | { readonly kind: 'disabled' }
   | { readonly kind: 'unstable' };
 
 /** Everything in a scope that can make an operation lawful or not; compared, never trusted stale. */
-function scopeFingerprint(scope: ToolScope): string {
+export function scopeFingerprint(scope: ToolScope): string {
   const folders = [...scope.folders].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return JSON.stringify([scope.projectId, scope.agentId, scope.policy, folders]);
+  return JSON.stringify([scope.projectId, scope.agentId, scope.policy, folders, scope.permissions ?? null]);
 }
 
 interface Waiter {
@@ -149,6 +206,24 @@ function toInfo(tool: ToolDefinition): ToolInfo {
     source: tool.source,
   };
 }
+
+function transcriptScope(scope: ToolScope): TranscriptScope {
+  return {
+    projectId: scope.projectId,
+    agentId: scope.agentId,
+    folderIds: scope.folders.map((folder) => folder.id),
+    // Planning obtains no data, so content never depends on it.
+    toolGroups: Object.entries(scope.policy).flatMap(([group, allowed]) => (allowed && group !== 'planning' ? [group] : [])),
+  };
+}
+
+export interface ArtifactSinkPort {
+  /** `null` when nothing was kept. */
+  save(threadId: string, input: ArtifactInput): string | null;
+}
+
+const ARTIFACT_DESCRIPTION =
+  'Save a finished result the user asked to keep (a report, a script, a dataset) to their artifacts library. It does not write any file. Saving again with the same title replaces it.';
 
 /**
  * The tool host: the single path a model's request takes to become a real
@@ -176,6 +251,8 @@ export class ToolHost {
   private readonly clock: ClockPort;
   private readonly ttlMs: number;
   private readonly uow: UnitOfWorkPort;
+  private readonly plans: PlanService | null;
+  private readonly artifacts: ArtifactSinkPort | null;
   private readonly waiters = new Map<string, Waiter>();
   readonly rules: PermissionRules;
 
@@ -195,6 +272,8 @@ export class ToolHost {
     this.ttlMs = options.approvalTtlMs ?? APPROVAL_TTL_MS;
     this.uow = options.uow ?? { transaction: <T>(work: () => T): T => work() };
     this.rules = new PermissionRules(options.ruleStore, this.clock);
+    this.plans = options.plans ?? null;
+    this.artifacts = options.artifacts ?? null;
   }
 
   list(): ToolInfo[] {
@@ -206,29 +285,79 @@ export class ToolHost {
     return this.scopes.resolve(threadId);
   }
 
-  /** The specs and system preamble for a thread, from its current scope. */
+  /**
+   * The specs and system preamble for a thread, from its current scope. File and terminal tools
+   * need a granted folder; the app's own (plans, artifacts) do not and grant nothing (E11.1 §4.1).
+   */
   offer(scope: ToolScope): OfferedTools | null {
-    if (scope.folders.length === 0) {
-      return null;
-    }
-    const specs = [...this.tools.values()]
-      .filter((tool) => scope.policy[tool.group])
-      .map<ModelToolSpec>((tool) => ({
-        name: toWireToolName(tool.name),
-        description: tool.description,
-        inputSchema: toolJsonSchema(tool.inputSchema),
-      }));
+    const spec = (name: string, description: string, schema: Parameters<typeof toolJsonSchema>[0]): ModelToolSpec => ({
+      name: toWireToolName(name),
+      description,
+      inputSchema: toolJsonSchema(schema),
+    });
+    const specs =
+      scope.folders.length === 0
+        ? []
+        : [...this.tools.values()].filter((tool) => scope.policy[tool.group]).map((tool) => spec(tool.name, tool.description, tool.inputSchema));
+    const folderTools = specs.length > 0;
+    const planning = this.plans !== null && scope.policy.planning;
+    if (planning) specs.push(...PLAN_TOOL_LIST.map((tool) => spec(tool.name, tool.description, tool.inputSchema)));
+    if (this.artifacts !== null) specs.push(spec(ARTIFACT_TOOL, ARTIFACT_DESCRIPTION, artifactToolInputSchema));
     if (specs.length === 0) {
       return null;
     }
+    const preamble = [
+      folderTools ? buildToolsPreamble(scope.folders, scope.policy) : buildAppToolsPreamble(),
+      ...(planning ? [PLAN_INSTRUCTIONS] : []),
+    ].join('\n\n');
     return {
+      grant: { names: specs.map((entry) => fromWireToolName(entry.name)), scope },
       specs,
-      preamble: buildToolsPreamble(scope.folders),
+      preamble,
       specTokens: Math.ceil(JSON.stringify(specs).length / 4),
     };
   }
 
+  /** Keys and states of the active plan, to put in front of the model after a gap. No texts. */
+  planNote(threadId: string): string | null {
+    if (this.plans === null) return null;
+    const scope = this.scopes.resolve(threadId);
+    const summary = scope.policy.planning ? this.plans.summary(threadId, transcriptScope(scope)) : null;
+    return summary === null
+      ? null
+      : `[Note from the app, not from the user: there is an active work ${summary}. Read it with ${toWireToolName(PLAN_GET_TOOL)} before going on with it.]`;
+  }
+
   // ------------------------------------------------------------------ invoke
+
+  /** The scope in force, never wider than the one the call was requested under. */
+  private scopeOfCall(params: InvokeParams): ToolScope {
+    const current = this.scopes.resolve(params.threadId);
+    return params.offered === undefined ? current : restrictScope(current, params.offered.scope);
+  }
+
+  /** Whether the conversation left the project or agent the call was requested in. */
+  private moved(params: InvokeParams): boolean {
+    if (params.offered === undefined) return false;
+    const current = this.scopes.resolve(params.threadId);
+    return current.projectId !== params.offered.scope.projectId || current.agentId !== params.offered.scope.agentId;
+  }
+
+  /** The stricter of the permissions in force and the ones the call was requested under. */
+  private decide(params: InvokeParams, tool: ToolDefinition, scope: ToolScope, classification: OperationClassification): PolicyDecision {
+    const under = (layers: PermissionLayers | undefined): PolicyDecision =>
+      evaluatePolicy({
+        classification,
+        folders: scope.folders,
+        rules: this.rules.lookupFor(params.threadId, scope.projectId),
+        group: tool.group,
+        ...(layers === undefined ? {} : { layers }),
+      });
+    const now = under(scope.permissions);
+    if (params.offered === undefined || now.kind === 'deny') return now;
+    const then = under(params.offered.scope.permissions);
+    return then.kind === 'deny' || (then.kind === 'ask' && now.kind === 'allow') ? then : now;
+  }
 
   /** Parses what the model sent; a failure is recorded on the call, not thrown. */
   private parse(args: string): { raw: unknown; error: string | null } {
@@ -246,7 +375,12 @@ export class ToolHost {
       : { raw, error: null };
   }
 
-  private createRow(params: Pick<InvokeParams, 'runId' | 'threadId' | 'call'>, status: 'planned' | 'running', turn?: number): ToolCallDTO {
+  private createRow(
+    params: Pick<InvokeParams, 'runId' | 'threadId' | 'call'>,
+    status: 'planned' | 'running',
+    turn?: number,
+    textOffset?: number,
+  ): ToolCallDTO {
     const name = fromWireToolName(params.call.name);
     const tool = this.tools.get(name);
     const { raw, error } = this.parse(params.call.arguments);
@@ -262,6 +396,7 @@ export class ToolHost {
       status,
       inputSummary: summary,
       ...(turn === undefined ? {} : { turn }),
+      ...(textOffset === undefined ? {} : { textOffset }),
       callKey: this.callKey(params.call),
     });
   }
@@ -282,8 +417,10 @@ export class ToolHost {
    * Records a call of a model turn before anything runs (R3.1-DISENO §4, T2). The caller publishes
    * it once its transaction commits, so a rolled back turn leaves nothing on screen.
    */
-  plan(params: Pick<InvokeParams, 'runId' | 'threadId' | 'call'> & { readonly turn: number }): { readonly id: string; publish(): void } {
-    const row = this.createRow(params, 'planned', params.turn);
+  plan(
+    params: Pick<InvokeParams, 'runId' | 'threadId' | 'call'> & { readonly turn: number; readonly textOffset?: number },
+  ): { readonly id: string; publish(): void } {
+    const row = this.createRow(params, 'planned', params.turn, params.textOffset);
     return { id: row.id, publish: () => this.publish(row) };
   }
 
@@ -326,8 +463,9 @@ export class ToolHost {
         isError,
         ...(folder === undefined ? {} : { folderId: folder }),
         ...(several.length === 0 ? {} : { folderIds: several }),
+        ...(extra.access === undefined ? {} : { folderIds: extra.access.folderIds, toolGroups: extra.access.toolGroups, ...withinOf(extra.access.within) }),
         ...((folder === undefined && from === undefined) || group === undefined ? {} : { toolGroup: group }),
-        ...(status === 'succeeded' && from?.read === true ? { replayable: true } : {}),
+        ...((status === 'succeeded' && from?.read === true) || extra.replayable === true ? { replayable: true } : {}),
       };
       const row = persisting(() =>
         this.uow.transaction(() => {
@@ -350,6 +488,45 @@ export class ToolHost {
     };
   }
 
+  /** An operation run while one task is in progress is what the app saw done for it. */
+  private attributeToTask(threadId: string, toolCallId: string): void {
+    const active = this.plans?.activeTask(threadId) ?? null;
+    if (active !== null) this.update(toolCallId, { planId: active.planId, planTask: active.task });
+  }
+
+  private invokePlan(tool: PlanTool, params: InvokeParams, row: ToolCallDTO, parseError: string | null, raw: unknown, finish: Finish): InvokeResult {
+    if (parseError !== null) return finish('failed', 'INVALID_ARGUMENTS', `Invalid arguments: ${parseError}.`, true);
+    const input = tool.inputSchema.safeParse(raw);
+    if (!input.success) return finish('failed', 'INVALID_ARGUMENTS', invalidArguments(input.error, tool.description), true);
+    const current = transcriptScope(this.scopeOfCall(params));
+    const result = persisting(() =>
+      tool.run(
+        this.plans!,
+        {
+          threadId: params.threadId,
+          runId: params.runId,
+          toolCallId: row.id,
+          textOffset: row.textOffset ?? null,
+          scope: current,
+          // What the request held, not only what is granted now: a text may repeat any of it.
+          written: {
+            ...current,
+            folderIds: [...(params.access?.folderIds ?? current.folderIds)],
+            toolGroups: [...(params.access?.toolGroups ?? current.toolGroups ?? [])],
+            ...(params.access?.projectIds === undefined ? {} : { projectIds: [...params.access.projectIds] }),
+          },
+        },
+        input.data,
+      ),
+    );
+    const outcome = finish(result.ok ? 'succeeded' : 'failed', result.ok ? null : 'INVALID_ARGUMENTS', result.text, !result.ok, {
+      ...(result.access === undefined ? {} : { access: result.access }),
+      replayable: tool.read && result.ok,
+    });
+    for (const plan of result.changed ?? []) this.bus.emit('plan.updated', { threadId: params.threadId, plan });
+    return outcome;
+  }
+
   async invoke(params: InvokeParams): Promise<InvokeResult> {
     const name = fromWireToolName(params.call.name);
     const tool = this.tools.get(name);
@@ -361,7 +538,7 @@ export class ToolHost {
     this.publish(row);
     const touched: { folderId?: string; writes?: boolean; everywhere?: boolean } = {};
     // Every folder that could be reached while the call was handled.
-    const reachable = new Set<string>(tool === undefined ? [] : this.scopes.resolve(params.threadId).folders.map((folder) => folder.id));
+    const reachable = new Set<string>(tool === undefined ? [] : this.scopeOfCall(params).folders.map((folder) => folder.id));
     const annotate = params.annotate;
     const finish = this.finisher(
       row.id,
@@ -385,6 +562,33 @@ export class ToolHost {
           }),
     );
 
+    // Plans touch only the app's own state: no folder, no permission to ask.
+    const planTool = this.plans === null ? undefined : PLAN_TOOL_LIST.find((candidate) => candidate.name === name);
+    const known = tool !== undefined || planTool !== undefined || (name === ARTIFACT_TOOL && this.artifacts !== null);
+    if (known && params.offered !== undefined) {
+      if (!params.offered.names.includes(name)) {
+        return tool !== undefined && params.offered.scope.folders.length === 0
+          ? finish('denied', 'ACCESS_NOT_GRANTED', 'No folder was granted when this call was requested.', true)
+          : finish('denied', 'TOOL_DISABLED', 'This tool was not offered in the request that called it.', true);
+      }
+      if (this.moved(params)) return finish('failed', 'OPERATION_CHANGED', MOVED_TEXT, true);
+    }
+    if (planTool !== undefined) {
+      return this.scopeOfCall(params).policy.planning
+        ? this.invokePlan(planTool, params, row, parseError, raw, finish)
+        : finish('denied', 'TOOL_DISABLED', 'This tool is disabled for the current agent.', true);
+    }
+    this.attributeToTask(params.threadId, row.id);
+    if (name === ARTIFACT_TOOL && this.artifacts !== null) {
+      const input = parseError === null ? artifactToolInputSchema.safeParse(raw) : null;
+      if (input === null || !input.success) {
+        return finish('failed', 'INVALID_ARGUMENTS', 'Invalid arguments: send title, kind (document, code or data) and content.', true);
+      }
+      if (this.artifacts.save(params.threadId, input.data) === null) {
+        return finish('failed', 'TOOL_FAILED', 'Nothing was saved: this conversation no longer exists.', true);
+      }
+      return finish('succeeded', null, `Saved "${input.data.title}" to the artifacts library.`, false);
+    }
     if (tool === undefined) {
       return finish('failed', 'UNKNOWN_TOOL', `Unknown tool "${name.slice(0, 64)}".`, true);
     }
@@ -393,6 +597,10 @@ export class ToolHost {
     }
     if (params.signal.aborted) {
       return finish('cancelled', 'CANCELLED', 'The run was cancelled.', true);
+    }
+    // App tools may be offered with no folder at all: these may not be.
+    if (this.scopeOfCall(params).folders.length === 0) {
+      return finish('denied', 'ACCESS_NOT_GRANTED', 'No folder is granted to this conversation.', true);
     }
     // Authorization flow (ADR-052/055, SEGURIDAD §6). Every `await` below can outlive the state that
     // was read before it, so nothing read before an await is trusted after it:
@@ -422,6 +630,9 @@ export class ToolHost {
     if (stable.kind === 'disabled') {
       return finish('denied', 'TOOL_DISABLED', 'This tool is disabled for the current agent.', true);
     }
+    if (stable.kind === 'moved') {
+      return finish('failed', 'OPERATION_CHANGED', MOVED_TEXT, true);
+    }
     if (stable.kind === 'unstable') {
       return finish('failed', 'OPERATION_CHANGED', 'The permissions changed repeatedly while the operation was prepared; nothing was executed.', true);
     }
@@ -435,11 +646,7 @@ export class ToolHost {
     const digest = operationDigest(this.hash, tool, prepared.canonical);
     this.update(row.id, { view: prepared.view, operationDigest: digest });
 
-    const decision = evaluatePolicy({
-      classification: prepared.classification,
-      folders: scope.folders,
-      rules: this.rules.lookupFor(params.threadId, scope.projectId),
-    });
+    const decision = this.decide(params, tool, scope, prepared.classification);
     if (decision.kind === 'deny') {
       return finish('denied', decision.code, `Denied: ${decision.reason}.`, true, { view: prepared.view });
     }
@@ -484,6 +691,7 @@ export class ToolHost {
     }
     if (again.kind !== 'ok') {
       if (approvalId !== null) this.approvals.consume(approvalId);
+      if (again.kind === 'moved') return finish('failed', 'OPERATION_CHANGED', MOVED_TEXT, true);
       return again.kind === 'disabled'
         ? finish('denied', 'TOOL_DISABLED', 'This tool was disabled for the agent before it could run; nothing was executed.', true)
         : finish('failed', 'OPERATION_CHANGED', 'The permissions changed repeatedly while the operation was prepared; nothing was executed.', true);
@@ -496,7 +704,7 @@ export class ToolHost {
       this.approvals.consume(grantedApproval.id);
       return finish('failed', 'OPERATION_CHANGED', 'The project of this conversation changed while the request waited; nothing was executed.', true);
     }
-    const early = this.revalidate({ params, tool, basis: again.scope, prepared: again.prepared, approvalId, commit: false, finish });
+    const early = this.revalidate({ params, tool, basis: again.basis, prepared: again.prepared, approvalId, commit: false, finish });
     if (early !== null) {
       return early;
     }
@@ -507,6 +715,7 @@ export class ToolHost {
       prepared: repeat === 'none' ? again.prepared : { ...again.prepared, view: prepared.view },
       digest,
       scope: again.scope,
+      basis: again.basis,
       rowId: row.id,
       approvalId,
       grantedApproval,
@@ -546,13 +755,18 @@ export class ToolHost {
     contextFor: (scope: ToolScope) => Parameters<ToolDefinition['prepare']>[1],
   ): Promise<StablePrepare> {
     for (let attempt = 0; attempt < MAX_PREPARE_ATTEMPTS; attempt += 1) {
-      const scope = this.scopes.resolve(params.threadId);
+      if (this.moved(params)) {
+        return { kind: 'moved' };
+      }
+      // Compared as it is in force; used as far as the request that asked may use it.
+      const basis = scopeFingerprint(this.scopes.resolve(params.threadId));
+      const scope = this.scopeOfCall(params);
       if (!scope.policy[tool.group]) {
         return { kind: 'disabled' };
       }
       const prepared = await tool.prepare(raw, contextFor(scope));
-      if (scopeFingerprint(this.scopes.resolve(params.threadId)) === scopeFingerprint(scope)) {
-        return { kind: 'ok', scope, prepared };
+      if (scopeFingerprint(this.scopes.resolve(params.threadId)) === basis) {
+        return { kind: 'ok', scope, basis, prepared };
       }
     }
     return { kind: 'unstable' };
@@ -566,7 +780,7 @@ export class ToolHost {
   private revalidate(input: {
     params: InvokeParams;
     tool: ToolDefinition;
-    basis: ToolScope;
+    basis: string;
     prepared: PreparedOperation;
     approvalId: string | null;
     commit: boolean;
@@ -582,20 +796,16 @@ export class ToolHost {
       spend();
       return finish('cancelled', 'CANCELLED', 'The run was cancelled.', true, extra);
     }
-    const current = this.scopes.resolve(params.threadId);
+    const current = this.scopeOfCall(params);
     if (!current.policy[tool.group]) {
       spend();
       return finish('denied', 'TOOL_DISABLED', 'This tool was disabled for the agent before it could run; nothing was executed.', true, extra);
     }
-    if (scopeFingerprint(current) !== scopeFingerprint(basis)) {
+    if (scopeFingerprint(this.scopes.resolve(params.threadId)) !== basis) {
       spend();
       return finish('failed', 'OPERATION_CHANGED', 'The folders or permissions changed after the operation was prepared; nothing was executed.', true, extra);
     }
-    const check = evaluatePolicy({
-      classification: prepared.classification,
-      folders: current.folders,
-      rules: this.rules.lookupFor(params.threadId, current.projectId),
-    });
+    const check = this.decide(params, tool, current, prepared.classification);
     if (check.kind === 'deny') {
       spend();
       return finish('denied', check.code, `Denied: ${check.reason}.`, true, extra);
@@ -615,12 +825,14 @@ export class ToolHost {
     prepared: PreparedOperation;
     digest: string;
     scope: ToolScope;
+    /** The scope in force the operation was prepared against. */
+    basis: string;
     rowId: string;
     approvalId: string | null;
     grantedApproval: ApprovalDTO | null;
     finish: Finish;
   }): Promise<InvokeResult> {
-    const { params, tool, prepared, digest, scope, rowId, finish } = input;
+    const { params, tool, prepared, digest, scope, basis, rowId, finish } = input;
     const classification: OperationClassification = prepared.classification;
     let checkpointId: string | null = null;
     const folder = scope.folders.find((candidate) => candidate.id === classification.folderId);
@@ -666,7 +878,7 @@ export class ToolHost {
     // Core Host state (rules, grants, agent policy) lives in one process with a synchronous
     // SQLite driver, so nothing of it can change inside this block. It does not cover the file
     // system, which other programs can change at any time (TOCTOU, SEGURIDAD §15).
-    const denied = this.revalidate({ params, tool, basis: scope, prepared, approvalId: input.approvalId, commit: true, finish, checkpointId });
+    const denied = this.revalidate({ params, tool, basis, prepared, approvalId: input.approvalId, commit: true, finish, checkpointId });
     if (denied !== null) {
       return denied;
     }

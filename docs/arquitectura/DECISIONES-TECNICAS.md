@@ -476,3 +476,138 @@ Contexto: en la primera ejecución real (E10), la omisión se decidía con el ta
 Decisión: se decide con la solicitud efectiva; se omite lo mínimo, por tandas estables y con protección del pedido actual y el previo (la referencia es la poda de OpenCode 1.18.22); lo que no se puede omitir se resume; la estimación se calibra con el consumo informado. Detalle en `R3.1-DISENO.md` §6 y §8.
 
 Consecuencias: un pedido único muy largo ya no se recorta: se resume, con el costo de las solicitudes del resumidor. El razonamiento sigue sin reenviarse; se evaluará después de medir esta política. La privacidad no cambia: nunca se genera aviso para un resultado retenido, así que no revela rutas revocadas.
+
+### ADR-078 — Perfil propio para ejecuciones de desarrollo (V2.5, DEV-01)
+
+**Decisión.** Solo la aplicación empaquetada usa `%APPDATA%\Chris Agent Studio`. Toda ejecución sin empaquetar (`pnpm dev`, `preview`, E2E) usa `%APPDATA%\Chris Agent Studio Dev`, salvo que reciba otra ruta absoluta con `--user-data-dir` o `CAS_PROFILE_DIR`; una ruta dentro del perfil instalado se descarta. Base de datos, secretos (la clave DPAPI vive en el `Local State` del perfil), cachés, registros y puntos de control cuelgan de `userData`, así que quedan separados sin copiar nada. La interfaz marca la ejecución con «Desarrollo» (`app.info.development`).
+
+### ADR-079 — Retención y resumen por contenido (V2.5: A-01, A-02, A-03, A-06)
+
+- Un resultado solo está **sustituido** si herramienta, argumentos, contenido y procedencia (carpetas y grupo) coinciden con uno posterior. Una lectura tras un cambio del archivo es información distinta y sigue la regla ordinaria.
+- El ahorro de una omisión se estima sobre el contenido real y el tamaño se vuelve a medir al alcanzar el objetivo.
+- El aviso ya enviado conserva su modalidad; solo deja de remitir a una copia posterior si esa copia ya no está en la solicitud.
+- El resumidor recibe los resultados completos mientras caben en seis solicitudes; si no, los largos conservan principio (60 %) y final y declaran cuántos caracteres faltan (mínimo 4000). El tamaño de cada solicitud se ajusta a la densidad de tokens del contenido. Los archivos nombrados por las llamadas se añaden al resumen de forma determinista.
+
+### ADR-080 — Consumo parcial y consumo del resumidor (V2.5: A-04)
+
+`threadUsage` distingue `exact` (estimado o no) de `complete` (si falta alguna cifra). Cada solicitud al resumidor, termine o no en un resumen, se registra en `summarizer_usage` (migración `0016`, aditiva). La interfaz marca un total incompleto con «≥» y una nota. **Límite:** los resúmenes anteriores a esta versión no quedaron registrados y no se cuentan.
+
+### ADR-081 — Plan visible igual al efectivo y umbral único (V2.5: A-05, B-07)
+
+`context.get` aplica `floorInputTokens` y `trimmedTokensBefore` de la ejecución viva cuando coinciden conversación, proveedor y modelo; solo lee. Así la fila «ajuste por conteo del proveedor» aparece cuando corresponde. El DTO publica `compactionThresholdTokens` (la misma función que decide compactar, reserva ya descontada) y `safetyMarginTokens`; la interfaz no recalcula el umbral. Tras terminar o pausar la ejecución no hay mínimo: la cifra vuelve a ser la estimación calibrada.
+
+### ADR-082 — Modos y matriz de permisos (V2.5: UX-04, UX-06)
+
+**Modos:** `ask` (Preguntar siempre, por defecto: igual que antes), `develop` (lecturas, ediciones en carpetas con escritura y comandos de solo lectura confinados, sin preguntar) y `full` (además, cualquier comando no destructivo). **Matriz:** `read`, `write`, `command_read`, `command`, con `allow`/`ask`/`deny` o heredado, en tres niveles (global, proyecto, agente; tabla `permission_settings`, migración 0017).
+
+**Precedencia:** una denegación de cualquier nivel gana. Si no, lo más estricto entre proyecto y agente; si no, el valor global; si no, el del modo. El modo es el del proyecto o el global, y un agente solo puede volverlo más estricto. Todo lo decide `PolicyEngine`; la configuración forma parte de la huella de alcance, así que un cambio durante una operación la revalida.
+
+**No se puede saltar en ningún modo:** carpetas no concedidas o de solo lectura, archivos sensibles (siempre preguntan), comandos destructivos (detección heurística), repetir una operación ya hecha o incierta.
+
+**Confinamiento:** un comando de solo lectura solo se autoaprueba (fuera de `full`) si no usa rutas absolutas, unidades, `..`, `~` ni nombres sensibles. Residual: un enlace o *junction* dentro de la carpeta puede apuntar fuera. Los comandos N2 usan los permisos de Windows del usuario; la carpeta no es un sandbox.
+
+**Ampliar** (subir de modo, permitir, retirar una restricción) requiere diálogo nativo en `main`; restringir no. Se descartó un modal propio para esto: un renderer comprometido podría confirmarlo por el usuario.
+
+**Sin cambios, pendiente de decisión de Chris:** ADR-055 sigue vigente (un comando que escribe no admite regla reutilizable). Reutilizar aprobaciones de `pnpm test` o similares debilitaría esa garantía; hoy la vía es el modo `full`.
+
+### ADR-083 — Herramientas nativas antes que la terminal (V2.5: AG-01) y aprobaciones (UX-03, UX-05)
+
+El preámbulo de herramientas y la descripción de `terminal.run` piden usar `fs.*` para leer, buscar, listar y editar, y reservar la terminal para lo demás. Es una instrucción al modelo, no un bloqueo: los comandos legítimos siguen disponibles.
+
+UX-03: la confirmación de escritura sigue siendo el diálogo nativo de `main`; un modal propio pasaría la decisión a un renderer que no es frontera de confianza. UX-05: las reglas reutilizables siguen siendo exactas (una vez, conversación, siempre por proyecto, denegar); las familias de comandos y los comandos que escriben quedan pendientes de decisión (ADR-082).
+
+### ADR-084 — Actividad de herramientas en orden y razonamiento plegado (V2.5: UX-10, UX-11, UX-13, UX-14)
+
+Cada llamada guarda `textOffset`: la longitud de la respuesta cuando el modelo la pidió (migración 0018, aditiva). La interfaz parte la respuesta en esos puntos y agrupa las llamadas consecutivas; las conversaciones anteriores, sin posición, muestran un único grupo al principio. El grupo es una línea que resume lo que de verdad se ejecutó, está plegado salvo que haya una aprobación pendiente, respeta lo que el usuario abrió y tiene altura máxima. No se muestran «+N −N»: no hay un dato fiable de líneas añadidas y quitadas. El razonamiento está plegado también mientras llega; no se cambia lo que se guarda ni lo que se envía al proveedor.
+
+## ADR-085 — Umbral de compactación elegible, solo hacia abajo
+
+**Contexto.** UX-16/UX-27 piden elegir cuándo compactar. El umbral vigente (80 % de la ventana, descontada la reserva de salida) es el que garantiza que la solicitud siga cabiendo.
+
+**Decisión.** Ajuste `compactionThreshold` (50, 60, 70 u 80 %), global para la aplicación y guardado en `settings`. El motor lo recorta a `[50, 80]` y lo aplica en el mismo cálculo para compactar y para omitir resultados antiguos; la reserva y los márgenes no cambian. Sin valor elegido rige el 80 %. El renderer no recalcula: muestra los campos del plan.
+
+**Consecuencias.** No se puede subir por encima de la política. No es por conversación ni por modelo; si hace falta, el ajuste puede pasar a esos ámbitos sin migración de datos.
+
+## ADR-086 — Títulos locales, organización y bifurcación de conversaciones
+
+**Contexto.** UX-12 pide titular tras el primer intercambio; con proveedores locales en serie una inferencia extra retrasa la tarea activa, y pedirla a otro proveedor enviaría texto sin autorización. Editar o reintentar un mensaje no puede reescribir lo ya hecho.
+
+**Decisión.** (1) El título se deriva localmente del primer mensaje (`deriveTitle`), solo mientras la conversación conserve el título de relleno (`threads.auto_title`); renombrar lo apaga. (2) Fijar y archivar son columnas aditivas (migración 0019); escribir en una conversación archivada la devuelve a la lista. (3) «Editar» y «Bifurcar» crean una conversación nueva en el mismo proyecto y agente con los mensajes hasta ese punto; cada respuesta conserva su `run_id`, y `answerAccess` aplica el acceso de ese run, así que una carpeta revocada sigue excluyendo su contenido. No se copian entradas de herramientas ni se repite ninguna operación.
+
+**Consecuencias.** Los títulos son literales, no resúmenes. La bifurcación muestra solo texto, sin las tarjetas de herramientas del original. Un título generado por modelo y las secciones personalizadas quedan para más adelante, con consentimiento explícito para el primero.
+
+## ADR-087 — Git en la interfaz: mirar siempre, cambiar solo a petición
+
+**Contexto.** UX-08: Code mostraba «Sin repositorio» y «Sin rama» como texto fijo; nunca se consultaba Git.
+
+**Decisión.** `GitService` (`@cas/tools`) ejecuta `git` por ruta absoluta (nunca buscado en la carpeta), bajo `ProcessSupervisor`, sin hooks, sin `fsmonitor` ni diffs externos. El renderer nombra proyecto y carpeta, no rutas. Cambiar de rama o crear worktrees exige acceso de escritura, que no haya nada ejecutándose en el proyecto y una acción explícita; nunca se usa `--force`. El destino de un worktree se elige en el diálogo del sistema.
+
+**Consecuencias.** Sin commit, stage, push ni descarte desde la interfaz. Los filtros `clean`/`smudge` que un repositorio tenga configurados siguen pudiendo ejecutarse al calcular estado o cambiar de rama (riesgo residual). El worktree creado no se añade solo al proyecto ni es un aislamiento de seguridad.
+
+## ADR-088 — Perfil local y avatar
+
+**Contexto.** E10: nombre, nombre preferido, avatar opcional y saludo, sin exponer rutas al renderer ni meter el perfil en el contexto del modelo.
+
+**Decisión.** Contratos `profile.*`; los nombres se guardan en `settings` (`userProfile`). El avatar se elige en un diálogo nativo abierto por `main`, que comprueba tamaño del archivo (≤ 10 MB), firma PNG/JPEG y dimensiones leídas de la cabecera antes de decodificar, recorta al centro y reduce a 256 px; el Core Host guarda solo esa miniatura en `profile/avatar.png` junto a la base, con escritura atómica. El renderer la recibe como data URL. Sin nombre, la interfaz es neutra.
+
+**Consecuencias.** Las instalaciones existentes dejan de saludar como «Chris» hasta que se configure el nombre. No hay WebP (el decodificador de Electron no lo admite) ni onboarding. El perfil no se envía a ningún modelo.
+
+## ADR-089 — Plan de trabajo del agente y cola de mensajes
+
+**Contexto.** E11: tareas visibles que sobrevivan a pausas, reinicios y compactación sin progreso inventado; y mensajes escritos mientras el agente trabaja.
+
+**Decisión.** Herramienta `plan.update` (lista completa; sin argumentos, lee), ofrecida junto a las demás herramientas y sin permiso porque solo escribe estado de la app; tabla `thread_plans` (migración 0020). Solo el agente cambia estados. Las instrucciones de sistema llevan únicamente el número de tareas abiertas, nunca sus títulos (texto del modelo). La cola vive por conversación en el almacenamiento local del renderer (máx. 10). Enter y Ctrl+Enter encolan durante una ejecución; no hay «interrumpir y enviar». Solo una ejecución terminada con éxito y vista en pantalla libera el siguiente mensaje: tras detener, pausar, fallar, reiniciar o mover la conversación de proyecto, se queda hasta que la persona lo envíe.
+
+**Consecuencias.** El plan no existe en conversaciones sin herramientas (modelo sin soporte o proyecto sin carpetas). La cola no se envía sola si la conversación no está abierta.
+
+## ADR-090 — Biblioteca de artefactos
+
+**Contexto.** E12 (UX-22): una biblioteca real sin confundir archivos modificados con resultados, y sin editores simulados.
+
+**Decisión.** Tabla `artifacts` (migración 0021). Solo se crea un artefacto a propósito: herramienta `artifact.save` (sin permiso, no escribe archivos) o «Guardar como artefacto» en una respuesta. Tipos: documento, código y datos, siempre texto que se muestra y nunca se ejecuta. El proyecto se deriva de la conversación de origen; si esta se elimina, el artefacto se desvincula y conserva el proyecto (ADR-091; hasta la migración 0024 quedaba enlazado a la conversación borrada). Mismo título en la misma conversación actualiza el artefacto.
+
+**Consecuencias.** Sin versiones, exportación a archivo, vista HTML aislada ni búsqueda global de artefactos (quedan en R10).
+
+## ADR-091 — Eliminación efectiva de conversaciones y administración de lo que queda (E11.1a)
+
+**Contexto.** Eliminar una conversación solo la ocultaba: el contenido seguía en la base, una escritura tardía podía añadirle más, y el título de un plan escrito en un proyecto podía llegar al modelo en otro. ADR-090 afirmaba que sus artefactos quedaban sin vínculo y no era así.
+
+**Decisión.**
+1. **Purga en una transacción.** Las filas que sostienen estados, fechas, consumo y registros de acceso se conservan y se vacían; las que solo son contenido se borran. El inventario por tabla y columna (`conversation-inventory.ts`) tiene una prueba que falla si aparece una columna sin clasificar.
+2. **Garantía en SQLite.** Disparadores descartan o vacían lo que se escriba después en una conversación eliminada, lo haga quien lo haga (0023, 0024). `secure_delete`, optimización del índice de memoria y checkpoint del WAL. No se promete borrado forense.
+3. **Procedencia del plan.** Cada título guarda dónde se escribió (0022). Si alguno no es visible en el ámbito actual, el plan no se lee ni se escribe; lo leído hace que el turno dependa de esas carpetas y grupos, también varios grupos (`toolGroups` en el resultado).
+4. **Lo que decide la persona.** Las memorias aprobadas y los puntos de restauración se conservan salvo que se pida otra cosa; las sugerencias, sus rechazos y el plan se van. Los artefactos quedan desvinculados en su proyecto.
+5. **Borrados anteriores.** No se limpian solos. Ajustes → Datos los cuenta y los limpia al confirmar, tras una copia verificada de la base y de los puntos que se eliminen (0026, `backups\pre-purge-…`). Si la copia falla no se borra nada.
+6. **Copias.** La copia previa a cualquier migración pendiente es general, sin lista. Ninguna copia caduca ni se borra sola.
+7. **Archivos pendientes.** Un punto eliminado cuyos archivos no se pueden borrar queda registrado (0025) y se reintenta al arrancar.
+8. **Rechazos.** Se guardan como HMAC con una clave del perfil (misma base): no hay texto, pero sigue siendo un derivado; pueden vaciarse.
+
+**Consecuencias.** Se conservan nombres de herramienta, códigos de error, rutas de carpeta, registros de acceso y la lista de operaciones de resultado desconocido (sin descripción: aparecen como «—»). Las bifurcaciones, los archivos del usuario, las copias anteriores, los rechazos sin procedencia conocida y lo ya enviado a un proveedor no se tocan.
+
+## ADR-092 — Planes de trabajo como historial de eventos (E11.1b–f)
+
+**Contexto.** E11.1: varios planes por conversación, con subtareas, historial, seguimiento en la cronología y continuidad tras interrupciones, sin progreso inventado. Sustituye a ADR-089 en lo relativo al plan (`plan.update` de lista completa y `thread_plans`).
+
+**Decisión.**
+1. **Almacén.** Solo `plans` (cabecera) y `plan_events` (0027). El estado de tareas, dependencias y evidencias se obtiene reproduciendo los eventos; no hay tablas `plan_tasks`, `plan_dependencies` ni `plan_evidence` como preveía la propuesta §4.2. Una sola fuente de verdad para estado, historial y bifurcación. `tool_calls.plan_id`/`plan_task` registran las operaciones hechas mientras una tarea estaba en curso.
+2. **Herramientas.** `plan.create`, `plan.update` y `plan.get`, solo escriben estado de la app: sin permiso, también sin carpetas (igual `artifact.save`), y se pueden desactivar por agente. Las de archivos y terminal siguen exigiendo carpeta. Los campos de cada elemento se escriben además en la descripción de la herramienta y se repiten ante argumentos inválidos: algunas plantillas de modelos locales solo conservan el nivel exterior del esquema.
+3. **Contexto.** Instrucciones fijas en el mensaje de sistema; nada variable en él. Una nota con claves y estados, sin textos, se añade al último mensaje del usuario al empezar una ejecución (si el plan venía de antes) y tras compactar.
+4. **Ámbito.** Cada texto guarda la procedencia con la que se escribió; un plan con algún texto no visible en el ámbito actual es opaco para el modelo. La persona lo ve siempre.
+5. **Bifurcación.** Cada plan se copia tal como estaba en el punto elegido (eventos de las ejecuciones cuya respuesta se copia y anteriores al corte), con ids nuevos, `origin_plan_id` y la procedencia de cada texto. Las operaciones observadas no se copian.
+6. **Interfaz.** Una tarjeta por plan en el punto donde se creó; la actividad sale de la ejecución y la aprobación reales. Las llamadas de plan no se muestran como filas. Un indicador de una línea junto al composer solo cuando la tarjeta no está a la vista.
+
+**Consecuencias.** Leer un plan cuesta reproducir como mucho 500 eventos. `thread_plans` se conserva sin uso. El número de un plan nuevo revela que hubo otro antes, aunque sea opaco. Las definiciones de herramientas de plan ocupan más de lo estimado (~1.000 tokens frente a ~440). Un modelo sin soporte de herramientas no tiene plan.
+
+
+## ADR-093 — Autoridad por inferencia y restricción de ámbito de lo derivado (auditoría 0.0.4)
+
+**Contexto.** La auditoría independiente del candidato `14a1303` (CAS-004-01 a 04) reprodujo cuatro fallos en los cambios de ámbito: una respuesta en curso podía usar herramientas no ofrecidas y permisos concedidos después; un plan podía registrarse con un proyecto distinto del que produjo sus textos; lo contestado a partir de un plan seguía enviándose en otro proyecto; y la nota de recuperación sobrevivía a la revocación.
+
+**Decisión.**
+1. **Oferta por inferencia.** Cada petición conserva las herramientas y el ámbito con que se ofrecieron. Una llamada solo se ejecuta si esa petición ofreció la herramienta; nunca con más carpetas, acceso, política ni permisos que entonces (se toma lo más estricto entre aquello y lo vigente), y no se ejecuta si la conversación cambió de proyecto o de agente. La política vigente se sigue evaluando al ejecutar, y las reglas reutilizables son las vigentes.
+2. **`within`.** El registro de acceso admite `within: [{ projectId, agentId }]`: aquello solo puede volver a enviarse en ese proyecto y con ese agente (`null` es un valor, «sin proyecto» o «sin agente»). Lo llevan los resultados de las herramientas de planes y se propaga a la respuesta, al resumen, al contexto reconstruido y a las memorias sugeridas.
+3. **Nota.** Se vuelve a tomar cuando cambia el ámbito y desaparece si el plan deja de ser visible.
+
+**Consecuencias.** Lo conversado después de leer o escribir un plan deja de enviarse al modelo si la conversación cambia de proyecto o de agente, incluido el paso de «sin proyecto» a un proyecto; la persona lo sigue viendo. Es la misma frontera que ya tenía el plan. No hay migración: el dato vive en las columnas JSON de acceso existentes. Los registros anteriores sin `within` no quedan restringidos por él.
+
+**Otras correcciones de la auditoría.** Un nombre de archivo sensible escrito en un comando exige aprobación individual en cualquier modo y no crea regla (ADR-055; es detección por nombre, la terminal sigue siendo N2). Un plan con 500 eventos admite el evento que lo cierra o sustituye (máximo 501). El límite de 25 cambios es del lote completo. Con subtareas sin completar el porcentaje nunca es 100. Una escritura que la base descarta no se informa como éxito.

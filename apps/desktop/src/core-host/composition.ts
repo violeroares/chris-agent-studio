@@ -22,6 +22,11 @@ import {
   RUN_DISCARD_METHOD,
   RUN_RESUME_METHOD,
   RUNS_LIST_METHOD,
+  THREADS_FORK_METHOD,
+  THREADS_ORGANIZE_METHOD,
+  threadsForkParamsSchema,
+  threadsOrganizeParamsSchema,
+  userProfileSchema,
   SETTINGS_GET_METHOD,
   SETTINGS_SET_METHOD,
   THREADS_CREATE_METHOD,
@@ -72,7 +77,10 @@ import {
 } from '@cas/persistence';
 import type { SecretChannel } from '../shared/secrets';
 import { createProviderRegistry, toolCallingSupport, type ProviderFactory } from './provider-registry';
-import { createToolsService, type WriteAccessConfirmer } from './tools-service';
+import { createGitHandlers } from './git-handlers';
+import { createProfileHandlers, type AvatarPicker } from './profile';
+import { createToolsService, type PermissionConfirmer, type WriteAccessConfirmer } from './tools-service';
+import { createPrivacyService } from './privacy-service';
 import { createSecretResolver } from './secrets';
 import type { FolderPicker } from './folders';
 import { createWorkspace } from './workspace-handlers';
@@ -135,6 +143,8 @@ export interface CoreHostServicesOptions {
   readonly secretChannel: SecretChannel;
   readonly appName?: string;
   readonly appVersion?: string;
+  /** A run outside the installed application (DEV-01). */
+  readonly development?: boolean;
   readonly logger?: LoggerPort;
   readonly clock?: ClockPort;
   /** Aborting it cancels every in-flight run (app shutdown). */
@@ -144,6 +154,10 @@ export interface CoreHostServicesOptions {
   readonly providerFactory?: ProviderFactory;
   /** Native folder dialog (main). Without it no folder can be granted. */
   readonly pickFolder?: FolderPicker;
+  /** The profile database file; without it there are no copies to manage nor cleanup. */
+  readonly dbPath?: string;
+  /** Where the avatar lives and how it is chosen; without it the profile has no picture. */
+  readonly profile?: { readonly dir: string; readonly pickAvatar: AvatarPicker };
   /**
    * R3 tools. Without it no tool is ever offered to a model (tests that do not
    * need them, and builds where the app data directory is unknown).
@@ -153,6 +167,7 @@ export interface CoreHostServicesOptions {
     readonly protectedRoots: readonly string[];
     /** Native confirmation in main before a folder is raised to write access. */
     readonly confirmWriteAccess?: WriteAccessConfirmer;
+    readonly confirmPermissions?: PermissionConfirmer;
   };
 }
 
@@ -226,6 +241,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
           checkpointsDir: options.tools.checkpointsDir,
           protectedRoots: options.tools.protectedRoots,
           ...(options.tools.confirmWriteAccess !== undefined ? { confirmWriteAccess: options.tools.confirmWriteAccess } : {}),
+          ...(options.tools.confirmPermissions !== undefined ? { confirmPermissions: options.tools.confirmPermissions } : {}),
           ...(options.logger !== undefined ? { logger: options.logger } : {}),
           ...(options.clock !== undefined ? { clock: options.clock } : {}),
           toolSupport: async (modelRef) => {
@@ -239,6 +255,10 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
   const runtime = new ConversationRuntime({
     compactions: workspace.compactions,
     contextSources: workspace.contextSources,
+    thresholdPercent: () => {
+      const value = settingsRepo.get('compactionThreshold');
+      return typeof value === 'number' ? value : undefined;
+    },
     ...(toolsService !== null ? { tools: toolsService.host } : {}),
     ...(options.cancelGraceMs === undefined ? {} : { cancelGraceMs: options.cancelGraceMs }),
     ...(options.maxTranscriptChars === undefined ? {} : { maxTranscriptChars: options.maxTranscriptChars }),
@@ -288,7 +308,16 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
       name: appName,
       version: appVersion,
       protocol: ENVELOPE_VERSION,
+      ...(options.development === true ? { development: true as const } : {}),
     }),
+    [THREADS_ORGANIZE_METHOD]: (params) => {
+      const input = threadsOrganizeParamsSchema.parse(params ?? {});
+      return { thread: runtime.organizeThread(input.threadId, input) };
+    },
+    [THREADS_FORK_METHOD]: (params) => {
+      const input = threadsForkParamsSchema.parse(params ?? {});
+      return { thread: runtime.forkThread(input.threadId, input) };
+    },
     [SETTINGS_GET_METHOD]: (params) => {
       const parsed = settingsGetParamsSchema.parse(params ?? {});
       return { key: parsed.key, value: settingsRepo.get(parsed.key) };
@@ -306,6 +335,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
       workspace.requireAgent(parsed.agentId);
       const agentId = parsed.agentId ?? project?.defaultAgentId ?? undefined;
       const thread = runtime.createThread({
+        ...(parsed.autoTitle === undefined ? {} : { autoTitle: parsed.autoTitle }),
         ...(project !== null ? { projectId: project.id } : {}),
         ...(agentId !== undefined ? { agentId } : {}),
         ...(parsed.title !== undefined ? { title: parsed.title } : {}),
@@ -342,10 +372,11 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
       runtime.renameThread(parsed.threadId, parsed.title);
       return { ok: true };
     },
-    [THREADS_DELETE_METHOD]: (params) => {
+    [THREADS_DELETE_METHOD]: async (params) => {
       const parsed = threadsDeleteParamsSchema.parse(params ?? {});
-      runtime.deleteThread(parsed.threadId);
+      runtime.deleteThread(parsed.threadId, { approvedMemories: parsed.approvedMemories });
       toolsService?.host.rules.forgetThread(parsed.threadId);
+      if (parsed.restorePoints === 'delete') await toolsService?.removeThreadCheckpoints(parsed.threadId);
       return { ok: true };
     },
     [MESSAGES_LIST_METHOD]: (params) => {
@@ -531,8 +562,33 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     },
 
     ...(toolsService !== null ? toolsService.handlers() : {}),
+    ...(toolsService === null || options.dbPath === undefined || options.tools === undefined
+      ? {}
+      : createPrivacyService({
+          driver,
+          dbPath: options.dbPath,
+          checkpointsDir: options.tools.checkpointsDir,
+          removeCheckpoint: toolsService.removeCheckpoint,
+          signal: options.shutdownSignal,
+        }).handlers),
     ...workspace.handlers({ runtime, bus, pickFolder: options.pickFolder ?? (async () => null) }),
   };
+  const git = createGitHandlers({
+    requireProject: (projectId) => workspace.requireProject(projectId),
+    busy: (projectId) =>
+      threadsRepo.list().some((thread) => thread.projectId === projectId && runsRepo.findActiveByThread(thread.id) !== null),
+    pickFolder: options.pickFolder ?? (async () => null),
+  });
+  Object.assign(handlers, git.handlers);
+  Object.assign(
+    handlers,
+    createProfileHandlers({
+      dir: options.profile?.dir ?? '',
+      read: () => settingsRepo.get('userProfile'),
+      write: (value) => settingsRepo.set('userProfile', userProfileSchema.parse(value)),
+      pickAvatar: options.profile?.pickAvatar ?? (async () => null),
+    }),
+  );
 
   return {
     bus,
@@ -540,6 +596,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     handlers,
     dispose: () => {
       runtime.dispose();
+      void git.dispose().catch(() => undefined);
       if (toolsService !== null) {
         void toolsService.dispose().catch(() => undefined);
       }
@@ -548,6 +605,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     shutdown: async (closeStorage) => {
       bus.clear();
       runtime.shutdown(closeStorage);
+      await git.dispose().catch(() => undefined);
       await toolsService?.dispose().catch(() => undefined);
     },
     recoverTools: async () => {

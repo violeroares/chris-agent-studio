@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon, type IconName } from './icons';
 
@@ -38,10 +39,12 @@ export interface ConversationToolsProps {
   readonly onOpenPanel?: ((target: 'ctx' | 'files' | 'browser') => void) | undefined;
   readonly onOpenTerminal?: (() => void) | undefined;
   readonly onOpenTeam?: (() => void) | undefined;
+  /** The repository of the conversation; without it, that there is none. */
+  readonly repository?: ReactNode;
 }
 
 /** Mode-specific actions of an open conversation (prototype `convHead`). */
-export function ConversationTools({ mode, onOpenPanel, onOpenTerminal, onOpenTeam }: ConversationToolsProps) {
+export function ConversationTools({ mode, onOpenPanel, onOpenTerminal, onOpenTeam, repository }: ConversationToolsProps) {
   const { t } = useTranslation();
   const action = (label: string, icon: IconName, run: (() => void) | undefined, testId: string) => (
     <button type="button" className="ib" aria-label={t(label)} title={t(label)} data-testid={testId}
@@ -51,18 +54,19 @@ export function ConversationTools({ mode, onOpenPanel, onOpenTerminal, onOpenTea
   );
   return (
     <div className="conv-tools" data-testid={`${mode}-conversation-controls`}>
-      {mode === 'code' && (
-        <>
-          <span className="tag dash">
-            <Icon name="folder" size="xs" />
-            {t('codeHomeNoRepo')}
-          </span>
-          <span className="tag dash">
-            <Icon name="branch" size="xs" />
-            {t('wsBranch')}
-          </span>
-        </>
-      )}
+      {mode === 'code' &&
+        (repository ?? (
+          <>
+            <span className="tag dash">
+              <Icon name="folder" size="xs" />
+              {t('codeHomeNoRepo')}
+            </span>
+            <span className="tag dash">
+              <Icon name="branch" size="xs" />
+              {t('wsBranch')}
+            </span>
+          </>
+        ))}
       <span className="grow" />
       {mode === 'code' && (
         <>

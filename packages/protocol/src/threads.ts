@@ -35,6 +35,8 @@ export const threadSummarySchema = z.object({
   lastMessageAt: z.string().datetime().nullable(),
   projectId: entityIdSchema.nullable().optional(),
   agentId: entityIdSchema.nullable().optional(),
+  pinned: z.boolean().optional(),
+  archived: z.boolean().optional(),
 });
 export type ThreadSummary = z.infer<typeof threadSummarySchema>;
 
@@ -89,7 +91,16 @@ export const threadsCreateParamsSchema = z
     mode: threadModeSchema.optional(),
     projectId: entityIdSchema.optional(),
     agentId: entityIdSchema.optional(),
+    /** The title is a placeholder that the first message may replace. */
+    autoTitle: z.boolean().optional(),
   })
+  .strict();
+
+export const threadsOrganizeParamsSchema = z
+  .object({ threadId: entityIdSchema, pinned: z.boolean().optional(), archived: z.boolean().optional() })
+  .strict();
+export const threadsForkParamsSchema = z
+  .object({ threadId: entityIdSchema, messageId: entityIdSchema, include: z.boolean(), title: z.string().min(1).max(200) })
   .strict();
 
 /** Changes the agent and/or project of a thread; null clears the field. */
@@ -121,7 +132,15 @@ export const threadsGetParamsSchema = z.object({ threadId: entityIdSchema }).str
 export const threadsRenameParamsSchema = z
   .object({ threadId: entityIdSchema, title: z.string().min(1).max(200) })
   .strict();
-export const threadsDeleteParamsSchema = z.object({ threadId: entityIdSchema }).strict();
+export const threadsDeleteParamsSchema = z
+  .object({
+    threadId: entityIdSchema,
+    /** Memory approved from the conversation; kept unless asked. */
+    approvedMemories: z.enum(['keep', 'delete']).optional(),
+    /** File copies taken for it; kept unless asked. The user's own files are never touched. */
+    restorePoints: z.enum(['keep', 'delete']).optional(),
+  })
+  .strict();
 
 export const messagesListParamsSchema = z
   .object({

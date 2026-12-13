@@ -13,10 +13,10 @@ export const instructionsSchema = z.string().max(20_000);
 
 /** What an agent may be offered (R3). Offering a tool is not authorizing it: each operation still asks. */
 export const agentToolPolicySchema = z
-  .object({ files: z.boolean(), terminal: z.boolean() })
+  .object({ files: z.boolean(), terminal: z.boolean(), /** Work plans (E11.1); they only touch the app's own state. */ planning: z.boolean().default(true) })
   .strict();
 export type AgentToolPolicy = z.infer<typeof agentToolPolicySchema>;
-export const DEFAULT_AGENT_TOOL_POLICY: AgentToolPolicy = { files: true, terminal: true };
+export const DEFAULT_AGENT_TOOL_POLICY: AgentToolPolicy = { files: true, terminal: true, planning: true };
 
 const agentFields = {
   name: agentNameSchema,

@@ -25,7 +25,11 @@ interface Request {
   readonly reads: readonly string[];
 }
 
-function setup(contextWindow: number, requests: Request[], options: { compaction?: boolean } = {}) {
+function setup(
+  contextWindow: number,
+  requests: Request[],
+  options: { compaction?: boolean; content?: (path: string) => string; asked?: string[] } = {},
+) {
   const messages: MessageDTO[] = [];
   const runs: RunTranscript[] = [];
   const granted = { folderIds: ['f'] as string[] };
@@ -42,7 +46,8 @@ function setup(contextWindow: number, requests: Request[], options: { compaction
     createdAt: NOW,
     runId: runId ?? null,
   });
-  const content = (path: string): string => `# ${path}\n${`${path} content line\n`.repeat(600)}`.slice(0, READ_CHARS);
+  const content =
+    options.content ?? ((path: string): string => `# ${path}\n${`${path} content line\n`.repeat(600)}`.slice(0, READ_CHARS));
   let calls = 0;
   const addReads = (runId: string, paths: readonly string[]): void => {
     const run = runs.find((candidate) => candidate.runId === runId)!;
@@ -119,7 +124,12 @@ function setup(contextWindow: number, requests: Request[], options: { compaction
     capabilities: [],
     source: 'provider_api',
   };
-  const provider = new FakeProvider({ responseFor: () => JSON.stringify({ narrative: 'summarized', decisions: [], constraints: [] }) });
+  const provider = new FakeProvider({
+    responseFor: (request) => {
+      options.asked?.push(request.messages.flatMap((entry) => entry.parts.map((part) => ('text' in part ? part.text : ''))).join('\n'));
+      return JSON.stringify({ narrative: 'summarized', decisions: [], constraints: [] });
+    },
+  });
   const model: ContextModel = { modelRef: MODEL_REF, provider, modelInfo };
   const input = { threadId: THREAD, model, userMaxOutput: 32_000, tools: { preamble: 'tools', specTokens: 1_500 } };
   /** One inference: what would be sent, taken as sent. */
@@ -192,6 +202,17 @@ describe.each([
     const second = send();
     expect(second.messages.slice(0, first.messages.length)).toEqual(first.messages);
     expect(omitted(second)).toHaveLength(omitted(first).length);
+  });
+});
+
+describe('what a compaction keeps of the tool results (A-03)', () => {
+  it('reads past the first 4 000 characters and records the files without the model naming them', async () => {
+    const asked: string[] = [];
+    const content = (path: string): string => `# ${path}\n${'filler line\n'.repeat(500)}PORT-IS-4711\n${'filler line\n'.repeat(500)}`;
+    const t = setup(64_000, [{ reads: ['src/config.ts', 'src/other.ts'] }, { reads: ['src/now.ts'] }, { reads: [] }], { content, asked });
+    const created = await t.manager.compact({ ...t.input, signal: new AbortController().signal, force: true });
+    expect(asked.join('')).toContain('PORT-IS-4711');
+    expect(created?.summary.files).toContain('src/config.ts');
   });
 });
 

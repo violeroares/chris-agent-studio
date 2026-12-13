@@ -1,13 +1,20 @@
-import { CORE_HOST_CONFIRM_WRITE_TYPE, CORE_HOST_WRITE_CONFIRMED_TYPE } from '../shared/ports';
-import type { WriteAccessConfirmer } from './tools-service';
+import {
+  CORE_HOST_CONFIRM_PERMISSIONS_TYPE,
+  CORE_HOST_CONFIRM_WRITE_TYPE,
+  CORE_HOST_WRITE_CONFIRMED_TYPE,
+} from '../shared/ports';
+import type { PermissionConfirmer, WriteAccessConfirmer } from './tools-service';
 
 interface ControlPort {
   on(event: 'message', listener: (event: { data: unknown }) => void): void;
   postMessage(message: unknown): void;
 }
 
-/** Asks main to confirm write access in a native dialog (answers `false` on anything but a clear yes). */
-export function createWriteAccessConfirmer(port: ControlPort): WriteAccessConfirmer {
+/** Asks main to confirm in a native dialog; answers `false` on anything but a clear yes. */
+export function createConfirmers(port: ControlPort): {
+  readonly writeAccess: WriteAccessConfirmer;
+  readonly permissions: PermissionConfirmer;
+} {
   const pending = new Map<number, (confirmed: boolean) => void>();
   let counter = 0;
   port.on('message', (event) => {
@@ -21,15 +28,16 @@ export function createWriteAccessConfirmer(port: ControlPort): WriteAccessConfir
       resolve(data.confirmed === true);
     }
   });
-  return (info) =>
+  const ask = (message: Record<string, unknown>): Promise<boolean> =>
     new Promise((resolve) => {
       counter += 1;
       pending.set(counter, resolve);
-      port.postMessage({
-        type: CORE_HOST_CONFIRM_WRITE_TYPE,
-        id: counter,
-        projectName: info.projectName,
-        folderPath: info.folderPath,
-      });
+      port.postMessage({ ...message, id: counter });
     });
+  return {
+    writeAccess: (info) =>
+      ask({ type: CORE_HOST_CONFIRM_WRITE_TYPE, projectName: info.projectName, folderPath: info.folderPath }),
+    permissions: (info) =>
+      ask({ type: CORE_HOST_CONFIRM_PERMISSIONS_TYPE, scope: info.scope, name: info.name, changes: info.changes }),
+  };
 }

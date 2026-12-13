@@ -111,6 +111,8 @@ Convenciones: `id TEXT PRIMARY KEY` (ULID con prefijo), `created_at`/`updated_at
 > **R3.1 (E5)**: sin migración. Las entradas admiten la parte `truncated`; los intentos fallidos quedan en `run_steps` con `kind: 'error'`, el texto descartado y `detail: {retry, code, delayMs}`.
 
 > **R3.1 (E4b)**: la migración `0014_r3_1_call_access` solo agrega `tool_calls.access_json`. Las entradas de la transcripción admiten la parte `access` y, en resultados, `folderIds` y `replayable`; `compactions.scope_json` agrega `complete`. `runs.stop_reason` admite `storage_limit`. La migración `0015_r3_1_provenance` agrega `runs.access_json` y `memories.access_json` (nulo = desconocido). La copia previa se hace antes de cualquiera de `0013`–`0015` que falte y lleva el número de la primera (`.pre-0013` desde R3, `.pre-0014` desde una base que ya tenía `0013`).
+>
+> **Auditoría 0.0.4 (ADR-093)**: sin migración. Las partes `access` y `tool_result` de la transcripción, los `access_json` y `compactions.scope_json` admiten `within` (`[{ projectId, agentId }]`). Un plan puede llegar a 501 eventos: el último es el que lo cierra o sustituye.
 
 ## 4. Migraciones
 
@@ -131,6 +133,12 @@ Convenciones: `id TEXT PRIMARY KEY` (ULID con prefijo), `created_at`/`updated_at
 - Backup manual y automático diario (rotación 7) con la API de backup online (sin detener la app), en la ubicación `backups` (puede estar en otro disco); validación de espacio previa.
 - Exportación del proyecto en ZIP: JSON de entidades + blobs + manifiesto de versión. Importación con validación de esquema.
 - Restauración: cierra conexiones, valida el archivo, conserva copia de la base actual y reinicia el Core Host.
+
+> **E11.1a (estado implementado).** Además de la copia diaria prevista arriba, que sigue pendiente, hoy existen: copia verificada de la base antes de **cualquier** migración pendiente (`studio.db.pre-XXXX`) y copia de base más puntos de restauración antes de una limpieza (`backups\pre-purge-…`, con `manifest.json`). Ambas se listan y eliminan en Ajustes → Datos; la recuperación es manual con la app cerrada.
+>
+> Migraciones: `0022` `thread_plans.origins_json`; `0023` disparadores contra escrituras en conversaciones eliminadas; `0024` `artifacts.project_id` y `memory_rejections.source_thread_id`; `0025` `pending_file_deletions`; `0026` `threads.purged_at` y `profile_keys`. Todas aditivas. Qué se borra y qué se conserva de una conversación: `packages/persistence/src/conversation-inventory.ts` y ADR-091.
+
+> **E11.1 (planes).** `0027_work_plans`: `plans(id, thread_id, number, state, anchor_run_id, anchor_offset, last_run_id, origin_plan_id, version, created_at, updated_at)` con un único plan `active` por conversación; `plan_events(plan_id, thread_id, seq, run_id, tool_call_id, change_json, origin_json, at)`; `tool_calls.plan_id` y `plan_task`. La migración traspasa `thread_plans` (no las conversaciones borradas; la tabla anterior se conserva) y añade las dos tablas nuevas a las protecciones de escrituras tardías y a la purga. El estado se deriva de los eventos (ADR-092). Copia previa: `studio.db.pre-XXXX`.
 
 ## 7. Evolución
 

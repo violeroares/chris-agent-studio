@@ -142,6 +142,8 @@ Independientes entre sí en buena medida tras H1; cada una "básica pero complet
 | **R13 Más agentes externos** | Codex o Claude (el que no entró en R7); DeepSeek Harness si su interfaz se verifica; otros agentes ACP como perfiles | Agentes sin interfaz oficial | Cada agente nuevo pasa la suite de contrato | Contrato de adaptadores |
 | **R14 Endurecimiento y distribución** | Instalar la beta en un Windows limpio | — | Riesgos "antes de distribuir" cerrados (SEGURIDAD.md §13); firma (D-08); updater; migración de almacenamiento; revisión de seguridad independiente | E2E sobre binario firmado |
 
+**Adelantado en V2.5 (ADR-090):** biblioteca con documentos, código y datos en texto. **Categorías futuras de R10:** presentaciones, hojas de cálculo, diseño y pizarra, cada una solo cuando exista generación y visor reales; además versiones, exportación a archivo, vista HTML aislada y búsqueda global.
+
 **Criterio de H2**: Chris puede hacer en la app, sin copiar y pegar entre aplicaciones, un ciclo real de su trabajo actual (arquitectura, backend, frontend y auditoría con agentes distintos).
 
 ## 5. V1 (R15–R19)

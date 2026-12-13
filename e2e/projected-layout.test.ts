@@ -79,7 +79,7 @@ test('projected navigation, mode controls, menu geometry and focus work through 
     await page.keyboard.press('Control+,');
     const dialog = page.getByTestId('settings-modal');
     const appearanceHeight = await dialog.evaluate((element) => element.clientHeight);
-    await expect(dialog.getByRole('tab')).toHaveCount(16);
+    await expect(dialog.getByRole('tab')).toHaveCount(17);
     await page.getByTestId('set-cat-providers').click();
     expect(await dialog.evaluate((element) => element.clientHeight)).toBe(appearanceHeight);
     expect(await dialog.evaluate((element) => getComputedStyle(element).outlineStyle)).toBe('none');

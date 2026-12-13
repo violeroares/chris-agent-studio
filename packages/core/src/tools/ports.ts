@@ -14,6 +14,7 @@ import type {
   ToolErrorCode,
   TrustLevel,
   AgentToolPolicy,
+  PermissionLayers,
 } from '@cas/protocol';
 import type { PriorOperation } from './repeat-guard';
 
@@ -38,6 +39,7 @@ export interface ToolCallStorePort {
     readonly endedAt?: number | null;
     readonly turn?: number;
     readonly callKey?: string;
+    readonly textOffset?: number;
   }): ToolCallDTO;
   update(
     id: string,
@@ -48,6 +50,9 @@ export interface ToolCallStorePort {
       readonly resultTruncated?: boolean;
       readonly errorCode?: ToolErrorCode | null;
       readonly approvalId?: string | null;
+      /** The plan task in progress when the operation started. */
+      readonly planId?: string;
+      readonly planTask?: string;
       readonly operationDigest?: string | null;
       readonly checkpointId?: string | null;
       readonly endedAt?: number | null;
@@ -139,6 +144,8 @@ export interface ToolScope {
   readonly agentId: string | null;
   readonly folders: readonly GrantedFolder[];
   readonly policy: AgentToolPolicy;
+  /** The user's permission settings for this project and agent. */
+  readonly permissions?: PermissionLayers;
 }
 
 export interface ToolScopePort {

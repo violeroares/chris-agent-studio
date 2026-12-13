@@ -4,6 +4,7 @@ import { entityIdSchema } from './ids';
 import { appReadyPayloadSchema } from './methods';
 import { runActivitySchema, runPlacementSchema, runStatusSchema, runUsageSchema } from './runs';
 import { modelRefSchema } from './threads';
+import { planUpdatedPayloadSchema } from './plan';
 import { approvalDtoSchema, approvalResolvedPayloadSchema, toolCallDtoSchema } from './tools';
 
 /**
@@ -35,6 +36,7 @@ export const EVENT_TOPICS = [
   'tool.call',
   'approval.requested',
   'approval.resolved',
+  'plan.updated',
 ] as const;
 export type EventTopic = (typeof EVENT_TOPICS)[number];
 export const eventTopicSchema = z.enum(EVENT_TOPICS);
@@ -167,6 +169,7 @@ export const eventPayloadSchemas = {
   'tool.call': toolCallDtoSchema,
   'approval.requested': approvalDtoSchema,
   'approval.resolved': approvalResolvedPayloadSchema,
+  'plan.updated': planUpdatedPayloadSchema,
 } as const satisfies Record<EventTopic, z.ZodType>;
 
 export type EventPayload<T extends EventTopic> = z.infer<(typeof eventPayloadSchemas)[T]>;

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   app,
@@ -11,7 +11,9 @@ import {
   safeStorage,
   session,
   utilityProcess,
+  nativeImage,
 } from 'electron';
+import { acceptable, AVATAR_MAX_BYTES, AVATAR_SIZE } from './avatar';
 import { bridgeAttemptSchema, settingsValueSchemas } from '@cas/protocol';
 import {
   BRIDGE_ATTACH_CHANNEL,
@@ -22,7 +24,10 @@ import {
   CORE_HOST_CONFIRM_WRITE_TYPE,
   CORE_HOST_FOLDER_PICKED_TYPE,
   CORE_HOST_WRITE_CONFIRMED_TYPE,
+  CORE_HOST_CONFIRM_PERMISSIONS_TYPE,
   CORE_HOST_PICK_FOLDER_TYPE,
+  CORE_HOST_PICK_AVATAR_TYPE,
+  CORE_HOST_AVATAR_PICKED_TYPE,
   CORE_HOST_NAME,
   CORE_HOST_PING_TYPE,
   CORE_HOST_PONG_TYPE,
@@ -31,10 +36,12 @@ import {
   WINDOW_SET_CHROME_CHANNEL,
   WINDOW_SET_ZOOM_CHANNEL,
 } from '../shared/ports';
+import { PERMISSION_CONFIRM_TEXT, permissionConfirmDetail } from './permission-confirm';
 import { CSP_DEV, CSP_PROD, mimeForPath, resolveRendererAsset } from './security';
 import { APP_HOST, APP_SCHEME, DEV_ORIGIN_PREFIXES, validateIpcSender } from './ipc-auth';
 import { CHROME_OVERLAY_HEIGHT, resolveChrome, type ThemePreference } from './chrome';
 import { resolveZoomFactor } from './zoom';
+import { resolveProfileDirectory } from './profile';
 import { createSecretBroker, type SecretCrypto } from './secrets';
 import {
   beginAttach,
@@ -55,13 +62,19 @@ app.setName(APP_NAME);
 // use the official app identity (HANDOFF-ICON-SYSTEM.md §8).
 app.setAppUserModelId(APP_USER_MODEL_ID);
 
-// Bare-script runs (dev/E2E via electron.exe <entry>) keep the default app
-// name "Electron" for userData regardless of setName. Pin userData to the
-// product name, except when the --user-data-dir switch overrides it (E2E
-// isolation). Packaged runs already resolve to the productName.
-if (!app.commandLine.hasSwitch('user-data-dir')) {
-  app.setPath('userData', join(app.getPath('appData'), APP_NAME));
-}
+// DEV-01: set before anything reads or writes the profile. Only the installed
+// application uses the installed profile.
+app.setPath(
+  'userData',
+  resolveProfileDirectory({
+    appData: app.getPath('appData'),
+    isPackaged: app.isPackaged,
+    switchValue: app.commandLine.hasSwitch('user-data-dir')
+      ? app.commandLine.getSwitchValue('user-data-dir')
+      : null,
+    envValue: process.env['CAS_PROFILE_DIR'],
+  }),
+);
 
 // Dev-only CDP access for automated smoke tests; never available packaged.
 const debugPort = process.env['CAS_DEBUG_PORT'];
@@ -278,6 +291,44 @@ async function pickFolder(): Promise<string | null> {
   }
 }
 
+/** false = the file chosen is not a picture that can be used. */
+async function pickAvatar(): Promise<string | null | false> {
+  if (mainWindow === null || mainWindow.isDestroyed()) {
+    return null;
+  }
+  try {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      properties: ['openFile'],
+      filters: [{ name: 'PNG, JPEG', extensions: ['png', 'jpg', 'jpeg'] }],
+    });
+    const path = result.canceled ? undefined : result.filePaths[0];
+    if (path === undefined) {
+      return null;
+    }
+    if (statSync(path).size > AVATAR_MAX_BYTES) {
+      return false;
+    }
+    const bytes = readFileSync(path);
+    if (!acceptable(bytes)) {
+      return false;
+    }
+    const image = nativeImage.createFromBuffer(bytes);
+    if (image.isEmpty()) {
+      return false;
+    }
+    const { width, height } = image.getSize();
+    const side = Math.min(width, height);
+    return image
+      .crop({ x: Math.floor((width - side) / 2), y: Math.floor((height - side) / 2), width: side, height: side })
+      .resize({ width: AVATAR_SIZE, height: AVATAR_SIZE, quality: 'best' })
+      .toPNG()
+      .toString('base64');
+  } catch {
+    console.error('[main] avatar could not be read');
+    return false;
+  }
+}
+
 const WRITE_CONFIRM_TEXT = {
   es: {
     title: 'Permitir escritura',
@@ -296,6 +347,30 @@ const WRITE_CONFIRM_TEXT = {
     cancel: 'Cancel',
   },
 } as const;
+
+/** Native confirmation (UX-06): the user, not the renderer, decides to widen what agents may do. */
+async function confirmPermissions(scope: string, name: string, changes: readonly string[]): Promise<boolean> {
+  if (mainWindow === null || mainWindow.isDestroyed() || changes.length === 0) {
+    return false;
+  }
+  const text = app.getLocale().toLowerCase().startsWith('es') ? PERMISSION_CONFIRM_TEXT.es : PERMISSION_CONFIRM_TEXT.en;
+  try {
+    const result = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: text.title,
+      message: text.message,
+      detail: permissionConfirmDetail(text, scope, name, changes),
+      buttons: [text.cancel, text.allow],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    return result.response === 1;
+  } catch {
+    console.error('[main] permission confirmation dialog failed');
+    return false;
+  }
+}
 
 /** Native confirmation (R3): the user, not the renderer, decides to raise a folder to write access. */
 async function confirmWriteAccess(projectName: string, folderPath: string): Promise<boolean> {
@@ -327,6 +402,8 @@ function startCoreHost(): void {
   }
   const forked = utilityProcess.fork(coreHostEntry(), [], {
     serviceName: CORE_HOST_NAME,
+    // The interface marks a development run; the installed app never does.
+    env: { ...process.env, CAS_DEVELOPMENT: app.isPackaged ? '' : '1' },
     stdio: 'inherit',
   });
   coreHost = forked as unknown as UtilityChild;
@@ -341,6 +418,34 @@ function startCoreHost(): void {
       void confirmWriteAccess(projectName, folderPath).then((confirmed) => {
         if (coreHost === (forked as unknown as UtilityChild)) {
           coreHost.postMessage({ type: CORE_HOST_WRITE_CONFIRMED_TYPE, id: confirmId, confirmed });
+        }
+      });
+      return;
+    }
+    const permission = message as { scope?: unknown; name?: unknown; changes?: unknown } | null;
+    if (data?.type === CORE_HOST_CONFIRM_PERMISSIONS_TYPE && typeof data.id === 'number') {
+      const confirmId = data.id;
+      const changes = Array.isArray(permission?.changes)
+        ? permission.changes.filter((change): change is string => typeof change === 'string').slice(0, 10)
+        : [];
+      const name = typeof permission?.name === 'string' ? permission.name.slice(0, 200) : '';
+      void confirmPermissions(String(permission?.scope), name, changes).then((confirmed) => {
+        if (coreHost === (forked as unknown as UtilityChild)) {
+          coreHost.postMessage({ type: CORE_HOST_WRITE_CONFIRMED_TYPE, id: confirmId, confirmed });
+        }
+      });
+      return;
+    }
+    if (data?.type === CORE_HOST_PICK_AVATAR_TYPE && typeof data.id === 'number') {
+      const avatarId = data.id;
+      void pickAvatar().then((picture) => {
+        if (coreHost === (forked as unknown as UtilityChild)) {
+          coreHost.postMessage({
+            type: CORE_HOST_AVATAR_PICKED_TYPE,
+            id: avatarId,
+            base64: typeof picture === 'string' ? picture : null,
+            invalid: picture === false,
+          });
         }
       });
       return;

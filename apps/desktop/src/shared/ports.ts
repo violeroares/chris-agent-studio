@@ -51,6 +51,8 @@ export interface CoreHostFolderPickedData {
  */
 export const CORE_HOST_CONFIRM_WRITE_TYPE = 'confirm-write-access';
 export const CORE_HOST_WRITE_CONFIRMED_TYPE = 'write-access-confirmed';
+/** A change that widens permissions is confirmed the same way (UX-06); it answers with the same message. */
+export const CORE_HOST_CONFIRM_PERMISSIONS_TYPE = 'confirm-permissions';
 
 export interface CoreHostWriteConfirmedData {
   readonly type: typeof CORE_HOST_WRITE_CONFIRMED_TYPE;
@@ -89,3 +91,7 @@ export type CoreHostControlMessage =
   | CoreHostPongData
   | CoreHostFolderPickedData
   | CoreHostWriteConfirmedData;
+
+/** Avatar picker (V2.5 E10): main opens the dialog and answers with a small PNG, never a path. */
+export const CORE_HOST_PICK_AVATAR_TYPE = 'pick-avatar';
+export const CORE_HOST_AVATAR_PICKED_TYPE = 'avatar-picked';

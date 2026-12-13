@@ -257,6 +257,14 @@ function makeThreadStore(db: Db): ThreadStorePort {
       const rec = db.threads.find((t) => t.id === threadId && t.deletedAt === null);
       return rec === undefined ? null : toSummary(rec);
     },
+    // Titles and organization have their own tests against the real repository.
+    awaitsTitle: () => false,
+    organize: () => {
+      throw new Error('not used here');
+    },
+    fork: () => {
+      throw new Error('not used here');
+    },
     rename: (threadId, title) => {
       const rec = db.threads.find((t) => t.id === threadId && t.deletedAt === null);
       if (rec === undefined) {

@@ -1,3 +1,4 @@
+import { ARTIFACTS_SAVE_METHOD } from '@cas/protocol';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -35,6 +36,9 @@ import {
   compactionStatePayloadSchema,
   type AgentDTO,
   type ProjectDTO,
+  type ToolCallDTO,
+  PLAN_TOOLS,
+  type PlanDTO,
 } from '@cas/protocol';
 import { formatContextWindow, formatCount, formatMoment } from '../chat-format';
 import { appendLiveDelta, type LiveRunState } from '../live-runs';
@@ -44,10 +48,19 @@ import { Home } from './Home';
 import { ApprovalCard } from './tools/ApprovalCard';
 import { useApprovals, useToolCalls, useToolsStatus } from './tools/data';
 import { ToolCallGroup } from './tools/ToolCallGroup';
+import { timeline } from './tools/timeline';
 import { runStatusLine } from '../run-activity';
 import { RunStatus } from './RunStatus';
+import { usePlans } from './plan/data';
+import { PlanCard } from './plan/PlanCard';
+import { PlanIndicator } from './plan/PlanIndicator';
+import type { RunFacts } from './plan/status';
+import { MessageQueue, useMessageQueue, type QueuedMessage } from './message-queue';
 import { ConversationTools, type ConversationToolsProps } from './WorkspaceControls';
-import { AssignmentPills, ContextRing } from './workspace/composer';
+import { AssignmentPills } from './workspace/composer';
+import { RepositoryPills } from './workspace/git-panel';
+import { ContextPopover } from './workspace/context-popover';
+import { ModePill } from './permissions/ModePill';
 import { useAgents, useContextPlan, useContextRefresh, useProjects } from './workspace/data';
 import { Icon } from './icons';
 import { Menu, type MenuEntry } from './Menu';
@@ -96,6 +109,10 @@ interface ChatViewProps {
   readonly chatWidth: ChatWidth;
   readonly modelRef: ModelRef | null;
   readonly onModelRefChange: (ref: ModelRef) => void;
+  /** Text to start the composer with: the message being rewritten in a fork. */
+  readonly initialDraft?: string | undefined;
+  readonly greetingName?: string | null;
+  readonly onFork?: ((messageId: string, include: boolean, text: string) => void) | undefined;
   /**
    * Live-run cache lookup (R1-UX1-D9): when a run is still streaming on this
    * thread, ChatView adopts its identity, partial text and stop control on
@@ -106,7 +123,7 @@ interface ChatViewProps {
   /** false while a modal/overlay owns the keyboard (settings, sidebar overlay). */
   readonly interactive: boolean;
   /** Panel and navigation actions offered by the Work/Code conversation header. */
-  readonly toolActions?: Omit<ConversationToolsProps, 'mode'>;
+  readonly toolActions?: Omit<ConversationToolsProps, 'mode' | 'repository'>;
   readonly draftAssignment?: DraftAssignment;
   readonly onDraftAssignmentChange?: (assignment: DraftAssignment) => void;
 }
@@ -230,8 +247,8 @@ function codeOf(cause: unknown): string {
 }
 
 /**
- * Reasoning fold (V2.4 `.rsn`): open while the reasoning is streaming
- * (shimmer label + caret), collapsed otherwise; a cancelled run keeps its
+ * Reasoning fold (V2.4 `.rsn`): collapsed by default, also while it streams
+ * (shimmer label); a cancelled run keeps its
  * partial reasoning labelled as interrupted. The contract carries no
  * reasoning duration, so no seconds are rendered (registered deviation).
  */
@@ -246,8 +263,8 @@ function ReasoningFold({
 }): ReactElement {
   const { t } = useTranslation();
   const regionId = useId();
-  const [userOpen, setUserOpen] = useState(false);
-  const open = live || userOpen;
+  // Collapsed unless the person opens it (UX-13); what they open stays open.
+  const [open, setOpen] = useState(false);
   const label = live
     ? t('reasoningLive')
     : stopped
@@ -259,7 +276,7 @@ function ReasoningFold({
         type="button"
         aria-expanded={open}
         aria-controls={regionId}
-        onClick={() => setUserOpen((current) => !current)}
+        onClick={() => setOpen((current) => !current)}
       >
         <Icon name="chevR" size="xs" />
         <Icon name="bulb" size="sm" />
@@ -279,11 +296,68 @@ function ReasoningFold({
   );
 }
 
+/** The answer, the tool activity of its run and the plans created in it, in the order they happened (UX-10). */
+function TimelineBody({
+  text,
+  calls,
+  plans,
+  facts,
+}: {
+  readonly text: string;
+  readonly calls: readonly ToolCallDTO[];
+  readonly plans: readonly PlanDTO[];
+  readonly facts: RunFacts;
+}): ReactElement {
+  const marks = plans.map((plan) => ({ id: plan.id, offset: plan.anchor.textOffset }));
+  return (
+    <>
+      {timeline(text, calls, marks).map((segment) =>
+        segment.kind === 'text' ? (
+          <MarkdownBody key={`text-${segment.from}`} text={segment.text} />
+        ) : segment.kind === 'mark' ? (
+          <PlanCard key={segment.id} plan={plans.find((plan) => plan.id === segment.id)!} facts={facts} />
+        ) : (
+          <ToolCallGroup key={`calls-${segment.calls[0]!.id}`} calls={segment.calls} />
+        ),
+      )}
+    </>
+  );
+}
+
 /**
  * Honest token metric of a persisted assistant message (R1-D10): the exact
  * count, or an estimate marked with `≈`. Only the output count exists in
  * `MessageDTO`; tok/s and duration are omitted (no data in the contract).
  */
+/** When a message was written: the time, and the whole date on hover. */
+function SentAt({ at }: { at: string }) {
+  const { i18n } = useTranslation();
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return null;
+  return (
+    <time className="meta" dateTime={at} title={new Intl.DateTimeFormat(i18n.language, { dateStyle: 'full', timeStyle: 'short' }).format(date)}>
+      {new Intl.DateTimeFormat(i18n.language, { timeStyle: 'short' }).format(date)}
+    </time>
+  );
+}
+
+/** A long message of the person starts folded. */
+function UserText({ text }: { text: string }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const long = text.length > 700 || text.split('\n').length > 10;
+  return (
+    <div className="bubble">
+      <div className={long && !open ? 'bubble-clamp' : undefined}>{text}</div>
+      {long && (
+        <button type="button" className="bubble-more" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+          {t(open ? 'conv_showLess' : 'conv_showMore')}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function MessageMetrics({
   id,
   tokenCount,
@@ -321,6 +395,9 @@ export function ChatView({
   chatWidth,
   modelRef,
   onModelRefChange,
+  initialDraft = '',
+  greetingName = null,
+  onFork,
   getLiveRun,
   onOpenSettings,
   interactive,
@@ -347,7 +424,7 @@ export function ChatView({
   const [reasoningNow, setReasoningNow] = useState(false);
   // Moves only when a wait the provider asked for ends, so that continuing is offered then.
   const [now, setNow] = useState(() => Date.now());
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(initialDraft);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   // Interrupted runs of this thread (recovery after a crash, R1 block 6 /
   // H03): null while the initial discovery is in flight.
@@ -362,6 +439,7 @@ export function ChatView({
   const workingThreadId = useRef(threadId);
   const sendPending = useRef(false);
   const runIdRef = useRef<string | null>(null);
+  const released = useRef(false);
   const terminalRunId = useRef<string | null>(null);
   // Guards message ordering (R1-UX1-D9): only the latest issued load may
   // write `messages`, so a terminal-event refresh racing the mount fetch
@@ -389,6 +467,8 @@ export function ChatView({
   const callsByRun = useMemo(() => {
     const grouped = new Map<string, typeof toolCalls[number][]>();
     for (const call of toolCalls) {
+      // Plans show as their card, not as operations of their own.
+      if (PLAN_TOOLS.includes(call.toolName)) continue;
       grouped.set(call.runId, [...(grouped.get(call.runId) ?? []), call]);
     }
     return grouped;
@@ -801,6 +881,7 @@ export function ChatView({
         if (!parsed.success || !matches(parsed.data.threadId)) {
           return;
         }
+        if (parsed.data.runId === runIdRef.current && parsed.data.status === 'completed') released.current = true;
         terminalRunId.current = parsed.data.runId;
         if (parsed.data.runId !== runIdRef.current) {
           // A fast terminal reply racing the mount fetch (R1-UX1-D9): this
@@ -864,6 +945,7 @@ export function ChatView({
     }
   }, [messages, stream, phase, notice]);
 
+  const hasMessages = (messages?.length ?? 0) > 0;
   // Composer textarea auto-height (bounded by CSS max-height).
   useEffect(() => {
     const el = textareaRef.current;
@@ -872,14 +954,22 @@ export function ChatView({
     }
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
-  }, [draft]);
+  }, [draft, hasMessages]);
 
-  const send = useCallback(async () => {
-    if (client === null || sendPending.current || phase !== 'idle' || selected === undefined || unconfirmedRun !== null) {
+  const { items: queuedMessages, add: enqueue, remove: dequeue } = useMessageQueue(thread?.id ?? null);
+  const threadProject = thread?.projectId ?? null;
+
+  const send = useCallback(async (queued?: QueuedMessage) => {
+    const text = (queued?.text ?? draft).trim();
+    if (text === '') {
       return;
     }
-    const text = draft.trim();
-    if (text === '') {
+    // While the agent works, what is written waits its turn instead of starting a second run.
+    if (queued === undefined && (phase === 'streaming' || phase === 'cancelling')) {
+      if (enqueue(text, threadProject)) setDraft('');
+      return;
+    }
+    if (client === null || sendPending.current || phase !== 'idle' || selected === undefined || unconfirmedRun !== null) {
       return;
     }
     sendPending.current = true;
@@ -897,7 +987,9 @@ export function ChatView({
           modelRef: { providerId: selected.provider.id, modelId: selected.model.id },
         }),
       );
-      setDraft('');
+      // Sent once: it leaves the queue as soon as the host accepts it.
+      if (queued === undefined) setDraft('');
+      else dequeue(queued.id);
       // The host discards whatever was paused when a new request arrives.
       setInterrupted([]);
       if (terminalRunId.current === result.runId) {
@@ -929,7 +1021,16 @@ export function ChatView({
     } finally {
       sendPending.current = false;
     }
-  }, [client, phase, selected, draft, onCreateThread, reloadMessages, t, unconfirmedRun]);
+  }, [client, phase, selected, draft, onCreateThread, reloadMessages, t, unconfirmedRun, enqueue, dequeue, threadProject]);
+
+  // Only a run that finished well releases the next message: after a stop, a pause, a failure
+  // or a restart the queue stays until the person sends it.
+  useEffect(() => {
+    if (!released.current || phase !== 'idle') return;
+    released.current = false;
+    const next = queuedMessages[0];
+    if (next !== undefined && next.projectId === threadProject) void Promise.resolve().then(() => send(next));
+  }, [phase, queuedMessages, send, threadProject]);
 
   const cancelRun = useCallback(async () => {
     if (client === null) {
@@ -1144,6 +1245,20 @@ export function ChatView({
       .catch(() => undefined);
   }, []);
 
+  const [savedId, setSavedId] = useState<string | null>(null);
+  /** Keeps a reply as a document: its first line names it. */
+  const saveArtifact = useCallback(
+    (message: MessageDTO) => {
+      if (client === null || thread === null || message.text.trim() === '') return;
+      const title = message.text.trim().split('\n')[0]!.replace(/^#+\s*/, '').slice(0, 80) || thread.title;
+      void client.request(ARTIFACTS_SAVE_METHOD, { threadId: thread.id, title, kind: 'document', content: message.text }).then(
+        () => setSavedId(message.id),
+        (cause: unknown) => setNotice({ kind: 'error', code: codeOf(cause), message: errorMessage(cause), modelRef: message.modelRef ?? null }),
+      );
+    },
+    [client, thread],
+  );
+
   const onScroll = useCallback(() => {
     const el = scrollRef.current;
     if (el === null) {
@@ -1214,10 +1329,30 @@ export function ChatView({
   // A failed run without any output has no message of its own: its note follows the user turn.
   const failedSilently = failures.filter((entry) => !(messages ?? []).some((item) => item.runId === entry.runId));
 
+  // Read again when a run or an operation ends: what was run for each task changes then too.
+  const plans = usePlans(client, threadId, `${String(toolCalls.filter((call) => call.endedAt !== null).length)}:${phase}`);
+  const facts: RunFacts = {
+    liveRunId: streaming ? (stream?.runId ?? null) : null,
+    awaiting: new Set((pendingApprovals.approvals ?? []).map((approval) => approval.runId)),
+    interrupted: new Set((interrupted ?? []).map((run) => run.id)),
+    cancelled: new Set([
+      ...cancellations.map((entry) => entry.runId),
+      ...messageList.flatMap((entry) => (entry.status === 'cancelled' && entry.runId !== null ? [entry.runId] : [])),
+    ]),
+    failed: new Set(failures.map((entry) => entry.runId)),
+  };
+  const plansOf = (runId: string) => plans.filter((plan) => plan.anchor.runId === runId);
+  const drawnRuns = new Set([...messageList.flatMap((entry) => (entry.runId === null ? [] : [entry.runId])), ...(stream === null ? [] : [stream.runId])]);
+  // Runs that left operations or a plan and no message of their own.
+  const bareRuns = [...new Set([...callsByRun.keys(), ...plans.flatMap((plan) => (plan.anchor.runId === null ? [] : [plan.anchor.runId]))])].filter(
+    (runId) => !drawnRuns.has(runId),
+  );
+  const unplaced = messages === null ? [] : plans.filter((plan) => plan.anchor.runId === null);
+
   const draftView = thread === null;
   const conversation = (
     <div className={`chat chat-w-${chatWidth}${draftView ? ' chat-draft' : ''}`} data-testid="chat">
-      {!draftView && draftMode !== 'chat' && <ConversationTools {...toolActions} mode={draftMode} />}
+      {!draftView && draftMode !== 'chat' && <ConversationTools {...toolActions} mode={draftMode} repository={<RepositoryPills client={client} projectId={thread?.projectId ?? null} />} />}
       <div className="chat-scroll" ref={scrollRef} onScroll={onScroll} data-testid="chat-scroll" hidden={draftView && notice === null && loadError === null}>
         <div className="chat-col">
           {!draftView && messages === null && (
@@ -1235,7 +1370,7 @@ export function ChatView({
             {messageList.map((message, index) =>
               message.role === 'user' ? (
                 <article key={message.id} className="msg msg-user" data-testid={`msg-${message.id}`}>
-                  <div className="bubble">{message.text}</div>
+                  <UserText text={message.text} />
                   {cancellations
                     .filter((entry) => entry.triggerMessageId === message.id)
                     .map((entry) => (
@@ -1261,9 +1396,19 @@ export function ChatView({
                     >
                       <Icon name={copiedId === message.id ? 'check' : 'copy'} />
                     </button>
-                    <button type="button" className="ib sm" disabled title={t('projectedEditMessage')} aria-label={t('projectedEditMessage')}>
+                    {/* Editing starts a new conversation from here: nothing sent or done is rewritten. */}
+                    <button
+                      type="button"
+                      className="ib"
+                      data-testid={`edit-${message.id}`}
+                      disabled={onFork === undefined || streaming}
+                      title={t('conv_editInFork')}
+                      aria-label={t('conv_editInFork')}
+                      onClick={() => onFork?.(message.id, false, message.text)}
+                    >
                       <Icon name="edit" />
                     </button>
+                    <SentAt at={message.createdAt} />
                   </div>
                 </article>
               ) : (
@@ -1278,12 +1423,20 @@ export function ChatView({
                       stopped={message.status === 'cancelled'}
                     />
                   )}
-                  {/* One block per run, under its last answer (a continued run has several). */}
-                  {message.runId !== null && message.runId !== stream?.runId &&
-                    !messageList.slice(index + 1).some((later) => later.runId === message.runId) && (
-                      <ToolCallGroup calls={callsByRun.get(message.runId) ?? []} />
-                    )}
-                  <MarkdownBody text={message.text} />
+                  {/* The calls of a run go with its last answer (a continued run has several), between the
+                      pieces of text they happened between. */}
+                  {(() => {
+                    const closes =
+                      message.runId !== null && message.runId !== stream?.runId && !messageList.slice(index + 1).some((later) => later.runId === message.runId);
+                    return (
+                      <TimelineBody
+                        text={message.text}
+                        calls={closes ? (callsByRun.get(message.runId!) ?? []) : []}
+                        plans={closes ? plansOf(message.runId!) : []}
+                        facts={facts}
+                      />
+                    );
+                  })()}
                   {message.status === 'cancelled' && (
                     <div className="stopnote" role="status" data-testid={`stopped-${message.id}`}>
                       <Icon name="stop" size="xs" />
@@ -1316,6 +1469,31 @@ export function ChatView({
                           <Icon name="refresh" />
                         </button>
                       )}
+                      {thread !== null && (
+                        <button
+                          type="button"
+                          className="ib"
+                          data-testid={`artifact-${message.id}`}
+                          aria-label={t('artifact_saveReply')}
+                          title={savedId === message.id ? t('profile_saved') : t('artifact_saveReply')}
+                          onClick={() => saveArtifact(message)}
+                        >
+                          <Icon name={savedId === message.id ? 'check' : 'artifacts'} />
+                        </button>
+                      )}
+                      {onFork !== undefined && (
+                        <button
+                          type="button"
+                          className="ib"
+                          data-testid={`fork-${message.id}`}
+                          aria-label={t('conv_fork')}
+                          title={t('conv_fork')}
+                          onClick={() => onFork(message.id, true, '')}
+                        >
+                          <Icon name="branch" />
+                        </button>
+                      )}
+                      <SentAt at={message.createdAt} />
                       {metaFor(message.modelRef) !== undefined && (
                         <span className="meta">{metaFor(message.modelRef)}</span>
                       )}
@@ -1331,13 +1509,14 @@ export function ChatView({
                 </article>
               ),
             )}
-            {[...callsByRun.entries()]
-              .filter(([runId]) => runId !== stream?.runId && !messageList.some((entry) => entry.runId === runId))
-              .map(([runId, calls]) => (
-                <article key={runId} className="msg msg-assistant" data-testid={`tool-only-${runId}`}>
-                  <ToolCallGroup calls={calls} />
-                </article>
-              ))}
+            {bareRuns.map((runId) => (
+              <article key={runId} className="msg msg-assistant" data-testid={`tool-only-${runId}`}>
+                <TimelineBody text="" calls={callsByRun.get(runId) ?? []} plans={plansOf(runId)} facts={facts} />
+              </article>
+            ))}
+            {unplaced.map((plan) => (
+              <PlanCard key={plan.id} plan={plan} facts={facts} />
+            ))}
             {stream !== null && (
               <article
                 className="msg msg-assistant msg-streaming"
@@ -1345,9 +1524,8 @@ export function ChatView({
                 aria-label={t('assistantResponse', { model: modelLabel(stream.ref) })}
                 aria-busy="true"
               >
-                <ToolCallGroup calls={callsByRun.get(stream.runId) ?? []} />
                 {stream.reasoning !== '' && <ReasoningFold text={stream.reasoning} live />}
-                {stream.text !== '' && <MarkdownBody text={stream.text} />}
+                <TimelineBody text={stream.text} calls={callsByRun.get(stream.runId) ?? []} plans={plansOf(stream.runId)} facts={facts} />
                 <RunStatus
                   line={runStatusLine({
                     cancelling: phase === 'cancelling',
@@ -1359,7 +1537,7 @@ export function ChatView({
                   operations={(callsByRun.get(stream.runId) ?? []).length}
                   startedAt={startedAt}
                 />
-                {stream.text === '' && stream.reasoning === '' && !callsByRun.has(stream.runId) && (
+                {stream.text === '' && stream.reasoning === '' && !callsByRun.has(stream.runId) && plansOf(stream.runId).length === 0 && (
                   <div className="gen-live" role="status">
                     <span className="spin" aria-hidden="true" />
                     {streamProviderName !== undefined
@@ -1546,7 +1724,19 @@ export function ChatView({
               </button>
             </div>
           )}
-          <div className="cmp" data-testid="chat-composer">
+          <PlanIndicator plans={plans} facts={facts} scrollRoot={scrollRef} drawn={`${String(messageList.length)}:${stream?.runId ?? ''}`} />
+          <MessageQueue
+            items={queuedMessages}
+            canSend={phase === 'idle' && unconfirmedRun === null && selected !== undefined && client !== null}
+            onSend={(item) => void send(item)}
+            onEdit={(item) => {
+              dequeue(item.id);
+              setDraft((current) => (current === '' ? item.text : `${current}\n${item.text}`));
+              textareaRef.current?.focus();
+            }}
+            onRemove={(item) => dequeue(item.id)}
+          />
+          <div className={messageList.length > 0 || stream !== null ? 'cmp compact' : 'cmp'} data-testid="chat-composer">
             <label className="sr" htmlFor="cmp-input">
               {t('message')}
             </label>
@@ -1579,6 +1769,11 @@ export function ChatView({
                 onAgent={pickAgent}
                 onProject={pickProject}
               />
+              <ModePill
+                client={client}
+                projectId={thread === null ? draftAssignment.projectId : (thread.projectId ?? null)}
+                agentId={agentId}
+              />
               <button
                 type="button"
                 className="pill cmp-model"
@@ -1603,7 +1798,15 @@ export function ChatView({
                   <Icon name="bulb" size="sm" /><span>{t('projectedReasoning')}</span>
                 </button>
               )}
-              {contextData !== undefined && <ContextRing plan={contextData.plan} />}
+              {contextData !== undefined && (
+                <ContextPopover
+                  plan={contextData.plan}
+                  usage={contextData.usage}
+                  compactionCount={contextData.compactionCount}
+                  modelLabel={pillLabel}
+                  onOpenPanel={toolActions?.onOpenPanel === undefined ? undefined : () => toolActions.onOpenPanel?.('ctx')}
+                />
+              )}
               {compacting && (
                 <span className="cmp-phase muted" role="status" data-testid="chat-compacting">
                   {t('r2_compacting')}
@@ -1660,6 +1863,8 @@ export function ChatView({
   return draftView ? (
     <Home mode={draftMode} noUsableModels={modelsLoaded && flatModels.length === 0}
       onOpenProviders={() => onOpenSettings('providers')}
+      greetingName={greetingName}
+      repository={<RepositoryPills client={client} projectId={draftAssignment?.projectId ?? null} />}
       onSuggest={(message) => { setDraft(message); textareaRef.current?.focus(); }}>
       {conversation}
     </Home>

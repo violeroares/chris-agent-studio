@@ -148,10 +148,8 @@ export class ProcessSupervisor {
 
     try {
       const exitCode = await new Promise<number | null>((resolve, reject) => {
-        let exited = false;
         child.once('error', (error) => reject(error));
         child.once('exit', (code) => {
-          exited = true;
           // A grandchild that inherited the pipes can keep them open: do not wait forever.
           setTimeout(() => {
             child.stdout?.destroy();
@@ -159,9 +157,8 @@ export class ProcessSupervisor {
             resolve(code);
           }, DRAIN_GRACE_MS).unref();
         });
-        child.once('close', (code) => {
-          if (!exited) resolve(code);
-        });
+        // The pipes are closed: there is nothing left to wait for.
+        child.once('close', (code) => resolve(code));
       });
       return {
         exitCode,

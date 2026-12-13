@@ -26,6 +26,7 @@ import {
 } from '@cas/protocol';
 import { z } from 'zod';
 import type { SqlDriver } from './driver';
+import { withTransaction } from './transaction';
 import { parseJsonColumn, parseNullableJsonColumn, toIso } from './row-helpers';
 
 /**
@@ -49,6 +50,7 @@ const effectsSchema = z.array(toolEffectSchema);
 // ---------------------------------------------------------------- tool calls
 
 interface ToolCallRow {
+  readonly text_offset: number | null;
   readonly id: string;
   readonly run_id: string;
   readonly thread_id: string;
@@ -70,8 +72,8 @@ interface ToolCallRow {
   readonly ended_at: number | null;
 }
 
-const TOOL_CALL_COLUMNS = `id, run_id, thread_id, seq, tool_name, tool_version, trust_level, effects_json, status, input_summary,
-  view_json, result_text, result_truncated, error_code, approval_id, operation_digest, checkpoint_id, started_at, ended_at`;
+// Every column: a profile being upgraded may not have the newest ones yet.
+const TOOL_CALL_COLUMNS = '*';
 
 function toToolCall(row: ToolCallRow): ToolCallDTO {
   return validate(
@@ -81,6 +83,7 @@ function toToolCall(row: ToolCallRow): ToolCallDTO {
       runId: row.run_id,
       threadId: row.thread_id,
       seq: row.seq,
+      textOffset: row.text_offset ?? null,
       toolName: row.tool_name,
       toolVersion: row.tool_version,
       trustLevel: row.trust_level,
@@ -103,6 +106,7 @@ function toToolCall(row: ToolCallRow): ToolCallDTO {
 }
 
 export interface ToolCallCreateInput {
+  readonly textOffset?: number;
   readonly runId: string;
   readonly threadId: string;
   readonly providerCallId: string;
@@ -121,6 +125,9 @@ export interface ToolCallCreateInput {
 }
 
 export interface ToolCallUpdate {
+  /** The plan task in progress when the operation started. */
+  readonly planId?: string;
+  readonly planTask?: string;
   readonly status?: ToolCallStatus;
   readonly view?: OperationView | null;
   readonly resultText?: string | null;
@@ -140,8 +147,8 @@ export class ToolCallRepository {
     const next = this.driver.get<{ next: number }>('SELECT COALESCE(MAX(seq), -1) + 1 AS next FROM tool_calls WHERE run_id = ?', [input.runId]);
     this.driver.run(
       `INSERT INTO tool_calls (id, run_id, thread_id, seq, provider_call_id, tool_name, tool_version, trust_level, effects_json,
-         status, input_summary, result_text, error_code, started_at, ended_at, turn, call_key)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         status, input_summary, result_text, error_code, started_at, ended_at, turn, call_key, text_offset)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         input.runId,
@@ -160,6 +167,7 @@ export class ToolCallRepository {
         input.endedAt ?? null,
         input.turn ?? null,
         input.callKey ?? null,
+        input.textOffset ?? null,
       ],
     );
     return this.require(id);
@@ -180,6 +188,8 @@ export class ToolCallRepository {
     if (update.approvalId !== undefined) set('approval_id', update.approvalId);
     if (update.operationDigest !== undefined) set('operation_digest', update.operationDigest);
     if (update.checkpointId !== undefined) set('checkpoint_id', update.checkpointId);
+    if (update.planId !== undefined) set('plan_id', update.planId);
+    if (update.planTask !== undefined) set('plan_task', update.planTask);
     if (update.endedAt !== undefined) set('ended_at', update.endedAt);
     if (sets.length > 0) {
       this.driver.run(`UPDATE tool_calls SET ${sets.join(', ')} WHERE id = ?`, [...params, id]);
@@ -340,6 +350,8 @@ export class ApprovalRepository {
       where.push('thread_id = ?');
       args.push(params.threadId);
     }
+    // What a deleted conversation asked for has nothing left to show.
+    where.push('thread_id NOT IN (SELECT id FROM threads WHERE deleted_at IS NOT NULL)');
     const sql = `SELECT ${APPROVAL_COLUMNS} FROM approvals ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''}
       ORDER BY created_at DESC LIMIT ?`;
     return this.driver.all<ApprovalRow>(sql, [...args, params.limit ?? 200]).map(toApproval);
@@ -756,5 +768,37 @@ export class CheckpointRepository {
 
   delete(id: string): void {
     this.driver.run('DELETE FROM checkpoints WHERE id = ?', [id]);
+  }
+
+  idsOfThread(threadId: string): string[] {
+    return this.driver.all<{ id: string }>('SELECT id FROM checkpoints WHERE thread_id = ?', [threadId]).map((row) => row.id);
+  }
+
+  deletedConversations(threadIds: readonly string[]): ReadonlySet<string> {
+    if (threadIds.length === 0) return new Set();
+    return new Set(
+      this.driver
+        .all<{ id: string }>(
+          `SELECT id FROM threads WHERE deleted_at IS NOT NULL AND id IN (${threadIds.map(() => '?').join(',')})`,
+          [...threadIds],
+        )
+        .map((row) => row.id),
+    );
+  }
+
+  /** The record goes now; the files are owed until `filesRemoved` says otherwise. */
+  release(id: string, now: number = Date.now()): void {
+    withTransaction(this.driver, () => {
+      this.driver.run('INSERT OR IGNORE INTO pending_file_deletions (checkpoint_id, created_at) VALUES (?, ?)', [id, now]);
+      this.delete(id);
+    });
+  }
+
+  pendingFileDeletions(): string[] {
+    return this.driver.all<{ checkpoint_id: string }>('SELECT checkpoint_id FROM pending_file_deletions').map((row) => row.checkpoint_id);
+  }
+
+  filesRemoved(id: string): void {
+    this.driver.run('DELETE FROM pending_file_deletions WHERE checkpoint_id = ?', [id]);
   }
 }

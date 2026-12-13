@@ -18,6 +18,8 @@ export function formatTokens(value: number, language: string): string {
 
 /** Tokens of input still available before automatic compaction starts; null without a window, <= 0 once passed. */
 export function tokensToThreshold(plan: ContextPlanDTO): number | null {
+  // The engine's own figure; the share of the window only for a plan that does not carry it.
+  if (plan.compactionThresholdTokens != null) return plan.compactionThresholdTokens - plan.estimatedInputTokens;
   if (plan.contextWindow === null || plan.compactionThresholdPercent === null) return null;
   return (
     Math.floor((plan.contextWindow * plan.compactionThresholdPercent) / 100) -

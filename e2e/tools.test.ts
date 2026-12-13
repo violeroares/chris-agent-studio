@@ -262,7 +262,7 @@ test.describe('R3 tools, permissions and approvals (isolated profile)', () => {
       await page.getByTestId('settings-close').click();
       await page.getByTestId('nav-projects').click();
       if (!(await page.getByTestId('project-detail').isVisible())) {
-        await page.getByRole('button', { name: /Taller/ }).click();
+        await page.getByRole('button', { name: /^(Abrir|Open) Taller$/ }).click();
       }
       await page.getByRole('tab', { name: /^(Conversaciones|Conversations)$/ }).click();
       await expect(page.getByTestId('project-detail')).toBeVisible();

@@ -25,7 +25,7 @@ export const useTool = (id: string, name: string, args: unknown): ModelEvent[] =
   { type: 'stop', reason: 'tool_use' },
 ];
 
-export async function setup(options: { confirmWrite?: boolean; script?: Step[]; cancelGraceMs?: number; cancelRetryMs?: number; contextWindow?: number; maxOutputTokens?: number; providerKind?: ModelProvider['kind']; summary?: string; maxTranscriptChars?: number; sleep?: (ms: number, signal: AbortSignal) => Promise<void> } = {}) {
+export async function setup(options: { confirmWrite?: boolean; confirmPermissions?: boolean; script?: Step[]; cancelGraceMs?: number; cancelRetryMs?: number; contextWindow?: number; maxOutputTokens?: number; providerKind?: ModelProvider['kind']; summary?: string; maxTranscriptChars?: number; sleep?: (ms: number, signal: AbortSignal) => Promise<void> } = {}) {
   const driver: SqlDriver = await createSqlDriver({ path: ':memory:' });
   migrate(driver);
   const dataDir = tempDir('cas-r3-data-');
@@ -73,10 +73,12 @@ export async function setup(options: { confirmWrite?: boolean; script?: Step[]; 
     secretChannel: { encrypt: async (v) => v, decrypt: async (v) => v, close: () => undefined },
     providerFactory: provider,
     pickFolder: async () => currentPick,
+    dbPath: join(dataDir, 'studio.db'),
     tools: {
       checkpointsDir: join(dataDir, 'checkpoints'),
       protectedRoots: [dataDir],
       confirmWriteAccess: async () => options.confirmWrite ?? true,
+      confirmPermissions: async () => options.confirmPermissions ?? false,
     },
   });
   let services = create();

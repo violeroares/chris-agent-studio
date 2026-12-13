@@ -94,7 +94,7 @@ describe.each(['better-sqlite3', 'node-sqlite'] as const)('migrateWithBackup (%s
     const before = snapshot(driver, columns);
     try {
       const result = await migrateWithBackup(driver, path, backend);
-      expect(result.applied).toEqual(['0013_r3_1_run_continuity', '0014_r3_1_call_access', '0015_r3_1_provenance']);
+      expect(result.applied).toEqual(['0013_r3_1_run_continuity', '0014_r3_1_call_access', '0015_r3_1_provenance', '0016_summarizer_usage', '0017_permission_settings', '0018_r3_tool_call_position', '0019_thread_organization', '0020_thread_plans', '0021_artifacts', '0022_plan_origins', '0023_deleted_conversation_guard', '0024_artifact_project_and_rejection_source', '0025_pending_file_deletions', '0026_purged_conversations', '0027_work_plans']);
       expect(result.backupPath).toBe(`${path}.pre-0013`);
       expect(snapshot(driver, columns)).toEqual(before);
     } finally {
@@ -116,7 +116,7 @@ describe.each(['better-sqlite3', 'node-sqlite'] as const)('migrateWithBackup (%s
     const before = snapshot(driver, columns);
     try {
       const result = await migrateWithBackup(driver, path, backend);
-      expect(result).toEqual({ applied: ['0014_r3_1_call_access', '0015_r3_1_provenance'], backupPath: `${path}.pre-0014` });
+      expect(result).toEqual({ applied: ['0014_r3_1_call_access', '0015_r3_1_provenance', '0016_summarizer_usage', '0017_permission_settings', '0018_r3_tool_call_position', '0019_thread_organization', '0020_thread_plans', '0021_artifacts', '0022_plan_origins', '0023_deleted_conversation_guard', '0024_artifact_project_and_rejection_source', '0025_pending_file_deletions', '0026_purged_conversations', '0027_work_plans'], backupPath: `${path}.pre-0014` });
       expect(snapshot(driver, columns)).toEqual(before);
     } finally {
       driver.close();
@@ -180,6 +180,19 @@ describe.each(['better-sqlite3', 'node-sqlite'] as const)('migrateWithBackup (%s
       await expect(migrateWithBackup(failing, path, backend)).rejects.toThrow(/backup/i);
       expect(appliedIds(driver).at(-1)).toBe('0012_r3_command_rule_identity');
       expect(existsSync(`${path}.pre-0013`)).toBe(false);
+    } finally {
+      driver.close();
+    }
+  });
+
+  it('copies before any later migration, without it being listed anywhere', async () => {
+    const driver = await createSqlDriver({ path, backend });
+    const future = [...CORE_MIGRATIONS, { id: '0900_future', sql: 'CREATE TABLE future (id TEXT)' }];
+    try {
+      migrate(driver);
+      const result = await migrateWithBackup(driver, path, backend, future);
+      expect(result).toEqual({ applied: ['0900_future'], backupPath: `${path}.pre-0900` });
+      expect(await migrateWithBackup(driver, path, backend, future)).toEqual({ applied: [], backupPath: null });
     } finally {
       driver.close();
     }

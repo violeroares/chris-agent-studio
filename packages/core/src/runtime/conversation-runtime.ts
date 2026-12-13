@@ -44,6 +44,7 @@ import type { ToolHost } from '../tools/tool-host';
 
 import { PERSISTENCE_ERROR_REASON } from '../persistence-failure';
 import { LoopGuard } from './loop-guard';
+import { deriveTitle } from './thread-title';
 import { contextInput, RunEngine, type ActiveRunRecord, type RetryOptions } from './run-engine';
 import { publicRunError, stopReasonFor } from './run-errors';
 
@@ -87,6 +88,8 @@ export interface ConversationRuntimeOptions {
   readonly compactions?: CompactionStorePort;
   /** Instructions and memory that shape each thread's context. */
   readonly contextSources?: ContextSourcePort;
+  /** The compaction threshold the user chose, if any. */
+  readonly thresholdPercent?: () => number | undefined;
   /** Tool execution (R3); without it no tools are ever offered to a model. */
   readonly tools?: ToolHost;
   /** Where run transcripts live; in memory when the host does not persist them. */
@@ -230,6 +233,7 @@ export class ConversationRuntime {
       messages: options.messages,
       compactions: options.compactions,
       sources: options.contextSources,
+      thresholdPercent: options.thresholdPercent,
       bus: options.bus,
       logger: this.logger,
       transcripts: this.transcripts,
@@ -260,7 +264,7 @@ export class ConversationRuntime {
       projectId: thread?.projectId ?? null,
       agentId: thread?.agentId ?? null,
       folderIds: scope?.folders.map((folder) => folder.id) ?? [],
-      toolGroups: Object.entries(scope?.policy ?? {}).flatMap(([group, allowed]) => (allowed ? [group] : [])),
+      toolGroups: Object.entries(scope?.policy ?? {}).flatMap(([group, allowed]) => (allowed && group !== 'planning' ? [group] : [])),
     };
   }
 
@@ -319,10 +323,12 @@ export class ConversationRuntime {
       readonly mode?: ThreadMode;
       readonly projectId?: string;
       readonly agentId?: string;
+      readonly autoTitle?: boolean;
     } = {},
   ): ThreadSummary {
     const thread = this.threads.create({
       title: params.title ?? DEFAULT_THREAD_TITLE,
+      ...((params.autoTitle ?? params.title === undefined) ? { autoTitle: true } : {}),
       ...(params.mode !== undefined ? { mode: params.mode } : {}),
       ...(params.projectId !== undefined ? { projectId: params.projectId } : {}),
       ...(params.agentId !== undefined ? { agentId: params.agentId } : {}),
@@ -349,14 +355,26 @@ export class ConversationRuntime {
     return thread;
   }
 
-  deleteThread(threadId: string): void {
+  organizeThread(threadId: string, input: { readonly pinned?: boolean | undefined; readonly archived?: boolean | undefined }): ThreadSummary {
+    const thread = this.threads.organize(threadId, input);
+    this.emitThreadUpdated(threadId, 'assigned', thread.title);
+    return thread;
+  }
+
+  forkThread(threadId: string, input: { readonly messageId: string; readonly include: boolean; readonly title: string }): ThreadSummary {
+    const thread = this.threads.fork(threadId, input);
+    this.emitThreadUpdated(thread.id, 'created', thread.title, thread.lastMessageAt);
+    return thread;
+  }
+
+  deleteThread(threadId: string, choices: { readonly approvedMemories?: 'keep' | 'delete' | undefined } = {}): void {
     const active = this.runs.findActiveByThread(threadId);
     if (active !== null) {
       this.cancelRun(active.id);
     }
     // Its summary would be stored after what was read had been removed.
     this.manualCompactions.get(threadId)?.abort();
-    this.threads.delete(threadId);
+    this.threads.delete(threadId, choices);
     this.emitThreadUpdated(threadId, 'deleted');
   }
 
@@ -472,7 +490,11 @@ export class ConversationRuntime {
       });
       this.runs.markStreaming(run.id, startedAt);
       this.threads.touch(params.threadId, startedAt);
-      return { userMessage, run, title: threadStill.title };
+      // Writing to an archived conversation brings it back to the list.
+      if (threadStill.archived === true) this.threads.organize(params.threadId, { archived: false });
+      const derived = this.threads.awaitsTitle(params.threadId) ? deriveTitle(params.text) : null;
+      const title = derived === null ? threadStill.title : this.threads.rename(params.threadId, derived).title;
+      return { userMessage, run, title };
     });
     const record: ActiveRunRecord = {
       runId: persisted.run.id,
@@ -717,9 +739,20 @@ export class ConversationRuntime {
     this.assertUsable();
     this.requireThread(threadId);
     const resolved = await this.providers.resolve(modelRef);
-    return this.context.plan(
-      contextInput(threadId, modelRef, resolved, this.engine.offerFor(threadId, resolved)),
-    ).dto;
+    // A run of this conversation on this very model works with what the provider counted for it:
+    // the same figures are shown (A-05). Planning only reads; nothing is committed.
+    const run = [...this.activeRuns.values()].find(
+      (record) =>
+        record.threadId === threadId &&
+        record.modelRef.providerId === modelRef.providerId &&
+        record.modelRef.modelId === modelRef.modelId,
+    );
+    return this.context.plan({
+      ...contextInput(threadId, modelRef, resolved, this.engine.offerFor(threadId, resolved)),
+      ...(run === undefined
+        ? {}
+        : { floorInputTokens: run.floorInputTokens, trimmedTokensBefore: run.trimmedTokens }),
+    }).dto;
   }
 
   /** "Compact now": summarizes older turns on user request. */

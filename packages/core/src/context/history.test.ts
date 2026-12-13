@@ -132,6 +132,17 @@ describe('buildHistory', () => {
   });
 });
 
+describe('buildHistory: a result that depends on several tool groups', () => {
+  const entries = [TWO_TURNS[0]!, entry(1, 'tool_result', 1, [{ ...result('tcl_1', 'ONE')[0]!, toolGroups: ['files', 'terminal'] } as TranscriptPart])];
+  const history = (toolGroups: string[]) =>
+    JSON.stringify(historyMessages(buildHistory({ messages: [message('m1', 'user', 'go')], transcripts: [run(entries)], scope: { ...SCOPE, toolGroups } })));
+
+  it('is sent only while all of them are still granted', () => {
+    expect(history(['files', 'terminal'])).toContain('ONE');
+    expect(history(['files'])).not.toContain('ONE');
+  });
+});
+
 describe('scopeAllows', () => {
   it('requires the same project and agent and every folder still granted', () => {
     expect(scopeAllows(SCOPE, { projectId: 'prj_a', agentId: null, folderIds: ['fld_1'] })).toBe(true);

@@ -44,14 +44,14 @@ describe('applyTheme', () => {
     applyTheme('light');
     expect(document.body.classList.contains('t-light')).toBe(true);
     expect(document.body.classList.contains('t-dark')).toBe(false);
-    expect(document.documentElement.style.getPropertyValue('--bg')).toBe('#FAF9F6');
+    expect(document.documentElement.style.getPropertyValue('--bg')).toBe('#FFFFFF');
     expect(document.documentElement.dataset['theme']).toBe('light');
   });
 
   it('applies dark palette variables and the t-dark class', () => {
     applyTheme('dark');
     expect(document.body.classList.contains('t-dark')).toBe(true);
-    expect(document.documentElement.style.getPropertyValue('--bg')).toBe('#20211F');
+    expect(document.documentElement.style.getPropertyValue('--bg')).toBe('#262626');
     expect(document.documentElement.dataset['theme']).toBe('dark');
   });
 

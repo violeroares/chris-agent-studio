@@ -24,13 +24,16 @@ export const BP_TABS: readonly BpTab[] = [
 /** Code-mode context tab (prototype `CODE_TABS`, claude-v2.4.html:2958).
  * The tab structure is faithful; each body is an honest empty state because
  * repositories, diffs, servers and checkpoints arrive in later stages. */
-export type RpCodeTabId = 'files' | 'search' | 'git' | 'diff' | 'browser' | 'servers' | 'ckpt';
+export type RpCodeTabId = 'ctx' | 'files' | 'search' | 'git' | 'diff' | 'browser' | 'servers' | 'ckpt';
 
 export interface RpCodeTab {
   readonly id: RpCodeTabId;
   readonly labelKey: string;
   readonly icon: IconName;
 }
+
+/** Listed only while open: the context button is how it is reached (UX-07). */
+export const RP_CONTEXT_TAB: RpCodeTab = { id: 'ctx', labelKey: 'contextTitle', icon: 'compress' };
 
 export const RP_CODE_TABS: readonly RpCodeTab[] = [
   { id: 'files', labelKey: 'rpTabFiles', icon: 'folder' },

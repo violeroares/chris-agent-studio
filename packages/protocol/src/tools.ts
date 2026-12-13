@@ -133,6 +133,8 @@ export const toolCallDtoSchema = z.object({
   runId: entityIdSchema,
   threadId: entityIdSchema,
   seq: z.number().int().nonnegative(),
+  /** Length of the run's answer when the model asked for the call; null for older rows. */
+  textOffset: z.number().int().nonnegative().nullable().optional(),
   toolName: z.string().min(1).max(64),
   toolVersion: z.string().max(32),
   trustLevel: trustLevelSchema,
@@ -244,6 +246,10 @@ export const checkpointDtoSchema = z.object({
   complete: z.boolean(),
   createdAt: z.string().datetime(),
   restoredAt: z.string().datetime().nullable(),
+  /** The conversation that made it was deleted; the point is managed on its own. */
+  conversationDeleted: z.boolean().optional(),
+  /** Copies it needs that are no longer on disk: it cannot restore those files. */
+  missingFiles: z.number().int().nonnegative().optional(),
 });
 export type CheckpointDTO = z.infer<typeof checkpointDtoSchema>;
 
@@ -271,6 +277,8 @@ export const JOURNAL_RESOLVE_METHOD = 'journal.resolve';
 export const CHECKPOINTS_LIST_METHOD = 'checkpoints.list';
 export const CHECKPOINTS_CREATE_METHOD = 'checkpoints.create';
 export const CHECKPOINTS_RESTORE_METHOD = 'checkpoints.restore';
+export const CHECKPOINTS_DELETE_METHOD = 'checkpoints.delete';
+export const CHECKPOINTS_FILES_METHOD = 'checkpoints.files';
 export const PROJECTS_SET_FOLDER_ACCESS_METHOD = 'projects.setFolderAccess';
 
 export const toolsListParamsSchema = z.object({}).strict();
@@ -344,6 +352,19 @@ export const checkpointsRestoreParamsSchema = z
   .object({ checkpointId: entityIdSchema, force: z.boolean().optional() })
   .strict();
 export const checkpointsRestoreResultSchema = z.object({ report: restoreReportSchema });
+export const checkpointsDeleteParamsSchema = z.object({ checkpointId: entityIdSchema }).strict();
+/** `filesPending`: the point is gone but its copies could not be removed yet; retried at start. */
+export const checkpointsDeleteResultSchema = z.object({ filesPending: z.boolean() });
+export const checkpointsFilesParamsSchema = z.object({ checkpointId: entityIdSchema }).strict();
+export const checkpointFileSchema = z.object({
+  path: z.string(),
+  /** false: the file did not exist, so restoring removes it. */
+  existed: z.boolean(),
+  size: z.number().int().nonnegative(),
+  missing: z.boolean(),
+});
+export type CheckpointFile = z.infer<typeof checkpointFileSchema>;
+export const checkpointsFilesResultSchema = z.object({ files: z.array(checkpointFileSchema) });
 
 /**
  * Raising a folder to write access needs the user's confirmation in a native

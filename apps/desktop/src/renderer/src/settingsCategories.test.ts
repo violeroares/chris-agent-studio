@@ -4,9 +4,9 @@ import { SETTINGS_CATEGORIES } from './settingsCategories';
 describe('V2.4 settings categories', () => {
   it('lists all projected categories with the available group first', () => {
     expect(SETTINGS_CATEGORIES.map(({ id }) => id)).toEqual([
-      'appearance', 'providers', 'lang', 'keys', 'general', 'tray', 'engines', 'agents', 'context',
-      'tools', 'security', 'notifications', 'storage', 'data', 'updates', 'diagnostics',
+      'appearance', 'profile', 'providers', 'lang', 'keys', 'data', 'general', 'tray', 'engines', 'agents', 'context',
+      'tools', 'security', 'notifications', 'storage', 'updates', 'diagnostics',
     ]);
-    expect(SETTINGS_CATEGORIES.filter(({ group }) => group === 'available').map(({ icon }) => icon)).toEqual(['sliders', 'cloud', 'lang', 'keyboard']);
+    expect(SETTINGS_CATEGORIES.filter(({ group }) => group === 'available').map(({ icon }) => icon)).toEqual(['sliders', 'agents', 'cloud', 'lang', 'keyboard', 'download']);
   });
 });

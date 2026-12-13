@@ -6,7 +6,8 @@ import { estimateTokens } from '../context/tokens';
 import { HEURISTIC_INFLATION } from '../context/budget';
 import type { TranscriptPort } from '../context/transcript';
 import { persisting } from '../persistence-failure';
-import type { InvokeResult, OfferedTools, ToolHost } from '../tools/tool-host';
+import { mergeWithin, withinOf } from '../context/history';
+import { scopeFingerprint, type InvokeResult, type OfferedTools, type ToolHost } from '../tools/tool-host';
 import type { LoopGuard } from './loop-guard';
 import { transportFailure } from '../transport-failure';
 import { decideRetry, MAX_RETRIES, type RetryCount } from './retry-policy';
@@ -48,6 +49,10 @@ export interface ActiveRunRecord {
   readonly modelRef: ModelRef;
   readonly resolved: ResolvedProvider;
   estimatedInputTokens: number;
+  /** The plan note of this run; undefined until taken. */
+  planNote?: string | null | undefined;
+  /** The scope the note was taken in. */
+  noteScope?: string;
   readonly controller: AbortController;
   readonly startedAt: number;
   cancelRequested: boolean;
@@ -129,7 +134,7 @@ export function contextInput(
     threadId,
     model: { modelRef, provider: resolved.provider, modelInfo: resolved.modelInfo },
     userMaxOutput: resolved.settings?.maxOutputTokens,
-    ...(offered !== null ? { tools: { preamble: offered.preamble, specTokens: offered.specTokens } } : {}),
+    ...(offered !== null ? { tools: { preamble: offered.preamble, specTokens: offered.specTokens, note: offered.note } } : {}),
   };
 }
 
@@ -518,11 +523,20 @@ export class RunEngine {
     if (this.tools === null || resolved.supportsTools !== true) {
       return null;
     }
-    return this.tools.offer(this.tools.scopeFor(threadId));
+    const offered = this.tools.offer(this.tools.scopeFor(threadId));
+    return offered === null ? null : { ...offered, note: this.tools.planNote(threadId) };
   }
 
   private currentInput(record: ActiveRunRecord): ContextPlanInput {
-    record.offered = this.offerFor(record.threadId, record.resolved);
+    const offered = this.offerFor(record.threadId, record.resolved);
+    // Taken when the run starts and after a summary, so that the beginning of each request holds still.
+    // It never outlives what made it readable: a change of scope, or the plan leaving it, takes a new one.
+    const noteScope = offered === null ? '' : scopeFingerprint(offered.grant.scope);
+    if (record.planNote === undefined || record.noteScope !== noteScope || (offered?.note ?? null) === null) {
+      record.planNote = offered?.note ?? null;
+      record.noteScope = noteScope;
+    }
+    record.offered = offered === null ? null : { ...offered, note: record.planNote };
     return contextInput(record.threadId, record.modelRef, record.resolved, record.offered);
   }
 
@@ -543,6 +557,7 @@ export class RunEngine {
         force: !plan.fits,
       });
       if (compacted !== null) {
+        record.planNote = undefined;
         record.loops.forget();
         record.floorInputTokens = undefined;
       }
@@ -570,7 +585,10 @@ export class RunEngine {
     }
     const input = this.currentInput(record);
     const compaction = await this.context.compact({ ...input, ...this.compactionCall(record), force: true });
-    if (compaction !== null) record.loops.forget();
+    if (compaction !== null) {
+      record.loops.forget();
+      record.planNote = undefined;
+    }
     if (compaction === null) {
       return false;
     }
@@ -638,7 +656,7 @@ export class RunEngine {
     // T2: the turn and its calls are on disk before anything runs.
     const planned = persisting(() =>
       this.uow.transaction(() => {
-        const rows = calls.map((call) => host.plan({ ...identity, call, turn }));
+        const rows = calls.map((call) => host.plan({ ...identity, call, turn, textOffset: record.text.length }));
         let next = 0;
         const parts = record.parts.map((part) => (part.type === 'tool_call' ? { ...part, ref: rows[next++]!.id } : part));
         record.stored += this.transcripts.append({
@@ -657,6 +675,8 @@ export class RunEngine {
         total + estimateTokens('text' in part && typeof part.text === 'string' ? part.text : 'arguments' in part ? String(part.arguments) : ''),
       0,
     );
+    // What the request being answered was offered: a later change of scope adds nothing to it.
+    const grant = record.offered?.grant;
     for (const [index, call] of calls.entries()) {
       const toolCallId = planned[index]!.id;
       let used = record.access;
@@ -665,13 +685,15 @@ export class RunEngine {
           ...used,
           folderIds: [...new Set([...used.folderIds, ...more.folderIds])],
           toolGroups: [...new Set([...used.toolGroups, ...more.toolGroups])],
+          ...withinOf(mergeWithin(used.within, more.within)),
         };
         this.transcripts.setAccess(toolCallId, used);
       };
       const onRecord = (result: InvokeResult): void => {
         attribute({
           folderIds: [...(result.folderId === undefined ? [] : [result.folderId]), ...(result.folderIds ?? [])],
-          toolGroups: result.toolGroup === undefined ? [] : [result.toolGroup],
+          toolGroups: [...(result.toolGroup === undefined ? [] : [result.toolGroup]), ...(result.toolGroups ?? [])],
+          ...withinOf(result.within),
         });
         record.stored += this.transcripts.append({
           ...identity,
@@ -688,7 +710,9 @@ export class RunEngine {
               ...(result.folderId === undefined ? {} : { folderId: result.folderId }),
               ...(result.toolGroup === undefined ? {} : { toolGroup: result.toolGroup }),
               ...(result.folderIds === undefined ? {} : { folderIds: [...result.folderIds] }),
+              ...(result.toolGroups === undefined ? {} : { toolGroups: [...result.toolGroups] }),
               ...(result.replayable === undefined ? {} : { replayable: result.replayable }),
+              ...withinOf(result.within),
             },
           ],
         });
@@ -711,6 +735,8 @@ export class RunEngine {
             call,
             toolCallId,
             onRecord,
+            access: record.access,
+            ...(grant === undefined ? {} : { offered: grant }),
             signal: record.controller.signal,
             onExecute: (access) => {
               persisting(() => attribute(access));

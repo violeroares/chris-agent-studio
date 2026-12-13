@@ -69,6 +69,10 @@ export const contextPlanDtoSchema = z.object({
   needsCompaction: z.boolean(),
   /** Automatic compaction starts when input + output reservation pass this share of the window (ADR-048); null = no local threshold. */
   compactionThresholdPercent: z.number().int().min(1).max(100).nullable().default(null),
+  /** Input tokens above which the engine compacts, the output reservation already taken off. */
+  compactionThresholdTokens: z.number().int().nonnegative().nullable().optional(),
+  /** Room the engine keeps free of both input and reply. */
+  safetyMarginTokens: z.number().int().nonnegative().nullable().optional(),
   /** When the compaction in force was created. */
   lastCompactionAt: z.string().datetime().nullable().default(null),
   /**
@@ -96,10 +100,17 @@ export const threadUsageSchema = z.object({
   inputTokens: z.number().int().nonnegative().nullable(),
   outputTokens: z.number().int().nonnegative().nullable(),
   exact: z.boolean(),
+  /** False when some inference reported nothing, so the sums fall short of what was spent. */
+  complete: z.boolean(),
 });
 export type ThreadUsageDTO = z.infer<typeof threadUsageSchema>;
 
-export const contextGetResultSchema = z.object({ plan: contextPlanDtoSchema, usage: threadUsageSchema });
+export const contextGetResultSchema = z.object({
+  plan: contextPlanDtoSchema,
+  usage: threadUsageSchema,
+  /** How many times this conversation has been compacted. */
+  compactionCount: z.number().int().nonnegative().optional(),
+});
 /** null = there was nothing old enough to compact. */
 export const contextCompactResultSchema = z.object({ compaction: compactionDtoSchema.nullable() });
 export const compactionsListResultSchema = z.object({ compactions: z.array(compactionDtoSchema) });

@@ -1,3 +1,5 @@
+import { EMPTY_PROFILE, type ProfileResult } from '@cas/protocol';
+import { ProfileCategory } from './ProfileCategory';
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -15,6 +17,7 @@ import type { ThemePreference } from '../theme';
 import { Icon, type IconName } from './icons';
 import type { Route } from '../routes';
 import { SettingsRow } from './SettingsRow';
+import { DataPrivacy } from './DataPrivacy';
 import { ProjectedSettings } from './ProjectedSettings';
 import { ProvidersCategory, type ProvidersClient } from './ProvidersCategory';
 
@@ -339,6 +342,8 @@ function AppearanceCategory({
 }
 
 interface SettingsModalProps {
+  readonly profile?: ProfileResult;
+  readonly onProfileChange?: (result: ProfileResult) => void;
   readonly themePreference: ThemePreference;
   readonly onThemeChange: (preference: ThemePreference) => void;
   readonly appearance: AppearancePrefs;
@@ -386,6 +391,8 @@ function isVisible(element: HTMLElement): boolean {
  * and the sidebar header render above the dim with their own filter).
  */
 export function SettingsModal({
+  profile = { profile: EMPTY_PROFILE, avatar: null },
+  onProfileChange = () => undefined,
   themePreference,
   onThemeChange,
   appearance,
@@ -585,6 +592,8 @@ export function SettingsModal({
                   selectedModelRef={selectedModelRef}
                   onSelectedModelChange={onSelectedModelChange}
                 />
+              ) : categoryId === 'profile' ? (
+                <ProfileCategory client={client} value={profile} onChange={onProfileChange} />
               ) : categoryId === 'appearance' ? (
                 <AppearanceCategory
                   themePreference={themePreference}
@@ -594,8 +603,11 @@ export function SettingsModal({
                   onResetAppearance={onResetAppearance}
                 />
               ) : (
+                <>
+                {categoryId === 'data' && <DataPrivacy client={client} />}
                 <ProjectedSettings category={categoryId} language={language} onLanguage={onLanguage}
                   navigate={onNavigate} openDiagnostics={onOpenDiagnostics} />
+                </>
               )}
             </div>
           </div>

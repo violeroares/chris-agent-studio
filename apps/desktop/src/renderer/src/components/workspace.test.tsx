@@ -26,7 +26,7 @@ const agent = {
   role: 'Analista',
   instructions: 'Sé breve.',
   modelRef: null,
-  toolPolicy: { files: true, terminal: true },
+  toolPolicy: { files: true, terminal: true, planning: true },
   createdAt: at,
   updatedAt: at,
 };
@@ -92,7 +92,7 @@ const plan = {
   lastCompactionAt: null,
   excluded: { access: false, unknown: false },
 };
-const usage = { runs: 2, inputTokens: 123_456, outputTokens: 7_890, exact: true };
+const usage = { runs: 2, inputTokens: 123_456, outputTokens: 7_890, exact: true, complete: true };
 const compaction = {
   id: id('cmp'),
   threadId: thread.id,
@@ -201,7 +201,7 @@ describe('agents page', () => {
         role: 'Desarrollo',
         instructions: 'Escribe pruebas.',
         modelRef: null,
-        toolPolicy: { files: true, terminal: true },
+        toolPolicy: { files: true, terminal: true, planning: true },
       }),
     );
     await waitFor(() => expect(screen.queryByTestId('dialog-agent')).toBeNull());
@@ -230,8 +230,17 @@ describe('agents page', () => {
 describe('projects page', () => {
   const noop = () => {};
   const page = (client: ReturnType<typeof fakeClient>, extra: Partial<Parameters<typeof ProjectsPage>[0]> = {}) =>
-    show(<ProjectsPage client={client} navigate={noop} onOpenThread={noop} onNewConversation={noop} {...extra} />);
+    show(<ProjectsPage client={client} navigate={noop} onOpenThread={noop} onNewConversation={noop} onOpenPermissions={noop} {...extra} />);
   const open = async () => fireEvent.click(await screen.findByRole('button', { name: 'Abrir Melodya' }));
+
+  it('opens the permissions of that project, not the pending approvals (UX-02)', async () => {
+    const onOpenPermissions = vi.fn();
+    page(fakeClient(), { onOpenPermissions });
+    await open();
+    fireEvent.click(screen.getByRole('tab', { name: /Detalles del proyecto/ }));
+    click('project-permissions');
+    expect(onOpenPermissions).toHaveBeenCalledWith(expect.any(String));
+  });
 
   it('creates a project and grants the folder chosen in the dialog', async () => {
     const client = fakeClient({ 'projects.list': { projects: [] } });
@@ -511,7 +520,7 @@ describe('context panel', () => {
     await waitFor(() => expect(screen.getByText('123,5 K').getAttribute('title')).toBe('123.456 tokens (estimado)'));
     expect(screen.getByTestId('context-usage').textContent).toMatch(/≈ 131,3 K/);
     cleanup();
-    panel(fakeClient({ 'context.get': { plan, usage: { runs: 0, inputTokens: null, outputTokens: null, exact: true } } }));
+    panel(fakeClient({ 'context.get': { plan, usage: { runs: 0, inputTokens: null, outputTokens: null, exact: true, complete: true } } }));
     await screen.findByTestId('context-budget');
     expect(screen.queryByText('123,5 K')).toBeNull();
   });

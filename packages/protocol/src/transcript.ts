@@ -7,6 +7,14 @@ import { z } from 'zod';
  */
 export const TRANSCRIPT_VERSION = 1;
 
+/**
+ * The only project and agent something may be sent back to. What a work plan holds stays with the
+ * ones that wrote it, and so does whatever was answered from it; `null` is a real value here, "no
+ * project" or "no agent", which `projectIds` cannot express.
+ */
+const withinSchema = z.array(z.object({ projectId: z.string().nullable(), agentId: z.string().nullable() }));
+export type AccessOwner = z.infer<typeof withinSchema>[number];
+
 const textPartSchema = z.object({ type: z.literal('text'), text: z.string() });
 /** Stored for display only; it is never sent back to a model. */
 const reasoningPartSchema = z.object({ type: z.literal('reasoning'), text: z.string() });
@@ -29,10 +37,13 @@ const toolResultPartSchema = z.object({
   folderId: z.string().optional(),
   /** Tool group that obtained it; it stops being sent if the agent loses the group. */
   toolGroup: z.string().optional(),
+  /** Further groups it depends on; it stops being sent if any is lost. */
+  toolGroups: z.array(z.string()).optional(),
   /** When no single folder can be named: every folder the content may have come from. */
   folderIds: z.array(z.string()).optional(),
   /** A successful read that can be asked for again, so it may be left out of old history. */
   replayable: z.boolean().optional(),
+  within: withinSchema.optional(),
 });
 /**
  * What had been obtained from folders and tool groups when the model produced a turn: its text and
@@ -44,6 +55,7 @@ const accessPartSchema = z.object({
   toolGroups: z.array(z.string()),
   /** Projects whose memory was in front of the model: it stays with them. */
   projectIds: z.array(z.string()).optional(),
+  within: withinSchema.optional(),
 });
 
 /**
@@ -105,6 +117,7 @@ export const transcriptScopeSchema = z.object({
   folderIds: z.array(z.string()),
   toolGroups: z.array(z.string()).optional(),
   projectIds: z.array(z.string()).optional(),
+  within: withinSchema.optional(),
   /** Set on stored compactions: the scope accounts for everything the summary was built from. */
   complete: z.literal(true).optional(),
 });

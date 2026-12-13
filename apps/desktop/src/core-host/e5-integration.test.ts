@@ -62,6 +62,9 @@ function heldWait() {
   return { sleep, waiting };
 }
 
+/** Tools that reach the user's files or run commands, as opposed to the app's own. */
+const folderTools = (request: ModelRequest) => (request.tools ?? []).filter((tool) => /^(fs|terminal)__/.test(tool.name));
+
 describe('R3.1 E5: retries', () => {
   it('tries a transient failure again and keeps only the attempt that worked', async () => {
     const made = await workspace([partial('BROKEN'), answer('whole answer')]);
@@ -195,7 +198,7 @@ describe('R3.1 E5: retries', () => {
     expect(sent(made.ctx.requests[1]!)).toContain('FILE-SECRET');
     expect(sent(made.ctx.requests[2]!)).not.toContain('FILE-SECRET');
     expect(sent(made.ctx.requests[2]!)).not.toContain(basename(made.folder));
-    expect(made.ctx.requests[2]!.tools).toBeUndefined();
+    expect(folderTools(made.ctx.requests[2]!)).toEqual([]);
   });
 
   it('does not retry when the failed attempt cannot be saved', async () => {
@@ -701,7 +704,7 @@ it.each(['content_filter', 'other'] as const)('interrupts %s even without a tool
     stopReason: reason === 'other' ? 'abnormal_end' : 'content_filtered',
   });
   expect(made.ctx.requests).toHaveLength(1);
-  expect(made.ctx.requests[0]!.tools).toBeUndefined();
+  expect(folderTools(made.ctx.requests[0]!)).toEqual([]);
 });
 
 describe('E8.1: revoked request data', () => {
@@ -807,8 +810,9 @@ describe('E8.1: revoked request data', () => {
     revoke = made.revoke;
     await made.send();
     const last = made.ctx.requests.at(-1)!;
-    expect(last.tools).toBeUndefined();
-    expect(last.messages.flatMap((m) => m.parts).every((part) => part.type === 'text')).toBe(true);
+    expect(folderTools(last)).toEqual([]);
+    // With the app's own tools on offer the pair stays a tool block, holding only the host's placeholder.
+    expect(last.messages.flatMap((m) => m.parts).flatMap((part) => (part.type === 'tool_call' ? [[part.name, part.arguments]] : []))).toEqual([['omitted_tool', '{}']]);
     expect(sent(last)).not.toContain('fs__read_file');
   });
   it('tracks a reply based only on the folder preamble', async () => {

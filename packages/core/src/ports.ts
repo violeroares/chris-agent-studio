@@ -56,6 +56,7 @@ export interface UnitOfWorkPort {
 }
 
 export interface ThreadCreatePortInput {
+  readonly autoTitle?: boolean;
   readonly title: string;
   readonly mode?: ThreadMode;
   readonly projectId?: string | null;
@@ -77,8 +78,11 @@ export interface ThreadStorePort {
   search(params: ThreadSearchPortParams): ThreadSummary[];
   get(threadId: string): ThreadSummary | null;
   rename(threadId: string, title: string): ThreadSummary;
-  delete(threadId: string): void;
+  delete(threadId: string, choices?: { readonly approvedMemories?: 'keep' | 'delete' | undefined }): void;
   touch(threadId: string, at?: number): void;
+  awaitsTitle(threadId: string): boolean;
+  organize(threadId: string, input: { readonly pinned?: boolean | undefined; readonly archived?: boolean | undefined }): ThreadSummary;
+  fork(threadId: string, input: { readonly messageId: string; readonly include: boolean; readonly title: string }): ThreadSummary;
 }
 
 export interface MessageAppendPortInput {
@@ -162,6 +166,15 @@ export interface CompactionStorePort {
   latest(threadId: string): CompactionDTO | null;
   /** Persists a compaction, superseding the previous one. */
   create(input: CompactionCreatePortInput): CompactionDTO;
+  /** What one request to the summarizer spent, whether or not a summary came of it. */
+  recordUsage?(threadId: string, usage: SummaryUsage): void;
+}
+
+/** null = the provider did not report it. */
+export interface SummaryUsage {
+  readonly inputTokens: number | null;
+  readonly outputTokens: number | null;
+  readonly exact: boolean;
 }
 
 /** Everything outside the history that shapes the context of a thread. */

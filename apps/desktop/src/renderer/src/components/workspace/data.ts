@@ -95,7 +95,7 @@ export const useContextPlan = (
   threadId: string | null,
   modelRef: ModelRef | null,
 ) =>
-  useRemote<{ plan: ContextPlanDTO; usage: ThreadUsageDTO }>(
+  useRemote<{ plan: ContextPlanDTO; usage: ThreadUsageDTO; compactionCount?: number | undefined }>(
     client,
     CONTEXT_GET_METHOD,
     threadId === null || modelRef === null ? null : { threadId, modelRef },

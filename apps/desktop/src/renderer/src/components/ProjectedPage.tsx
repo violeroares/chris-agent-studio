@@ -11,6 +11,7 @@ import { PluginsPage } from './projected/PluginsPage';
 import { ProjectsPage } from './projected/ProjectsPage';
 import { TasksPage } from './projected/TasksPage';
 import type { ToolsClient } from './tools/data';
+import type { WorkspaceClient } from './workspace/data';
 import type { DetailKind } from './projected/ui';
 
 type ProjectedRoute = Exclude<Route, 'inicio'>;
@@ -30,6 +31,9 @@ export interface ProjectedPageProps {
   readonly onOpenThread?: (threadId: string) => void;
   /** Project to show when the projects page opens. */
   readonly initialProjectId?: string | undefined;
+  readonly onOpenPermissions?: (projectId: string) => void;
+  /** Start a new conversation with this text already written. */
+  readonly onCreate?: (draft: string) => void;
   /** Open the agent creation dialog on arrival (global search action). */
   readonly startNewAgent?: boolean | undefined;
   readonly onNewConversation?: (projectId: string) => void;
@@ -52,15 +56,17 @@ export function ProjectedPage({
   initialProjectId,
   startNewAgent = false,
   onNewConversation = noop,
+  onOpenPermissions = noop,
+  onCreate = noop,
 }: ProjectedPageProps) {
   const body = () => {
     switch (route) {
       case 'projects':
         return (
-          <ProjectsPage initialProjectId={initialProjectId} client={client} navigate={navigate} onOpenThread={onOpenThread} onNewConversation={onNewConversation} />
+          <ProjectsPage initialProjectId={initialProjectId} client={client} navigate={navigate} onOpenThread={onOpenThread} onNewConversation={onNewConversation} onOpenPermissions={onOpenPermissions} />
         );
       case 'artifacts':
-        return <ArtifactsPage openSearch={openSearch} openViewer={() => openDetail('artifact')} />;
+        return <ArtifactsPage client={client as WorkspaceClient | null} openSearch={openSearch} onOpenThread={onOpenThread} onCreate={onCreate} />;
       case 'agents':
         return <AgentsPage client={client} startNew={startNewAgent} />;
       case 'tasks':
@@ -73,7 +79,7 @@ export function ProjectedPage({
       case 'memory':
         return <MemoryPage client={client} modelRef={modelRef} />;
       case 'approvals':
-        return <ApprovalsPage client={client as ToolsClient | null} openSettings={() => openSettings('security')} />;
+        return <ApprovalsPage initialProjectId={initialProjectId} client={client as ToolsClient | null} openSettings={() => openSettings('security')} />;
       case 'tools':
         return <ToolsPage client={client as ToolsClient | null} openSettings={() => openSettings('tools')} />;
       case 'usage':

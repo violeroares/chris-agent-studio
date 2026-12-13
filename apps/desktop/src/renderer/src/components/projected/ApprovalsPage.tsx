@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   CHECKPOINTS_CREATE_METHOD,
+  CHECKPOINTS_DELETE_METHOD,
+  CHECKPOINTS_FILES_METHOD,
   CHECKPOINTS_LIST_METHOD,
   CHECKPOINTS_RESTORE_METHOD,
   JOURNAL_LIST_METHOD,
@@ -9,38 +11,26 @@ import {
   PERMISSIONS_LIST_METHOD,
   PERMISSIONS_REVOKE_METHOD,
   PROJECTS_SET_FOLDER_ACCESS_METHOD,
+  checkpointsDeleteResultSchema,
+  checkpointsFilesResultSchema,
   checkpointsListResultSchema,
   checkpointsRestoreResultSchema,
   journalListResultSchema,
   permissionsListResultSchema,
   type ApprovalDTO,
   type CheckpointDTO,
+  type CheckpointFile,
   type ProjectDTO,
   type RestoreReport,
 } from '@cas/protocol';
-import { Icon, type IconName } from '../icons';
+import { Icon } from '../icons';
 import { SectionTabs } from '../SectionTabs';
 import { ApprovalCard, describePattern } from '../tools/ApprovalCard';
 import { localizeView } from '../tools/localize-view';
 import { useApprovals, type ToolsClient } from '../tools/data';
-import { errorText, useProjects, useRemote } from '../workspace/data';
-import { EmptyState, Note, ProjectedDialog, SelectSoon } from './ui';
-
-/** Rows of the permission matrix (prototype `.perm-grid`); the matrix stays a projection in R3. */
-const MATRIX: readonly (readonly [string, IconName])[] = [
-  ['v24_permRead', 'folder'],
-  ['v24_permWrite', 'folder'],
-  ['v24_permOutside', 'folder'],
-  ['v24_permCommands', 'terminal'],
-  ['v24_permInternet', 'globe'],
-  ['v24_permGitRead', 'branch'],
-  ['v24_permGitWrite', 'branch'],
-  ['v24_permDestructive', 'alert'],
-  ['v24_permBrowser', 'app'],
-  ['v24_permComputer', 'cursor'],
-  ['v24_permConnector', 'plug'],
-];
-const NA_OPTION = '—';
+import { errorText, useAgents, useProjects, useRemote } from '../workspace/data';
+import { PermissionSettings } from '../permissions/PermissionSettings';
+import { EmptyState, Note, ProjectedDialog } from './ui';
 
 const NO_PARAMS = {};
 const UNCERTAIN_PARAMS = { uncertainOnly: true, limit: 100 };
@@ -245,63 +235,82 @@ function Folders({ client, projects, reload }: { client: ToolsClient | null; pro
   );
 }
 
-function Matrix({ client }: { client: ToolsClient | null }) {
-  const { t } = useTranslation();
+function Matrix({ client, initialProjectId }: { client: ToolsClient | null; initialProjectId?: string | undefined }) {
   const projects = useProjects(client);
+  const agents = useAgents(client);
   return (
     <>
-      <p className="muted">{t('v24_matrixIntro')}</p>
-      <div className="table-scroll">
-        <div className="grid-table perm-grid" data-testid="permission-matrix">
-          <div className="hd">{t('v24_actionOrTool')}</div>
-          <div className="hd">{t('projectedGlobal')}</div>
-          <div className="hd">
-            <SelectSoon label="wsProject" value="wsProject" />
-          </div>
-          <div className="hd">
-            <SelectSoon label="wsAgent" value="wsAgent" />
-          </div>
-          {MATRIX.map(([name, icon]) => (
-            <div className="perm-row" key={name}>
-              <div>
-                <Icon name={icon} size="sm" />
-                {t(name)}
-              </div>
-              {['projectedGlobal', 'wsProject', 'wsAgent'].map((level) => (
-                <div key={level}>
-                  <select className="sel" aria-label={`${t(name)} · ${t(level)}`} disabled>
-                    <option>{NA_OPTION}</option>
-                  </select>
-                </div>
-              ))}
-            </div>
-          ))}
-        </div>
-      </div>
+      <PermissionSettings initialProjectId={initialProjectId} client={client} projects={projects.data?.projects ?? []} agents={agents.data?.agents ?? []} />
       <Folders client={client} projects={projects.data?.projects ?? []} reload={projects.reload} />
     </>
   );
 }
 
-function CheckpointRow({ checkpoint, onRestore }: { checkpoint: CheckpointDTO; onRestore: (checkpoint: CheckpointDTO) => void }) {
+function CheckpointRow({
+  client,
+  checkpoint,
+  onRestore,
+  onDelete,
+}: {
+  client: ToolsClient | null;
+  checkpoint: CheckpointDTO;
+  onRestore: (checkpoint: CheckpointDTO) => void;
+  onDelete: (checkpoint: CheckpointDTO) => void;
+}) {
   const { t } = useTranslation();
   const when = useWhen();
+  const [files, setFiles] = useState<CheckpointFile[] | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const missing = checkpoint.missingFiles ?? 0;
+  const date = when(checkpoint.createdAt);
+  const toggle = async () => {
+    setFailure(null);
+    if (files !== null) return setFiles(null);
+    if (client === null) return;
+    try {
+      setFiles(checkpointsFilesResultSchema.parse(await client.request(CHECKPOINTS_FILES_METHOD, { checkpointId: checkpoint.id })).files);
+    } catch (cause) {
+      setFailure(errorText(cause));
+    }
+  };
   return (
-    <div className="li cp-row" data-testid={`checkpoint-${checkpoint.id}`}>
-      <span className="tile">
-        <Icon name="history" />
-      </span>
-      <span className="grow">
-        <span className="t mono">{checkpoint.folderPath}</span>
-        <span className="s">
-          {when(checkpoint.createdAt)} · {checkpoint.reason} · {t('r3_checkpointFiles', { count: checkpoint.fileCount })}
+    <div data-testid={`checkpoint-${checkpoint.id}`}>
+      <div className="li cp-row">
+        <span className="tile">
+          <Icon name="history" />
         </span>
-      </span>
-      {!checkpoint.complete && <span className="tag warn">{t('r3_checkpointPartial')}</span>}
-      {checkpoint.restoredAt !== null && <span className="tag dash">{t('r3_checkpointRestored')}</span>}
-      <button type="button" className="btn sec sm" aria-label={t('r3_restoreNamed', { when: when(checkpoint.createdAt) })} onClick={() => onRestore(checkpoint)}>
-        {t('r3_restore')}
-      </button>
+        <span className="grow">
+          <span className="t mono">{checkpoint.folderPath}</span>
+          <span className="s">
+            {date} · {checkpoint.reason} · {t('r3_checkpointFiles', { count: checkpoint.fileCount })}
+          </span>
+        </span>
+        {!checkpoint.complete && <span className="tag warn">{t('r3_checkpointPartial')}</span>}
+        {missing > 0 && <span className="tag warn">{t('e11_checkpointMissing', { count: missing })}</span>}
+        {checkpoint.conversationDeleted === true && <span className="tag dash">{t('e11_conversationDeleted')}</span>}
+        {checkpoint.restoredAt !== null && <span className="tag dash">{t('r3_checkpointRestored')}</span>}
+        <button type="button" className="btn ghost sm" aria-expanded={files !== null} aria-label={t('e11_checkpointFilesNamed', { when: date })} onClick={() => void toggle()}>
+          {t('e11_checkpointShowFiles')}
+        </button>
+        <button type="button" className="btn sec sm" aria-label={t('r3_restoreNamed', { when: date })} onClick={() => onRestore(checkpoint)}>
+          {t('r3_restore')}
+        </button>
+        <button type="button" className="btn ghost sm" aria-label={t('e11_checkpointDeleteNamed', { when: date })} onClick={() => onDelete(checkpoint)}>
+          {t('e11_delete')}
+        </button>
+      </div>
+      {files !== null && (
+        <ul className="muted" data-testid={`checkpoint-files-${checkpoint.id}`}>
+          {files.map((file) => (
+            <li key={file.path}>
+              <span className="mono">{file.path}</span>
+              {!file.existed && ` — ${t('e11_fileWasNew')}`}
+              {file.missing && ` — ${t('e11_fileMissing')}`}
+            </li>
+          ))}
+        </ul>
+      )}
+      {failure !== null && <p className="note err" role="alert">{failure}</p>}
     </div>
   );
 }
@@ -347,6 +356,8 @@ function History({ client }: { client: ToolsClient | null }) {
   const checkpoints = useRemote(client, CHECKPOINTS_LIST_METHOD, CHECKPOINT_PARAMS, checkpointsListResultSchema);
   const [restoring, setRestoring] = useState<CheckpointDTO | null>(null);
   const [report, setReport] = useState<RestoreReport | null>(null);
+  const [deleting, setDeleting] = useState<CheckpointDTO | null>(null);
+  const [filesPending, setFilesPending] = useState(false);
   const decided = useMemo(() => (approvals ?? []).filter((approval) => approval.status !== 'pending'), [approvals]);
   return (
     <>
@@ -377,9 +388,29 @@ function History({ client }: { client: ToolsClient | null }) {
       {checkpoints.data !== undefined && checkpoints.data.checkpoints.length === 0 && <p className="muted">{t('r3_noCheckpoints')}</p>}
       <div className="list" data-testid="checkpoints-list">
         {checkpoints.data?.checkpoints.map((checkpoint) => (
-          <CheckpointRow key={checkpoint.id} checkpoint={checkpoint} onRestore={setRestoring} />
+          <CheckpointRow key={checkpoint.id} client={client} checkpoint={checkpoint} onRestore={setRestoring} onDelete={setDeleting} />
         ))}
       </div>
+      {filesPending && (
+        <p className="note" role="status">
+          {t('e11_checkpointFilesPending')}
+        </p>
+      )}
+      {deleting !== null && client !== null && (
+        <ProjectedDialog
+          title="e11_checkpointDeleteTitle"
+          submitLabel="e11_delete"
+          testId="dialog-checkpoint-delete"
+          onClose={() => setDeleting(null)}
+          onSubmit={async () => {
+            const result = checkpointsDeleteResultSchema.parse(await client.request(CHECKPOINTS_DELETE_METHOD, { checkpointId: deleting.id }));
+            setFilesPending(result.filesPending);
+            checkpoints.reload();
+          }}
+        >
+          <p>{t('e11_checkpointDeleteConfirm', { folder: deleting.folderPath })}</p>
+        </ProjectedDialog>
+      )}
       {report !== null && (
         <p className="note" role="status" data-testid="restore-report">
           {t('r3_restoreDone', { restored: report.restored.length, removed: report.removed.length, skipped: report.skipped.length, extras: report.extras.length })}
@@ -409,7 +440,16 @@ function History({ client }: { client: ToolsClient | null }) {
   );
 }
 
-export function ApprovalsPage({ client, openSettings }: { client: ToolsClient | null; openSettings: () => void }) {
+export function ApprovalsPage({
+  client,
+  openSettings,
+  initialProjectId,
+}: {
+  client: ToolsClient | null;
+  openSettings: () => void;
+  /** Opens the permissions tab with this project selected. */
+  initialProjectId?: string | undefined;
+}) {
   const { t } = useTranslation();
   const projects = useProjects(client);
   return (
@@ -420,22 +460,21 @@ export function ApprovalsPage({ client, openSettings }: { client: ToolsClient | 
           <p>{t('v24_approvalsIntro')}</p>
         </div>
         <div className="acts">
-          <span className="note">
-            <Icon name="shield" size="xs" />
-            {t('v24_permissionMode')}
-          </span>
           <button type="button" className="btn sec" onClick={openSettings}>
             <Icon name="sliders" size="sm" />
             {t('v24_adjust')}
           </button>
         </div>
       </header>
-      <SectionTabs items={['projectedPending', 'projectedRules', 'v24_matrixTab', 'projectedHistory']}>
+      <SectionTabs
+        items={['projectedPending', 'projectedRules', 'v24_matrixTab', 'projectedHistory']}
+        {...(initialProjectId === undefined ? {} : { initial: 'v24_matrixTab' })}
+      >
         {(tab) =>
           tab === 'projectedRules' ? (
             <Rules client={client} projects={projects.data?.projects ?? []} />
           ) : tab === 'v24_matrixTab' ? (
-            <Matrix client={client} />
+            <Matrix client={client} initialProjectId={initialProjectId} />
           ) : tab === 'projectedHistory' ? (
             <History client={client} />
           ) : (

@@ -114,3 +114,13 @@ describe('ContextPanel (code variant)', () => {
     }
   });
 });
+
+describe('ContextPanel (context inside Code, UX-07)', () => {
+  it('shows the context, not the files, when the context button asks for it', () => {
+    renderPanel({ variant: 'code', codeTabRequest: { tab: 'ctx', nonce: 1 }, hasConversation: true });
+    expect(screen.getByTestId('context-structure')).toBeTruthy();
+    expect(screen.queryByTestId('code-panel-files')).toBeNull();
+    fireEvent.click(screen.getByTestId('rp-code-tab-files'));
+    expect(screen.queryByTestId('rp-code-tab-ctx')).toBeNull();
+  });
+});

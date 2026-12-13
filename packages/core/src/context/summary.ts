@@ -50,13 +50,14 @@ export function parseSummary(raw: string): CompactionSummary {
   return narrativeOnly(text);
 }
 
-/** Decisions and constraints accumulate; the rest follows the newest summary. */
+/** Decisions, constraints and files accumulate; the rest follows the newest summary. */
 export function mergeSummaries(previous: CompactionSummary, next: CompactionSummary): CompactionSummary {
   const union = (a: readonly string[], b: readonly string[]) => [...new Set([...a, ...b])].slice(-MAX_ITEMS_PER_SECTION);
   return {
     ...next,
     decisions: union(previous.decisions, next.decisions),
     constraints: union(previous.constraints, next.constraints),
+    files: union(previous.files, next.files),
   };
 }
 

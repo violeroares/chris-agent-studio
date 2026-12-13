@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { PrivacyDeletePreview } from '@cas/protocol';
+
+export interface DeleteChoices {
+  readonly restorePoints: 'keep' | 'delete';
+  readonly approvedMemories: 'keep' | 'delete';
+}
 
 interface ConversationDialogProps {
   readonly action: 'rename' | 'delete';
@@ -7,11 +13,13 @@ interface ConversationDialogProps {
   readonly generating: boolean;
   /** Operations of the conversation whose result is unknown and not yet reviewed. */
   readonly uncertain?: number;
+  /** What deleting would leave behind, so it can be chosen. */
+  readonly preview?: PrivacyDeletePreview | undefined;
   readonly onClose: () => void;
-  readonly onSubmit: (title: string) => Promise<void>;
+  readonly onSubmit: (title: string, choices?: DeleteChoices) => Promise<void>;
 }
 
-export function ConversationDialog({ action, title, generating, uncertain = 0, onClose, onSubmit }: ConversationDialogProps) {
+export function ConversationDialog({ action, title, generating, uncertain = 0, preview, onClose, onSubmit }: ConversationDialogProps) {
   const { t } = useTranslation();
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -20,6 +28,8 @@ export function ConversationDialog({ action, title, generating, uncertain = 0, o
   const [value, setValue] = useState(title);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [points, setPoints] = useState(false);
+  const [memories, setMemories] = useState(false);
   const destructive = action === 'delete';
   const next = value.trim();
 
@@ -48,7 +58,9 @@ export function ConversationDialog({ action, title, generating, uncertain = 0, o
     setBusy(true);
     setFailed(false);
     try {
-      await onSubmit(next);
+      await (destructive
+        ? onSubmit(next, { restorePoints: points ? 'delete' : 'keep', approvedMemories: memories ? 'delete' : 'keep' })
+        : onSubmit(next));
       onClose();
     } catch {
       setFailed(true);
@@ -90,6 +102,20 @@ export function ConversationDialog({ action, title, generating, uncertain = 0, o
           {destructive && uncertain > 0 && (
             <p data-testid="conversation-delete-uncertain">{t('deleteUncertainNote', { count: uncertain })}</p>
           )}
+          {destructive && preview !== undefined && preview.restorePoints > 0 && (
+            <label className="check-row">
+              <input type="checkbox" data-testid="conversation-delete-points" checked={points} disabled={busy} onChange={(event) => setPoints(event.target.checked)} />
+              <span>{t('e11_alsoPoints', { count: preview.restorePoints })}</span>
+            </label>
+          )}
+          {destructive && preview !== undefined && preview.approvedMemories > 0 && (
+            <label className="check-row">
+              <input type="checkbox" data-testid="conversation-delete-memories" checked={memories} disabled={busy} onChange={(event) => setMemories(event.target.checked)} />
+              <span>{t('e11_alsoMemories', { count: preview.approvedMemories })}</span>
+            </label>
+          )}
+          {destructive && preview !== undefined && preview.forks > 0 && <p>{t('e11_forksNote', { count: preview.forks })}</p>}
+          {destructive && <p className="muted">{t('e11_deleteScope')}</p>}
           {failed && <p role="alert">{t(destructive ? 'conversationDeleteFailed' : 'conversationRenameFailed')}</p>}
         </div>
         <footer className="conversation-dialog-actions">

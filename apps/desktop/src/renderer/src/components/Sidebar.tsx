@@ -1,9 +1,12 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { ThreadSummary } from '@cas/protocol';
+import { displayName, EMPTY_PROFILE, type ProfileResult, type ThreadSummary } from '@cas/protocol';
+import { Avatar } from './Avatar';
 import { NAV_MAIN, NAV_MORE, type Mode, type Route } from '../routes';
 import type { SettingsCategoryId } from '../settingsCategories';
 import type { SidebarState } from '../sidebarState';
+import { ConversationList, type ThreadAction } from './ConversationList';
+import type { WorkspaceClient } from './workspace/data';
 import { Icon } from './icons';
 import { Menu, type MenuEntry } from './Menu';
 import { ModeSelector } from './ModeSelector';
@@ -37,6 +40,9 @@ interface SidebarProps {
   readonly pendingApprovals?: number;
   /** Threads blocked on a permission request (R3). */
   readonly awaitingThreadIds?: ReadonlySet<string>;
+  readonly client?: WorkspaceClient | null;
+  readonly profile?: ProfileResult;
+  readonly onThreadAction?: (thread: ThreadSummary, action: ThreadAction) => void;
 }
 
 /**
@@ -69,6 +75,9 @@ export function Sidebar({
   onOpenSearch,
   pendingApprovals = 0,
   awaitingThreadIds,
+  client = null,
+  onThreadAction,
+  profile = { profile: EMPTY_PROFILE, avatar: null },
 }: SidebarProps) {
   const { t } = useTranslation();
   const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
@@ -109,7 +118,7 @@ export function Sidebar({
 
   const profileEntries = useMemo<MenuEntry[]>(() => {
     const entries: MenuEntry[] = [
-      { kind: 'header', id: 'profile-head', label: `Chris · ${t('localWorkspace')}` },
+      { kind: 'header', id: 'profile-head', label: `${displayName(profile.profile) ?? t('profile_title')} · ${t('localWorkspace')}` },
       {
         kind: 'item',
         id: 'settings',
@@ -136,7 +145,7 @@ export function Sidebar({
       { id: 'profile-import', label: t('projectedImport'), icon: 'upload', disabled: true },
     );
     return entries;
-  }, [onOpenSettings, onOpenSettingsProviders, t]);
+  }, [onOpenSettings, onOpenSettingsProviders, profile.profile, t]);
 
   return (
     <nav
@@ -259,43 +268,15 @@ export function Sidebar({
           </button>
         )}
       </div>
-      <div className="sb-scroll" aria-label={t('conversations')}>
-        <div className="sb-sec">{t('conversations')}</div>
-        {threads !== null && threads.length === 0 && (
-          <p className="sb-empty muted">{t('noConversations')}</p>
-        )}
-        {(threads ?? []).map((thread) => (
-          <button
-            key={thread.id}
-            type="button"
-            className={`cv-item${thread.id === activeThreadId ? ' act' : ''}`}
-            data-testid={`thread-${thread.id}`}
-            aria-current={thread.id === activeThreadId ? 'true' : undefined}
-            title={thread.title}
-            onClick={() => onOpenThread(thread.id)}
-          >
-            <span className="cv-title">{thread.title}</span>
-            {awaitingThreadIds?.has(thread.id) === true && (
-              <span
-                className="dot warn"
-                role="status"
-                aria-label={t('r3_awaitingApproval')}
-                title={t('r3_awaitingApproval')}
-                data-testid={`thread-awaiting-${thread.id}`}
-              />
-            )}
-            {liveThreadIds.has(thread.id) && awaitingThreadIds?.has(thread.id) !== true && (
-              <span
-                className="dot run"
-                role="status"
-                aria-label={t('generatingAria')}
-                title={t('generatingLabel')}
-                data-testid={`thread-generating-${thread.id}`}
-              />
-            )}
-          </button>
-        ))}
-      </div>
+      <ConversationList
+        client={client}
+        threads={threads}
+        activeThreadId={activeThreadId}
+        liveThreadIds={liveThreadIds}
+        awaitingThreadIds={awaitingThreadIds}
+        onOpenThread={onOpenThread}
+        onThreadAction={onThreadAction}
+      />
       <div className="me">
         <button
           type="button"
@@ -312,11 +293,9 @@ export function Sidebar({
             setMoreAnchor(null);
           }}
         >
-          <span className="av" style={{ background: 'var(--acc)', color: 'var(--on-acc)' }}>
-            C
-          </span>
+          <Avatar profile={profile} />
           <span className="who-text">
-            <b>Chris</b>
+            <b>{displayName(profile.profile) ?? t('profile_title')}</b>
             <small className="muted">{t('localWorkspace')}</small>
           </span>
         </button>

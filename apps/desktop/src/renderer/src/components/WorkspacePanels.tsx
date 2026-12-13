@@ -6,8 +6,10 @@ import { Icon } from './icons';
 import { Illustration } from './Illustrations';
 import type { ModelRef } from '@cas/protocol';
 import { MEMORY_LIST_METHOD, contextCompactResultSchema, memoryListResultSchema } from '@cas/protocol';
+import { useToolCalls, type ToolsClient } from './tools/data';
+import { EnvironmentSection, ThresholdSelect, ToolsFold } from './workspace/context-sections';
 import { BudgetCard, formatTokens, Tokens, tokensToThreshold } from './workspace/budget';
-import { compactContext, useContextPlan, useContextRefresh, useRemote, useThreads, type WorkspaceClient } from './workspace/data';
+import { compactContext, useContextPlan, useContextRefresh, useProjects, useRemote, useThreads, type WorkspaceClient } from './workspace/data';
 import { NA, Soon, SoonIcon } from './projected/ui';
 import { RepositoryControls } from './WorkspaceControls';
 
@@ -203,7 +205,7 @@ function Checkpoints() {
   );
 }
 
-const CODE_VIEWS: Record<RpCodeTabId, () => React.JSX.Element> = {
+const CODE_VIEWS: Record<Exclude<RpCodeTabId, 'ctx'>, () => React.JSX.Element> = {
   files: Files,
   search: Search,
   git: Git,
@@ -213,7 +215,7 @@ const CODE_VIEWS: Record<RpCodeTabId, () => React.JSX.Element> = {
   ckpt: Checkpoints,
 };
 
-export function CodePanelBody({ tab }: { tab: RpCodeTabId }) {
+export function CodePanelBody({ tab }: { tab: Exclude<RpCodeTabId, 'ctx'> }) {
   const View = CODE_VIEWS[tab];
   return (
     <div className="code-view" data-testid={`code-panel-${tab}`}>
@@ -236,6 +238,7 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
   const usage = context.data?.usage;
   const remaining = context.data === undefined ? null : tokensToThreshold(context.data.plan);
   const projectId = useThreads(client).data?.threads.find((thread) => thread.id === threadId)?.projectId;
+  const project = useProjects(client).data?.projects.find((candidate) => candidate.id === projectId);
   // What the next request carries: approved global and project memories.
   const memories = useRemote(client, MEMORY_LIST_METHOD, { status: 'active' }, memoryListResultSchema).data?.memories.filter(
     (memory) => memory.scope === 'global' || memory.projectId === projectId,
@@ -271,7 +274,16 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
   }
   return (
     <div className="viewer" data-testid="context-structure">
+      <EnvironmentSection client={client} project={project} modelRef={modelRef} />
+      <h2 className="sec">{t('ctxp_context')}</h2>
       <BudgetCard flat plan={context.data?.plan} updatedAt={context.updatedAt} />
+      <h2 className="sec">{t('ctxp_compaction')}</h2>
+      <ThresholdSelect client={client} onChanged={context.reload} />
+      {context.data?.compactionCount !== undefined && (
+        <p className="ctx-meta" data-testid="context-compaction-count">
+          {t('ctxp_compactionCount', { count: context.data.compactionCount })}
+        </p>
+      )}
       <div className="row ctx-actions">
         <button
           type="button"
@@ -282,7 +294,6 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
           <Icon name="compress" size="xs" />
           {t(compacting ? 'r2_compacting' : 'projectedCompactNow')}
         </button>
-        <Soon label="v24_adjustBudget" kind="ghost" />
         {remaining !== null && (
           <span
             className="ctx-meta grow"
@@ -297,6 +308,11 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
       {outcome !== null && failure === null && <p className="note" role="status">{outcome}</p>}
       <h2 className="sec">{t('r2_cumulative')}</h2>
       <p className="ctx-meta">{t('r2_cumulativeNote')}</p>
+      {usage !== undefined && !usage.complete && (
+        <p className="ctx-meta" role="note" data-testid="context-usage-partial">
+          {t('r2_usagePartial')}
+        </p>
+      )}
       <div className="ctx-usage" data-testid="context-usage">
         {(
           [
@@ -311,9 +327,10 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
           <div className="kv" key={key}>
             <span className="k">{t(key)}</span>
             {value === null || value === undefined ? (
-              NA
+              usage?.complete === false ? t('r2_notReported') : NA
             ) : (
               <span>
+                {usage?.complete === false ? '≥ ' : ''}
                 {usage?.exact === false ? '≈ ' : ''}
                 <Tokens value={value} estimated={usage?.exact === false} />
               </span>
@@ -325,6 +342,7 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
           {NA}
         </div>
       </div>
+      {threadId !== null && <ToolsFold client={client} threadId={threadId} />}
       <details className="ctx-fold" data-testid="context-memories">
         <summary>
           <Icon name="chevR" size="xs" />
@@ -355,13 +373,38 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
 
 const METRICS = ['wsGpu', 'wsVram', 'wsRam', 'wsThroughput', 'wsRequests', 'wsLatency'] as const;
 
-export function BottomPanelBody({ tab }: { tab: BpTabId }) {
+/**
+ * The commands the agent ran in this conversation. There is no interactive
+ * terminal: what is shown is what the tool calls recorded (UX-09).
+ */
+function AgentCommands({ client, threadId }: { client: ToolsClient | null; threadId: string | null }) {
+  const { t } = useTranslation();
+  const commands = useToolCalls(client, threadId).filter((call) => call.toolName.startsWith('terminal__') && call.view !== null);
+  if (commands.length === 0) return <div className="term">{t('wsEmptyTerminal')}</div>;
+  return (
+    <>
+      <p className="note panel-text">{t('ctxp_agentCommands')}</p>
+      <div className="term" data-testid="agent-commands">
+        {commands.map((call) => (
+          <div key={call.id} data-status={call.status}>
+            <div>
+              › {call.view?.target} <span className="faint">{t(`r3_status_${call.status}`)}</span>
+            </div>
+            {call.resultText !== null && <pre className="term-out">{call.resultText}</pre>}
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+export function BottomPanelBody({ tab, client = null, threadId = null }: { tab: BpTabId; client?: ToolsClient | null; threadId?: string | null }) {
   const { t } = useTranslation();
   return (
     <div className="bp-view" data-testid={`bottom-panel-${tab}`}>
       {tab === 'terminal' && (
         <>
-          <div className="term">{t('wsEmptyTerminal')}</div>
+          <AgentCommands client={client} threadId={threadId} />
           <div className="term-in">
             <span aria-hidden="true">›</span>
             <input aria-label={t('wsCommand')} placeholder={t('wsCommand')} disabled spellCheck={false} />

@@ -93,14 +93,15 @@ h2.sec.first {
 
 /* ---------- Lists ---------- */
 .list {
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--line2);
 }
 .li {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 14px 8px;
-  border-bottom: 1px solid var(--line);
+  gap: 12px;
+  min-height: 46px;
+  padding: 8px;
+  border-bottom: 1px solid var(--line2);
   width: 100%;
   text-align: left;
   transition: background var(--t-fast);
@@ -114,7 +115,7 @@ button.li:hover:not([disabled]),
 }
 .li .t {
   display: block;
-  font-size: 14.5px;
+  font-size: 14px;
   font-weight: 500;
 }
 .li .s,
@@ -129,12 +130,11 @@ button.li:hover:not([disabled]),
 }
 .li .tile,
 .tile-lg {
-  width: 38px;
-  height: 38px;
+  width: 32px;
+  height: 32px;
   border-radius: var(--r-md);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  display: grid;
+  background: var(--side);
+    display: grid;
   place-items: center;
   color: var(--ink2);
   flex: none;
@@ -846,7 +846,7 @@ dialog.dlg::backdrop {
   border-radius: 0 var(--r-lg) var(--r-lg) 0;
 }
 .layer .n {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink2);
   margin-bottom: 4px;
 }
@@ -909,7 +909,7 @@ dialog.dlg::backdrop {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink2);
 }
 .cap .ic {
@@ -1001,6 +1001,9 @@ dialog.dlg::backdrop {
 }
 .perm-grid {
   grid-template-columns: minmax(180px, 1.4fr) repeat(3, minmax(120px, 1fr));
+}
+.perm-grid.effective {
+  grid-template-columns: minmax(180px, 1.4fr) repeat(4, minmax(110px, 1fr));
 }
 .data-table {
   width: 100%;
@@ -1508,7 +1511,8 @@ details.disclosure > summary::-webkit-details-marker {
   background: color-mix(in srgb, var(--acc) 55%, var(--info));
 }
 .budget-key.k5 {
-  background: var(--ok);
+  /* Reserved room is not used room: a lighter shade than the conversation. */
+  background: color-mix(in srgb, var(--acc) 35%, transparent);
 }
 .budget-key.k6 {
   background: var(--ink3);
@@ -1685,7 +1689,7 @@ button.art-it:disabled {
 .tray-menu-title {
   padding: 8px 10px 4px;
   color: var(--ink2);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
 }
 .tray-menu button {
@@ -1871,7 +1875,7 @@ button.art-it:disabled {
 }
 .ctx-rows thead th {
   color: var(--ink3);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 .ctx-rows th:first-child {
   text-align: left;
@@ -1896,7 +1900,7 @@ button.art-it:disabled {
 }
 .ctx-meta {
   margin: 6px 0 0;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink3);
 }
 .ctx-actions {
@@ -2027,4 +2031,546 @@ button.art-it:disabled {
 .proj-panel > .page {
   width: 100%;
   box-sizing: border-box;
+}
+
+/* V2.5 (UX-21): secondary actions of a row appear on hover and with keyboard focus; where there is
+ * no hover they stay visible. They remain focusable either way. */
+@media (hover: hover) {
+  .li > .ib {
+    opacity: 0;
+  }
+
+  .li:hover > .ib,
+  .li:focus-within > .ib {
+    opacity: 1;
+  }
+}
+
+/* V2.5 (UX-15): tall when the conversation is new, compact once it has started; it still grows. */
+.cmp:not(.compact) .cmp-input {
+  min-height: 88px;
+}
+.cmp.compact .cmp-input {
+  min-height: 40px;
+  padding-top: 12px;
+}
+.cmp.compact .cmp-bar {
+  padding: 2px 8px 6px;
+}
+
+/* V2.5 (UX-16): the ring opens its own figures. */
+.ctx-pop-root {
+  position: relative;
+  display: inline-flex;
+}
+.ctx-ring-btn {
+  border-radius: 50%;
+  display: inline-flex;
+}
+.ctx-pop {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  right: 0;
+  width: 300px;
+  z-index: 40;
+  background: var(--raise);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow);
+  padding: 12px 14px;
+  font-size: 13px;
+  text-align: left;
+}
+.ctx-pop dl {
+  margin: 8px 0;
+  display: grid;
+  gap: 3px;
+}
+.ctx-pop dl div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ctx-pop dt {
+  color: var(--ink2);
+}
+.ctx-pop dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* V2.5 (UX-24..30): the context panel is one surface with moderate titles and compact rows. */
+.viewer[data-testid='context-structure'] h2.sec {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 18px 0 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line2);
+}
+.viewer[data-testid='context-structure'] > .ctx-sec:first-child h2.sec {
+  border-top: 0;
+  padding-top: 0;
+  margin-top: 0;
+}
+.ctx-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+  font-size: 13px;
+}
+.ctx-line .ic {
+  color: var(--ink2);
+}
+.ctx-line .grow,
+.ctx-path {
+  flex: 1;
+  min-width: 0;
+}
+.ctx-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.ctx-rows,
+.ctx-usage {
+  font-variant-numeric: tabular-nums;
+}
+.ctx-rows .budget-key {
+  border-radius: 2px;
+}
+
+.perm-targets {
+  gap: var(--s6);
+  margin-bottom: var(--s3);
+}
+.perm-targets label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+/* V2.5 (UX-01): the whole project row is one control. */
+button.li-row {
+  width: 100%;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+button.li-row > .grow {
+  flex: 1;
+}
+
+.term-out {
+  margin: 2px 0 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink2);
+}
+
+/* V2.5 (E8): conversation rows with their menu, foldable sections and long messages. */
+.cv-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.cv-row .cv-item {
+  flex: 1;
+  min-width: 0;
+}
+.cv-more {
+  opacity: 0;
+  flex: none;
+}
+.cv-row:hover .cv-more,
+.cv-row:focus-within .cv-more {
+  opacity: 1;
+}
+@media (hover: none) {
+  .cv-more {
+    opacity: 1;
+  }
+}
+.sb-fold {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  font-family: inherit;
+}
+.sb-fold span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bubble-clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 8;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.bubble-more {
+  margin-top: 4px;
+  border: 0;
+  background: none;
+  padding: 0;
+  font-size: 12px;
+  color: var(--ink2);
+  cursor: pointer;
+}
+
+/* V2.5 (UX-08): repository view. */
+.git-row {
+  margin-top: 6px;
+  gap: 6px;
+}
+.git-row .grow {
+  min-width: 0;
+  flex: 1;
+}
+.git-file {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  border: 0;
+  background: none;
+  padding: 4px 0;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.git-file:hover {
+  background: var(--hover);
+}
+.git-code {
+  width: 18px;
+  flex: none;
+  color: var(--ink2);
+}
+.git-diff {
+  max-height: 320px;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: 12px;
+  margin: 2px 0 8px;
+  padding: 8px;
+  border: 1px solid var(--line2);
+  border-radius: var(--r-sm);
+}
+.git-diff .add {
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+}
+.git-diff .del {
+  background: color-mix(in srgb, var(--err) 14%, transparent);
+}
+
+.git-file {
+  padding: 4px 12px;
+}
+.git .ctx-line,
+.git-diff {
+  margin-left: 12px;
+  margin-right: 12px;
+}
+
+/* V2.5 (E10): profile. */
+img.av {
+  object-fit: cover;
+}
+.av.large {
+  width: 64px;
+  height: 64px;
+  font-size: 24px;
+}
+.profile-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 420px;
+}
+.profile-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+/* V2.5 (E11): queued messages. */
+.msg-queue {
+  list-style: none;
+  margin: 0 0 6px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 160px;
+  overflow-y: auto;
+}
+.msg-queue li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 13px;
+}
+.msg-queue .q-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* V2.5 (E11): work plan. */
+
+/* V2.5 (E12): artifacts library. */
+.art-new,
+.art-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+.art-tools .inp {
+  width: auto;
+}
+.art-tools input.inp {
+  flex: 1;
+  min-width: 180px;
+}
+.art-lib {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.art-lib.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+}
+.art-lib li {
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  min-width: 0;
+}
+.art-open {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  width: 100%;
+  padding: 12px 72px 12px 12px;
+  text-align: left;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.art-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.art-meta b {
+  overflow-wrap: anywhere;
+}
+.art-meta small,
+.art-preview {
+  color: var(--muted);
+}
+.art-preview {
+  font-size: 12px;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+.art-actions {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  opacity: 0;
+}
+.art-lib li:hover .art-actions,
+.art-lib li:focus-within .art-actions {
+  opacity: 1;
+}
+.art-code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+}
+
+/* E11.1: work plans in the timeline and their line by the composer. */
+.plan-card {
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--raise);
+  margin: 10px 0;
+  overflow: hidden;
+  font-size: 13px;
+  scroll-margin-top: 8px;
+}
+.plan-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.plan-head:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: -2px;
+}
+.plan-head b {
+  flex: 1;
+  min-width: 160px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.plan-count {
+  color: var(--ink2);
+}
+.plan-chip {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 10px;
+  font-size: 12px;
+}
+.plan-card[data-mood='awaiting'] .plan-chip,
+.plan-card[data-mood='unfinished'] .plan-chip,
+.plan-card[data-mood='closedPending'] .plan-chip {
+  border-color: var(--warn);
+}
+.plan-card[data-mood='failed'] .plan-chip {
+  border-color: var(--err);
+}
+.plan-bar {
+  height: 3px;
+  background: var(--line);
+}
+.plan-bar i {
+  display: block;
+  height: 100%;
+  background: var(--acc);
+}
+.plan-act,
+.plan-foot {
+  margin: 0;
+  padding: 8px 14px;
+  color: var(--ink2);
+  font-size: 12px;
+}
+.plan-foot {
+  border-top: 1px solid var(--line);
+}
+.plan-card ul {
+  list-style: none;
+  margin: 0;
+  padding: 6px 14px 10px;
+}
+.plan-task {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px 10px;
+  padding: 4px 0;
+}
+.plan-task.sub {
+  padding-left: 26px;
+}
+.plan-task > svg {
+  flex: none;
+  margin-top: 2px;
+}
+.plan-text {
+  flex: 1;
+  min-width: 140px;
+  overflow-wrap: anywhere;
+}
+.plan-text small {
+  display: block;
+  color: var(--ink2);
+  font-size: 12px;
+}
+.plan-label {
+  color: var(--ink2);
+  font-size: 12px;
+}
+.plan-task[data-status='completed'] .plan-text {
+  color: var(--ink2);
+}
+.plan-task[data-status='in_progress'] .plan-text,
+.plan-task[data-status='awaiting'] .plan-text {
+  font-weight: 600;
+}
+.plan-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  align-self: flex-start;
+  margin-bottom: 6px;
+  padding: 3px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.plan-mini-count {
+  white-space: nowrap;
+}
+.plan-mini-text {
+  color: var(--ink2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.plan-task[data-status='completed'] > svg,
+.plan-task[data-status='completed'] .plan-label {
+  color: var(--ok);
+}
+.plan-task[data-status='in_progress'] > svg,
+.plan-task[data-status='in_progress'] .plan-label,
+.plan-mini > svg:first-child {
+  color: var(--acc);
+}
+.plan-task[data-status='awaiting'] > svg,
+.plan-task[data-status='awaiting'] .plan-label,
+.plan-task[data-status='blocked'] > svg,
+.plan-task[data-status='blocked'] .plan-label {
+  color: var(--warn);
+}
+.plan-task[data-status='failed'] > svg,
+.plan-task[data-status='failed'] .plan-label {
+  color: var(--err);
 }

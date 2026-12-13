@@ -21,6 +21,16 @@ import {
   THREADS_CREATE_METHOD,
   threadsAssignResultSchema,
   THREADS_DELETE_METHOD,
+  PRIVACY_DELETE_PREVIEW_METHOD,
+  privacyDeletePreviewSchema,
+  type PrivacyDeletePreview,
+  THREADS_FORK_METHOD,
+  PROFILE_GET_METHOD,
+  profileResultSchema,
+  displayName,
+  EMPTY_PROFILE,
+  type ProfileResult,
+  THREADS_ORGANIZE_METHOD,
   JOURNAL_LIST_METHOD,
   journalListResultSchema,
   THREADS_LIST_METHOD,
@@ -49,12 +59,15 @@ import { APPEARANCE_PREFS_DEFAULTS, applyAppearance, stepZoom, type AppearancePr
 import { connectBridge } from './bridge';
 import { useProjects } from './components/workspace/data';
 import { BottomPanel } from './components/BottomPanel';
+import { clearQueue, reconcileQueues } from './components/message-queue';
 import { ChatView, type DraftAssignment } from './components/ChatView';
 import { ConnectionError } from './components/ConnectionError';
-import { ConversationDialog } from './components/ConversationDialog';
+import { ConversationDialog, type DeleteChoices } from './components/ConversationDialog';
 import { ContextPanel } from './components/ContextPanel';
 import type { DetailKind } from './components/projected/ui';
+import type { ThreadAction } from './components/ConversationList';
 import { ProjectedPage } from './components/ProjectedPage';
+import type { ToolsClient } from './components/tools/data';
 import { SearchModal, type SearchPhase } from './components/SearchModal';
 import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
@@ -100,6 +113,7 @@ interface InfoState {
   name: string;
   version: string;
   protocol: number;
+  development?: true | undefined;
 }
 
 const THEME_CYCLE: readonly ThemePreference[] = ['light', 'dark', 'auto'];
@@ -248,6 +262,7 @@ export function App() {
   const rpVisible = rpOpen && (rpDockable || rpFullscreen);
   const centerRef = useRef<HTMLDivElement | null>(null);
   const [conversationDialog, setConversationDialog] = useState<'rename' | 'delete' | null>(null);
+  const [deletePreview, setDeletePreview] = useState<(PrivacyDeletePreview & { threadId: string }) | undefined>(undefined);
   const [actionError, setActionError] = useState<string | null>(null);
   // Asked when deleting is offered: the warning must not disappear with the conversation.
   const [uncertainCount, setUncertainCount] = useState({ threadId: '', count: 0 });
@@ -515,6 +530,7 @@ export function App() {
       try {
         const list = await fetchThreads(client, '');
         if (!cancelled) {
+          reconcileQueues(list.map((thread) => thread.id));
           setAllThreads(list);
           setActionError(null);
         }
@@ -615,6 +631,7 @@ export function App() {
     let { thread } = threadsCreateResultSchema.parse(
       await client.request(THREADS_CREATE_METHOD, {
         title: i18n.t('newChat'),
+        autoTitle: true,
         mode,
         ...(projectId !== null ? { projectId } : {}),
         ...(agentId ? { agentId } : {}),
@@ -846,7 +863,7 @@ export function App() {
     };
   }, [client, searchModalOpen, searchModelRefs]);
 
-  const submitConversationAction = useCallback(async (title: string): Promise<void> => {
+  const submitConversationAction = useCallback(async (title: string, choices?: DeleteChoices): Promise<void> => {
     if (client === null || activeThread === null || conversationDialog === null) {
       throw new Error('Conversation action is unavailable');
     }
@@ -856,14 +873,29 @@ export function App() {
       );
     } else {
       threadsDeleteResultSchema.parse(
-        await client.request(THREADS_DELETE_METHOD, { threadId: activeThread.id }),
+        await client.request(THREADS_DELETE_METHOD, { threadId: activeThread.id, ...choices }),
       );
+      clearQueue(activeThread.id);
       setActiveThreadId(null);
       setNavHistory((current) => clearHistoryThread(current, activeThread.id));
     }
     setActionError(null);
     await refreshThreads();
   }, [activeThread, client, conversationDialog, refreshThreads]);
+
+  useEffect(() => {
+    if (client === null || conversationDialog !== 'delete' || activeThreadId === null) return undefined;
+    const previewed = activeThreadId;
+    void client.request(PRIVACY_DELETE_PREVIEW_METHOD, { threadId: previewed }).then(
+      (result) => {
+        const parsed = privacyDeletePreviewSchema.safeParse(result);
+        if (parsed.success) setDeletePreview({ threadId: previewed, ...parsed.data });
+      },
+      // Without it everything is kept, which is the default.
+      () => undefined,
+    );
+    return undefined;
+  }, [client, conversationDialog, activeThreadId]);
 
   useEffect(() => {
     if (client === null || conversationDialog !== 'delete' || activeThread === null) return undefined;
@@ -882,6 +914,87 @@ export function App() {
       setUncertainCount({ threadId: '', count: 0 });
     };
   }, [activeThread, client, conversationDialog]);
+
+  const [profile, setProfile] = useState<ProfileResult>({ profile: EMPTY_PROFILE, avatar: null });
+  useEffect(() => {
+    if (client === null) return;
+    // Without it the interface simply shows no name.
+    void client.request(PROFILE_GET_METHOD, {}).then(
+      (result) => {
+        const parsed = profileResultSchema.safeParse(result);
+        if (parsed.success) setProfile(parsed.data);
+      },
+      () => undefined,
+    );
+  }, [client]);
+
+  const [forkDraft, setForkDraft] = useState<{ threadId: string; text: string } | null>(null);
+
+  /** UX: the actions of a conversation, from its row in the sidebar. */
+  const runThreadAction = useCallback(
+    (thread: ThreadSummary, action: ThreadAction): void => {
+      if (client === null) return;
+      if (action.kind === 'rename' || action.kind === 'delete') {
+        // The dialogs act on the open conversation; deleting keeps its own confirmation.
+        openThread(thread.id);
+        setConversationDialog(action.kind);
+        return;
+      }
+      const flag = action.kind === 'move' ? {} : action.kind === 'pin' ? { pinned: action.value } : { archived: action.value };
+      const request =
+        action.kind === 'move'
+          ? client.request(THREADS_ASSIGN_METHOD, { threadId: thread.id, projectId: action.projectId })
+          : client.request(THREADS_ORGANIZE_METHOD, {
+              threadId: thread.id,
+              ...flag,
+            });
+      void request.then(
+        () => {
+          setActionError(null);
+          void refreshThreads();
+        },
+        (cause: unknown) => setActionError(cause instanceof Error ? cause.message : String(cause)),
+      );
+    },
+    [client, openThread, refreshThreads],
+  );
+
+  /** From the artifacts library: a new conversation with the request already started. */
+  const createFromLibrary = useCallback(
+    (text: string): void => {
+      if (client === null) return;
+      void (async () => {
+        const { thread } = threadsCreateResultSchema.parse(await client.request(THREADS_CREATE_METHOD, { title: i18n.t('newChat'), autoTitle: true }));
+        await refreshThreads();
+        setForkDraft({ threadId: thread.id, text });
+        openThread(thread.id);
+      })().catch((cause: unknown) => setActionError(cause instanceof Error ? cause.message : String(cause)));
+    },
+    [client, openThread, refreshThreads],
+  );
+
+  /** A new conversation from a message; the one it came from stays as it is. */
+  const forkConversation = useCallback(
+    (messageId: string, include: boolean, text: string): void => {
+      if (client === null || activeThread === null) return;
+      void (async () => {
+        const { thread } = threadsCreateResultSchema.parse(
+          await client.request(THREADS_FORK_METHOD, {
+            threadId: activeThread.id,
+            messageId,
+            include,
+            title: i18n.t('conv_forkTitle', { title: activeThread.title }).slice(0, 200),
+          }),
+        );
+        await refreshThreads();
+        advanceDraft();
+        setForkDraft({ threadId: thread.id, text });
+        setActiveThreadId(thread.id);
+        setNavHistory((current) => pushHistory(current, { route: 'inicio', threadId: thread.id }));
+      })().catch((cause: unknown) => setActionError(cause instanceof Error ? cause.message : String(cause)));
+    },
+    [activeThread, advanceDraft, client, refreshThreads],
+  );
 
   const sidebarState = resolveSidebarState(narrow, overlayOpen, sidebarCollapsed);
 
@@ -957,9 +1070,7 @@ export function App() {
       setRpDetail(null);
       setRpOpen(true);
       setRpExplicitCompact(!rpDockable);
-      if (target !== 'ctx') {
-        setCodeTabRequest((current) => ({ tab: target, nonce: (current?.nonce ?? 0) + 1 }));
-      }
+      setCodeTabRequest((current) => ({ tab: target, nonce: (current?.nonce ?? 0) + 1 }));
     },
     [rpDockable],
   );
@@ -996,6 +1107,15 @@ export function App() {
     searchRequestSeq.current += 1;
     setAgentDraftNonce(searchRequestSeq.current);
   }, [navigate]);
+
+  /** UX-02: the permissions of one project, not the list of pending approvals. */
+  const openProjectPermissions = useCallback(
+    (projectId: string): void => {
+      navigate('approvals');
+      setProjectRequest((current) => ({ id: projectId, nonce: (current?.nonce ?? 0) + 1 }));
+    },
+    [navigate],
+  );
 
   const openProjectFromSearch = useCallback(
     (projectId: string): void => {
@@ -1510,6 +1630,9 @@ export function App() {
           onOpenSearch={openSearchModal}
           pendingApprovals={pendingApprovals}
           awaitingThreadIds={awaitingThreadIds}
+          client={client}
+          profile={profile}
+          onThreadAction={runThreadAction}
         />
         <div
           className={`rz rz-v${resizing ? ' drag' : ''}`}
@@ -1528,6 +1651,7 @@ export function App() {
         />
         <div className="win-main">
           <TopBar
+            development={info?.development === true}
             mode={mode}
             onModeChange={changeMode}
             sidebarState={sidebarState}
@@ -1574,6 +1698,9 @@ export function App() {
                     onCreateThread={createThread}
                     settingsOpen={settingsOpen}
                     chatWidth={appearance.chatWidth}
+                    initialDraft={forkDraft !== null && forkDraft.threadId === activeThread?.id ? forkDraft.text : ''}
+                    onFork={forkConversation}
+                    greetingName={profile.profile.greeting ? displayName(profile.profile) : null}
                     modelRef={modelRef}
                     onModelRefChange={changeModelRef}
                     getLiveRun={getLiveRun}
@@ -1600,10 +1727,12 @@ export function App() {
                     openDetail={openDetail}
                     navigate={navigate}
                     openSettings={openSettings}
+                    onCreate={createFromLibrary}
                     openDiagnostics={openDiagnostics}
                     modelRef={modelRef}
                     onOpenThread={openThread}
                     onNewConversation={newProjectConversation}
+                    onOpenPermissions={openProjectPermissions}
                   />
                 )}
               </main>
@@ -1628,6 +1757,8 @@ export function App() {
                 onTabChange={setBpTab}
                 onToggleMax={toggleBpMax}
                 onClose={toggleBp}
+                client={client as ToolsClient | null}
+                threadId={activeThread?.id ?? null}
               />
             </div>
             <div
@@ -1666,6 +1797,8 @@ export function App() {
         )}
         {settingsOpen && (
           <SettingsModal
+            profile={profile}
+            onProfileChange={setProfile}
             themePreference={themePref}
             onThemeChange={changeTheme}
             appearance={appearance}
@@ -1698,6 +1831,7 @@ export function App() {
             title={activeThread.title}
             generating={conversationGenerating}
             uncertain={uncertainCount.threadId === activeThread.id ? uncertainCount.count : 0}
+            preview={deletePreview?.threadId === activeThread.id ? deletePreview : undefined}
             onClose={() => setConversationDialog(null)}
             onSubmit={submitConversationAction}
           />

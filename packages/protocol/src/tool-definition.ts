@@ -45,6 +45,8 @@ export interface OperationClassification {
   /** Files a checkpoint must capture before running (absolute, canonical). */
   readonly checkpoint: { readonly mode: 'none' } | { readonly mode: 'files'; readonly files: readonly string[] } | { readonly mode: 'folder' };
   readonly dataLeavesDevice: boolean;
+  /** Commands only: nothing in it reaches outside the working folder or names a sensitive file. */
+  readonly confined?: boolean;
 }
 
 export interface PreparedOperation {

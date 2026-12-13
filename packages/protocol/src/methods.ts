@@ -1,3 +1,21 @@
+import {
+  PERMISSIONS_GET_SETTINGS_METHOD,
+  PERMISSIONS_SET_SETTINGS_METHOD,
+  permissionsGetSettingsParamsSchema,
+  permissionsSetSettingsParamsSchema,
+} from './permissions';
+import {
+  PRIVACY_STATUS_METHOD,
+  PRIVACY_DELETE_PREVIEW_METHOD,
+  PRIVACY_CLEANUP_METHOD,
+  PRIVACY_DELETE_BACKUP_METHOD,
+  PRIVACY_CLEAR_REJECTIONS_METHOD,
+  privacyStatusParamsSchema,
+  privacyDeletePreviewParamsSchema,
+  privacyCleanupParamsSchema,
+  privacyDeleteBackupParamsSchema,
+  privacyClearRejectionsParamsSchema,
+} from './privacy';
 import { z } from 'zod';
 import { domainErrorDtoSchema } from './domain-errors';
 import { CAS_ERROR_CODES } from './errors';
@@ -41,9 +59,42 @@ import {
   threadsRenameParamsSchema,
   threadsSearchParamsSchema,
   threadsAssignParamsSchema,
+  threadsForkParamsSchema,
+  threadsOrganizeParamsSchema,
   threadSummarySchema,
 } from './threads';
 import { healthResultSchema } from './models';
+import {
+  ARTIFACTS_GET_METHOD,
+  ARTIFACTS_LIST_METHOD,
+  ARTIFACTS_PIN_METHOD,
+  ARTIFACTS_REMOVE_METHOD,
+  ARTIFACTS_SAVE_METHOD,
+  artifactIdParamsSchema,
+  artifactsListParamsSchema,
+  artifactsPinParamsSchema,
+  artifactsSaveParamsSchema,
+} from './artifacts';
+import { PLAN_LIST_METHOD, planListParamsSchema } from './plan';
+import {
+  PROFILE_GET_METHOD,
+  PROFILE_PICK_AVATAR_METHOD,
+  PROFILE_REMOVE_AVATAR_METHOD,
+  PROFILE_SET_METHOD,
+  profileGetParamsSchema,
+  profileSetParamsSchema,
+  userProfileSchema,
+} from './profile';
+import {
+  GIT_DIFF_METHOD,
+  GIT_STATUS_METHOD,
+  GIT_SWITCH_METHOD,
+  GIT_WORKTREE_METHOD,
+  gitDiffParamsSchema,
+  gitStatusParamsSchema,
+  gitSwitchParamsSchema,
+  gitWorktreeParamsSchema,
+} from './git';
 import {
   agentsCreateParamsSchema,
   agentsDeleteParamsSchema,
@@ -76,6 +127,8 @@ import {
   approvalsDecideParamsSchema,
   approvalsListParamsSchema,
   checkpointsCreateParamsSchema,
+  checkpointsDeleteParamsSchema,
+  checkpointsFilesParamsSchema,
   checkpointsListParamsSchema,
   checkpointsRestoreParamsSchema,
   journalListParamsSchema,
@@ -86,6 +139,8 @@ import {
   APPROVALS_DECIDE_METHOD,
   APPROVALS_LIST_METHOD,
   CHECKPOINTS_CREATE_METHOD,
+  CHECKPOINTS_DELETE_METHOD,
+  CHECKPOINTS_FILES_METHOD,
   CHECKPOINTS_LIST_METHOD,
   CHECKPOINTS_RESTORE_METHOD,
   JOURNAL_LIST_METHOD,
@@ -148,6 +203,8 @@ export const PROJECTS_PICK_FOLDER_METHOD = 'projects.pickFolder';
 export const PROJECTS_ADD_FOLDER_METHOD = 'projects.addFolder';
 export const PROJECTS_REMOVE_FOLDER_METHOD = 'projects.removeFolder';
 export const THREADS_ASSIGN_METHOD = 'threads.assign';
+export const THREADS_ORGANIZE_METHOD = 'threads.organize';
+export const THREADS_FORK_METHOD = 'threads.fork';
 export const MEMORY_LIST_METHOD = 'memory.list';
 export const MEMORY_CREATE_METHOD = 'memory.create';
 export const MEMORY_UPDATE_METHOD = 'memory.update';
@@ -168,6 +225,8 @@ export const appInfoResultSchema = z.object({
   name: z.string(),
   version: z.string(),
   protocol: z.number().int().positive(),
+  /** Present only in a development run, which keeps its own profile. */
+  development: z.literal(true).optional(),
 });
 
 export const settingsKeySchema = z.enum([
@@ -191,6 +250,10 @@ export const settingsKeySchema = z.enum([
   'selectedModel',
   // R2: user-wide instructions sent with every conversation.
   'globalInstructions',
+  // V2.5 (E10): who the person is; written through profile.set.
+  'userProfile',
+  // V2.5 (UX-16): share of the window at which compaction starts; only lower than the policy.
+  'compactionThreshold',
 ]);
 export type SettingsKey = z.infer<typeof settingsKeySchema>;
 
@@ -253,6 +316,8 @@ export const settingsValueSchemas = {
   sidebarCollapsed: sidebarCollapsedSchema,
   selectedModel: modelRefSchema,
   globalInstructions: instructionsSchema,
+  compactionThreshold: z.union([z.literal(50), z.literal(60), z.literal(70), z.literal(80)]),
+  userProfile: userProfileSchema,
 } as const;
 
 export const settingsValueSchema = z.union([
@@ -271,6 +336,8 @@ export const settingsValueSchema = z.union([
   settingsValueSchemas.sidebarCollapsed,
   settingsValueSchemas.selectedModel,
   settingsValueSchemas.globalInstructions,
+  settingsValueSchemas.compactionThreshold,
+  settingsValueSchemas.userProfile,
 ]);
 export type SettingsValue = z.infer<typeof settingsValueSchema>;
 
@@ -359,9 +426,25 @@ export {
   threadsRenameParamsSchema,
   threadsSearchParamsSchema,
   threadsAssignParamsSchema,
+  threadsForkParamsSchema,
+  threadsOrganizeParamsSchema,
 };
 
 export const METHOD_PARAMS_SCHEMAS = {
+  [PLAN_LIST_METHOD]: planListParamsSchema,
+  [ARTIFACTS_LIST_METHOD]: artifactsListParamsSchema,
+  [ARTIFACTS_GET_METHOD]: artifactIdParamsSchema,
+  [ARTIFACTS_SAVE_METHOD]: artifactsSaveParamsSchema,
+  [ARTIFACTS_PIN_METHOD]: artifactsPinParamsSchema,
+  [ARTIFACTS_REMOVE_METHOD]: artifactIdParamsSchema,
+  [PROFILE_GET_METHOD]: profileGetParamsSchema,
+  [PROFILE_SET_METHOD]: profileSetParamsSchema,
+  [PROFILE_PICK_AVATAR_METHOD]: profileGetParamsSchema,
+  [PROFILE_REMOVE_AVATAR_METHOD]: profileGetParamsSchema,
+  [GIT_STATUS_METHOD]: gitStatusParamsSchema,
+  [GIT_DIFF_METHOD]: gitDiffParamsSchema,
+  [GIT_SWITCH_METHOD]: gitSwitchParamsSchema,
+  [GIT_WORKTREE_METHOD]: gitWorktreeParamsSchema,
   [APP_INFO_METHOD]: appInfoParamsSchema,
   [SETTINGS_GET_METHOD]: settingsGetParamsSchema,
   [SETTINGS_SET_METHOD]: settingsSetParamsSchema,
@@ -371,6 +454,8 @@ export const METHOD_PARAMS_SCHEMAS = {
   [THREADS_GET_METHOD]: threadsGetParamsSchema,
   [THREADS_RENAME_METHOD]: threadsRenameParamsSchema,
   [THREADS_DELETE_METHOD]: threadsDeleteParamsSchema,
+  [THREADS_ORGANIZE_METHOD]: threadsOrganizeParamsSchema,
+  [THREADS_FORK_METHOD]: threadsForkParamsSchema,
   [MESSAGES_LIST_METHOD]: messagesListParamsSchema,
   [CHAT_SEND_METHOD]: chatSendParamsSchema,
   [RUN_CANCEL_METHOD]: runCancelParamsSchema,
@@ -416,12 +501,21 @@ export const METHOD_PARAMS_SCHEMAS = {
   [APPROVALS_DECIDE_METHOD]: approvalsDecideParamsSchema,
   [PERMISSIONS_LIST_METHOD]: permissionsListParamsSchema,
   [PERMISSIONS_REVOKE_METHOD]: permissionsRevokeParamsSchema,
+  [PERMISSIONS_GET_SETTINGS_METHOD]: permissionsGetSettingsParamsSchema,
+  [PERMISSIONS_SET_SETTINGS_METHOD]: permissionsSetSettingsParamsSchema,
   [JOURNAL_LIST_METHOD]: journalListParamsSchema,
   [JOURNAL_RESOLVE_METHOD]: journalResolveParamsSchema,
   [CHECKPOINTS_LIST_METHOD]: checkpointsListParamsSchema,
   [CHECKPOINTS_CREATE_METHOD]: checkpointsCreateParamsSchema,
   [CHECKPOINTS_RESTORE_METHOD]: checkpointsRestoreParamsSchema,
+  [CHECKPOINTS_DELETE_METHOD]: checkpointsDeleteParamsSchema,
+  [CHECKPOINTS_FILES_METHOD]: checkpointsFilesParamsSchema,
   [PROJECTS_SET_FOLDER_ACCESS_METHOD]: projectsSetFolderAccessParamsSchema,
+  [PRIVACY_STATUS_METHOD]: privacyStatusParamsSchema,
+  [PRIVACY_DELETE_PREVIEW_METHOD]: privacyDeletePreviewParamsSchema,
+  [PRIVACY_CLEANUP_METHOD]: privacyCleanupParamsSchema,
+  [PRIVACY_DELETE_BACKUP_METHOD]: privacyDeleteBackupParamsSchema,
+  [PRIVACY_CLEAR_REJECTIONS_METHOD]: privacyClearRejectionsParamsSchema,
 } as const satisfies Record<string, z.ZodType>;
 
 export type KnownMethod = keyof typeof METHOD_PARAMS_SCHEMAS;

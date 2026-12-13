@@ -167,6 +167,15 @@ function AgentDialog({
           />
           <span>{t('r3_agentToolTerminal')}</span>
         </label>
+        <label className="check-row">
+          <input
+            type="checkbox"
+            data-testid="agent-tool-planning"
+            checked={toolPolicy.planning}
+            onChange={(e) => setToolPolicy({ ...toolPolicy, planning: e.target.checked })}
+          />
+          <span>{t('e11_agentToolPlanning')}</span>
+        </label>
         <span className="hint">{t('r3_agentToolsHint')}</span>
       </fieldset>
     </ProjectedDialog>

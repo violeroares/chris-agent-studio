@@ -2,7 +2,8 @@ import { useRef, useState, type KeyboardEvent } from 'react';
 import type { ModelRef } from '@cas/protocol';
 import type { WorkspaceClient } from './workspace/data';
 import { useTranslation } from 'react-i18next';
-import { RP_CODE_TABS, type RpCodeTabId } from '../panels';
+import { RP_CODE_TABS, RP_CONTEXT_TAB, type RpCodeTabId } from '../panels';
+import { GitPanel } from './workspace/git-panel';
 import { Icon } from './icons';
 import { ArtifactHead, DETAIL_TITLES, DetailBody, type ArtifactView } from './projected/details';
 import type { DetailKind } from './projected/ui';
@@ -54,8 +55,20 @@ export function ContextPanel({
     setSeenRequest(codeTabRequest.nonce);
     setCodeTab(codeTabRequest.tab);
   }
+  // The context of the conversation: the whole panel outside Code, one tab in it (UX-07).
+  const context = (
+    <ContextBody
+      key={threadId}
+      hasConversation={hasConversation}
+      onOpenMemory={onOpenMemory}
+      client={open ? client : null}
+      threadId={threadId}
+      modelRef={modelRef}
+    />
+  );
   const [artifactView, setArtifactView] = useState<ArtifactView>('preview');
   const isCode = detail === null && variant === 'code';
+  const tabs = codeTab === 'ctx' ? [RP_CONTEXT_TAB, ...RP_CODE_TABS] : RP_CODE_TABS;
   const maxLabel = t(max ? 'restorePanel' : 'maximizePanel');
 
   const onTabsKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
@@ -63,15 +76,15 @@ export function ContextPanel({
       return;
     }
     event.preventDefault();
-    const index = RP_CODE_TABS.findIndex((item) => item.id === codeTab);
+    const index = tabs.findIndex((item) => item.id === codeTab);
     const next =
       event.key === 'Home'
         ? 0
         : event.key === 'End'
-          ? RP_CODE_TABS.length - 1
-          : (index + (event.key === 'ArrowRight' ? 1 : -1) + RP_CODE_TABS.length) %
-            RP_CODE_TABS.length;
-    const target = RP_CODE_TABS[next];
+          ? tabs.length - 1
+          : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) %
+            tabs.length;
+    const target = tabs[next];
     if (target === undefined) {
       return;
     }
@@ -124,7 +137,7 @@ export function ContextPanel({
             ref={tabsRef}
             onKeyDown={onTabsKeyDown}
           >
-            {RP_CODE_TABS.map((item) => (
+            {tabs.map((item) => (
               <button
                 key={item.id}
                 type="button"
@@ -149,17 +162,15 @@ export function ContextPanel({
       <div className="rp-body">
         {detail !== null ? (
           <DetailBody kind={detail} artifactView={artifactView} />
-        ) : isCode ? (
+        ) : isCode && (codeTab === 'git' || codeTab === 'diff') && client !== null && threadId !== null ? (
+          // One view of the repository serves both tabs: a change opens its diff in place.
+          <div className="code-view" data-testid={`code-panel-${codeTab}`}>
+            <GitPanel client={client} threadId={threadId} />
+          </div>
+        ) : isCode && codeTab !== 'ctx' ? (
           <CodePanelBody tab={codeTab} />
         ) : (
-          <ContextBody
-            key={threadId}
-            hasConversation={hasConversation}
-            onOpenMemory={onOpenMemory}
-            client={open ? client : null}
-            threadId={threadId}
-            modelRef={modelRef}
-          />
+          context
         )}
       </div>
     </aside>

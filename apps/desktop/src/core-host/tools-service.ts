@@ -1,25 +1,44 @@
 import { createHash } from 'node:crypto';
 import { rm } from 'node:fs/promises';
-import { ToolHost, type CheckpointPort, type ToolScope, type ToolScopePort, type LoggerPort, type ClockPort, type StudioEventBus } from '@cas/core';
+import { PlanService, ToolHost, effectivePermissions, wideningChanges, type CheckpointPort, type ToolScope, type ToolScopePort, type LoggerPort, type ClockPort, type StudioEventBus } from '@cas/core';
 import {
   APPROVALS_DECIDE_METHOD,
   APPROVALS_LIST_METHOD,
   CHECKPOINTS_CREATE_METHOD,
+  CHECKPOINTS_DELETE_METHOD,
+  CHECKPOINTS_FILES_METHOD,
   CHECKPOINTS_LIST_METHOD,
   CHECKPOINTS_RESTORE_METHOD,
   DEFAULT_AGENT_TOOL_POLICY,
   DomainError,
   JOURNAL_LIST_METHOD,
   JOURNAL_RESOLVE_METHOD,
+  PERMISSIONS_GET_SETTINGS_METHOD,
   PERMISSIONS_LIST_METHOD,
+  PERMISSIONS_SET_SETTINGS_METHOD,
+  permissionsGetSettingsParamsSchema,
+  permissionsSetSettingsParamsSchema,
+  type PermissionScope,
   PERMISSIONS_REVOKE_METHOD,
   PROJECTS_SET_FOLDER_ACCESS_METHOD,
+  PLAN_LIST_METHOD,
+  ARTIFACTS_GET_METHOD,
+  ARTIFACTS_LIST_METHOD,
+  ARTIFACTS_PIN_METHOD,
+  ARTIFACTS_REMOVE_METHOD,
+  ARTIFACTS_SAVE_METHOD,
+  artifactIdParamsSchema,
+  artifactsPinParamsSchema,
+  artifactsSaveParamsSchema,
+  planListParamsSchema,
   TOOLS_LIST_METHOD,
   TOOLS_STATUS_METHOD,
   TOOL_CALLS_LIST_METHOD,
   approvalsDecideParamsSchema,
   approvalsListParamsSchema,
   checkpointsCreateParamsSchema,
+  checkpointsDeleteParamsSchema,
+  checkpointsFilesParamsSchema,
   checkpointsListParamsSchema,
   checkpointsRestoreParamsSchema,
   journalListParamsSchema,
@@ -41,6 +60,9 @@ import {
   CheckpointRepository,
   JournalRepository,
   PermissionRuleRepository,
+  PermissionSettingsRepository,
+  PlanRepository,
+  ArtifactRepository,
   ProjectRepository,
   ThreadRepository,
   ToolCallRepository,
@@ -57,6 +79,13 @@ export const CHECKPOINT_RETENTION = 50;
 /** Native confirmation (main) before a folder gets write access: the renderer cannot raise it alone. */
 export type WriteAccessConfirmer = (info: { readonly projectName: string; readonly folderPath: string }) => Promise<boolean>;
 
+/** Native confirmation before a change that widens what agents may do (UX-06). */
+export type PermissionConfirmer = (info: {
+  readonly scope: PermissionScope;
+  readonly name: string;
+  readonly changes: readonly string[];
+}) => Promise<boolean>;
+
 export interface ToolsServiceOptions {
   readonly driver: SqlDriver;
   readonly bus: StudioEventBus;
@@ -67,6 +96,7 @@ export interface ToolsServiceOptions {
   /** Locations of the app itself that tools can never reach. */
   readonly protectedRoots: readonly string[];
   readonly confirmWriteAccess?: WriteAccessConfirmer;
+  readonly confirmPermissions?: PermissionConfirmer;
   readonly toolSupport: (modelRef: ModelRef) => Promise<ToolCallingSupport>;
 }
 
@@ -80,7 +110,20 @@ export function createToolsService(options: ToolsServiceOptions) {
   const toolCalls = new ToolCallRepository(driver);
   const approvals = new ApprovalRepository(driver);
   const journal = new JournalRepository(driver);
+  const plans = new PlanService(new PlanRepository(driver), { now: () => Date.now() }, () => newEntityId('pln'));
+  const artifacts = new ArtifactRepository(driver);
+  const found = (id: string) => {
+    const entry = artifacts.get(id);
+    if (entry === null) throw new DomainError('VALIDATION', 'that artifact no longer exists');
+    return entry;
+  };
   const ruleRepo = new PermissionRuleRepository(driver);
+  const settings = new PermissionSettingsRepository(driver);
+  const layersFor = (projectId: string | null, agentId: string | null) => ({
+    global: settings.get('global'),
+    project: projectId === null ? {} : settings.get('project', projectId),
+    agent: agentId === null ? {} : settings.get('agent', agentId),
+  });
   const checkpointRepo = new CheckpointRepository(driver);
   const snapshots = new CheckpointService(options.checkpointsDir);
   const supervisor = new ProcessSupervisor();
@@ -96,14 +139,31 @@ export function createToolsService(options: ToolsServiceOptions) {
         agentId: agent?.id ?? null,
         folders: (project?.folders ?? []).map<GrantedFolder>((folder) => ({ id: folder.id, path: folder.path, access: folder.access })),
         policy: agent?.toolPolicy ?? DEFAULT_AGENT_TOOL_POLICY,
+        permissions: layersFor(project?.id ?? null, agent?.id ?? null),
       };
     },
   };
 
+  /** Removes a point and its copies; what cannot be removed now stays recorded and is retried. */
+  async function removeFiles(id: string): Promise<boolean> {
+    try {
+      await snapshots.remove(id);
+      checkpointRepo.filesRemoved(id);
+      return true;
+    } catch {
+      options.logger?.log('warn', 'restore point files not removed yet', { checkpointId: id });
+      return false;
+    }
+  }
+
+  async function removeCheckpoint(id: string): Promise<boolean> {
+    checkpointRepo.release(id);
+    return removeFiles(id);
+  }
+
   function pruneCheckpoints(projectId: string | null): void {
     for (const id of checkpointRepo.olderThanNewest(projectId, CHECKPOINT_RETENTION)) {
-      checkpointRepo.delete(id);
-      void snapshots.remove(id).catch(() => undefined);
+      void removeCheckpoint(id);
     }
   }
 
@@ -155,6 +215,8 @@ export function createToolsService(options: ToolsServiceOptions) {
     approvals,
     journal,
     ruleStore: ruleRepo,
+    plans,
+    artifacts,
     checkpoints: checkpointPort,
     hash: { sha256Hex },
     bus: options.bus,
@@ -173,6 +235,7 @@ export function createToolsService(options: ToolsServiceOptions) {
     const cancelledApprovals = approvals.cancelAllPending();
     const recovered = toolCalls.recoverInterrupted();
     let reconciled = 0;
+    for (const id of checkpointRepo.pendingFileDeletions()) await removeFiles(id);
     for (const { entry, canonicalJson } of journal.uncertain()) {
       const tool = definitions.find((candidate) => candidate.name === entry.toolName);
       const call = toolCalls.get(entry.toolCallId);
@@ -237,6 +300,24 @@ export function createToolsService(options: ToolsServiceOptions) {
 
   function handlers(): Record<string, RequestHandler> {
     return {
+      // The user sees every plan whole; where each text was written stays in the host.
+      [PLAN_LIST_METHOD]: (params) => ({ plans: plans.list(planListParamsSchema.parse(params).threadId) }),
+      [ARTIFACTS_LIST_METHOD]: () => ({ artifacts: artifacts.list() }),
+      [ARTIFACTS_GET_METHOD]: (params) => found(artifactIdParamsSchema.parse(params).id),
+      [ARTIFACTS_SAVE_METHOD]: (params) => {
+        const { threadId, ...input } = artifactsSaveParamsSchema.parse(params);
+        if (threads.get(threadId) === null) throw new DomainError('VALIDATION', 'that conversation no longer exists');
+        return found(artifacts.save(threadId, input) ?? '');
+      },
+      [ARTIFACTS_PIN_METHOD]: (params) => {
+        const input = artifactsPinParamsSchema.parse(params);
+        artifacts.pin(input.id, input.pinned);
+        return found(input.id);
+      },
+      [ARTIFACTS_REMOVE_METHOD]: (params) => {
+        artifacts.remove(artifactIdParamsSchema.parse(params).id);
+        return {};
+      },
       [TOOLS_LIST_METHOD]: () => ({ tools: host.list() }),
       [TOOLS_STATUS_METHOD]: (params) => {
         const input = toolsStatusParamsSchema.parse(params ?? {});
@@ -268,6 +349,39 @@ export function createToolsService(options: ToolsServiceOptions) {
         }
         return { ok: true };
       },
+      [PERMISSIONS_GET_SETTINGS_METHOD]: (params) => {
+        const input = permissionsGetSettingsParamsSchema.parse(params ?? {});
+        const layers = layersFor(input.projectId ?? null, input.agentId ?? null);
+        return { ...layers, effective: effectivePermissions(layers) };
+      },
+      [PERMISSIONS_SET_SETTINGS_METHOD]: async (params) => {
+        const input = permissionsSetSettingsParamsSchema.parse(params ?? {});
+        if ((input.scope === 'global') !== (input.targetId === undefined)) {
+          throw new DomainError('VALIDATION', 'global settings have no target; project and agent settings need one');
+        }
+        const target =
+          input.scope === 'global' ? { name: '' } : input.scope === 'project' ? projects.get(input.targetId!) : agents.get(input.targetId!);
+        if (target === null) {
+          throw new DomainError('VALIDATION', `${input.scope} not found`);
+        }
+        const targetId = input.targetId ?? '';
+        const before = settings.get(input.scope, targetId);
+        const changes = wideningChanges(before, input.layer);
+        if (changes.length > 0) {
+          const confirmed =
+            options.confirmPermissions !== undefined &&
+            (await options.confirmPermissions({ scope: input.scope, name: target.name, changes }));
+          if (!confirmed) {
+            throw new DomainError('PERMISSION_DENIED', 'the change of permissions was not confirmed', { retryable: false });
+          }
+          // Compared again: what the user confirmed was a change from `before`.
+          if (JSON.stringify(settings.get(input.scope, targetId)) !== JSON.stringify(before)) {
+            throw new DomainError('VALIDATION', 'the permissions changed while the change waited; nothing was saved');
+          }
+        }
+        settings.set(input.scope, targetId, input.layer);
+        return { layer: input.layer };
+      },
       [JOURNAL_LIST_METHOD]: (params) => {
         const input = journalListParamsSchema.parse(params ?? {});
         return {
@@ -290,15 +404,41 @@ export function createToolsService(options: ToolsServiceOptions) {
         }
         return { entry: resolved };
       },
-      [CHECKPOINTS_LIST_METHOD]: (params) => {
+      [CHECKPOINTS_LIST_METHOD]: async (params) => {
         const input = checkpointsListParamsSchema.parse(params ?? {});
-        return {
-          checkpoints: checkpointRepo.list({
+        const points = checkpointRepo.list({
             ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
             ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
-          }),
+        });
+        const deleted = checkpointRepo.deletedConversations(points.flatMap((point) => (point.threadId === null ? [] : [point.threadId])));
+        return {
+          checkpoints: await Promise.all(
+            points.map(async (point) => ({
+              ...point,
+              conversationDeleted: point.threadId !== null && deleted.has(point.threadId),
+              // No manifest: none of what it claims to hold can be restored.
+              missingFiles: await snapshots.files(point.id).then(
+                (files) => files.filter((file) => file.missing).length,
+                () => Math.max(1, point.fileCount),
+              ),
+            })),
+          ),
         };
+      },
+      [CHECKPOINTS_FILES_METHOD]: async (params) => {
+        const input = checkpointsFilesParamsSchema.parse(params ?? {});
+        if (checkpointRepo.get(input.checkpointId) === null) {
+          throw new DomainError('VALIDATION', 'checkpoint not found');
+        }
+        return { files: await snapshots.files(input.checkpointId) };
+      },
+      [CHECKPOINTS_DELETE_METHOD]: async (params) => {
+        const input = checkpointsDeleteParamsSchema.parse(params ?? {});
+        if (checkpointRepo.get(input.checkpointId) === null) {
+          throw new DomainError('VALIDATION', 'checkpoint not found');
+        }
+        return { filesPending: !(await removeCheckpoint(input.checkpointId)) };
       },
       [CHECKPOINTS_CREATE_METHOD]: async (params) => {
         const input = checkpointsCreateParamsSchema.parse(params ?? {});
@@ -358,6 +498,11 @@ export function createToolsService(options: ToolsServiceOptions) {
     handlers,
     recover,
     checkpoints: checkpointRepo,
+    removeCheckpoint,
+    /** The points taken for a conversation, removed with their copies when the user asks. */
+    removeThreadCheckpoints: async (threadId: string): Promise<void> => {
+      for (const id of checkpointRepo.idsOfThread(threadId)) await removeCheckpoint(id);
+    },
     dispose: async (): Promise<void> => {
       try {
         host.dispose();

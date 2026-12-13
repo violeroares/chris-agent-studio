@@ -151,7 +151,7 @@ Path traversal y reparse points en Windows real (junction, symlink, mount point,
 Implementado y probado (`packages/tools`, `packages/core/src/tools`, `apps/desktop/src/core-host/tool-host-security.test.ts`, `tools-integration.test.ts`, `e2e/tools.test.ts`):
 
 - `PathGuard` (§5 pasos 1–5 y 7): rechazo de UNC, dispositivo, ADS, nombres reservados y caracteres de control; resolución final con `realpath`; comparación canonizada sin distinguir mayúsculas; no se sigue symlink/junction fuera de la raíz; hardlinks sospechosos para escritura; exclusiones fijas y ubicaciones internas de la app.
-- §6: `operationDigest`, `allow_once` de un solo uso con caducidad de 10 min, recomprobación del digest y de la política tras aprobar y antes de ejecutar; reglas con patrón explícito creadas solo por el Core Host; sin reglas para operaciones sensibles.
+- §6: `operationDigest`, `allow_once` de un solo uso con caducidad de 10 min, recomprobación del digest y de la política tras aprobar y antes de ejecutar; reglas con patrón explícito creadas solo por el Core Host; sin reglas para operaciones sensibles (en terminal, también las que nombran un archivo sensible, en cualquier modo); cada llamada queda limitada a las herramientas, carpetas y permisos de la petición que la produjo (ADR-093).
 - §7/§8: `ProcessSupervisor` con tiempo máximo, tope de salida (1 MB), concurrencia y cancelación del árbol lanzado por la app.
 - §10: diario de intención/resultado, reconciliación de N1 y recuperación al arrancar; N2 incierta nunca se repite.
 - Una carpeta asociada a un proyecto concede **solo lectura**; subir a escritura requiere confirmación nativa (ADR-063).

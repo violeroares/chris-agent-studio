@@ -16,6 +16,8 @@ export class NodeSqliteDriver implements SqlDriver {
     // better-sqlite3's 5000 ms default handler.
     this.db.exec('PRAGMA foreign_keys = ON');
     this.db.exec('PRAGMA journal_mode = WAL');
+    // Deleted content is overwritten in the pages it frees (E11.1a).
+    this.db.exec('PRAGMA secure_delete = ON');
     this.db.exec('PRAGMA busy_timeout = 5000');
   }
 

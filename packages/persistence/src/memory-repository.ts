@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from 'node:crypto';
 import {
   CasError,
   memoryContentSchema,
@@ -88,13 +89,51 @@ function toFtsQuery(text: string): string | null {
 }
 
 /** Rejections compare by content ignoring case and spacing; global memory has no scope id. */
-function rejectionKey(content: string): string {
+const HASHED = 'h1:';
+
+function normalized(content: string): string {
   return content.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
 /** Persists global and project memory, searchable with FTS5. */
 export class MemoryRepository {
   constructor(private readonly driver: SqlDriver) {}
+
+  /**
+   * A keyed hash: the rejected text is not stored. It is still derived from it (a short text can be
+   * guessed by whoever holds the profile), so it is listed as kept and can be emptied.
+   */
+  private rejectionKey(content: string): string {
+    return this.hash(normalized(content));
+  }
+
+  private hash(text: string): string {
+    this.driver.run("INSERT OR IGNORE INTO profile_keys (name, value) VALUES ('rejections', ?)", [randomBytes(32).toString('hex')]);
+    const key = this.driver.get<{ value: string }>("SELECT value FROM profile_keys WHERE name = 'rejections'")!.value;
+    return HASHED + createHmac('sha256', key).update(text).digest('hex');
+  }
+
+  /** Rejections an earlier version stored as text. */
+  hashStoredRejections(): void {
+    const rows = this.driver.all<{ rowid: number; content_key: string }>(
+      'SELECT rowid, content_key FROM memory_rejections WHERE content_key NOT LIKE ?',
+      [`${HASHED}%`],
+    );
+    if (rows.length === 0) return;
+    withTransaction(this.driver, () => {
+      for (const row of rows) {
+        this.driver.run('UPDATE OR REPLACE memory_rejections SET content_key = ? WHERE rowid = ?', [this.hash(row.content_key), row.rowid]);
+      }
+    });
+  }
+
+  countRejections(): number {
+    return this.driver.get<{ n: number }>('SELECT COUNT(*) AS n FROM memory_rejections')?.n ?? 0;
+  }
+
+  clearRejections(): void {
+    this.driver.run('DELETE FROM memory_rejections');
+  }
 
   list(filter: MemoryListFilter = {}): MemoryDTO[] {
     const where: string[] = [];
@@ -176,12 +215,12 @@ export class MemoryRepository {
         ...record,
       ],
     );
-    if ((input.source ?? 'user') === 'user') {
+    if ((input.source ?? 'user') === 'user' && this.countRejections() > 0) {
       // Explicitly adding the information lifts an earlier rejection of it.
       this.driver.run('DELETE FROM memory_rejections WHERE scope = ? AND scope_id = ? AND content_key = ?', [
         input.scope,
         input.projectId ?? '',
-        rejectionKey(input.content),
+        this.rejectionKey(input.content),
       ]);
     }
     return this.require(id);
@@ -195,8 +234,8 @@ export class MemoryRepository {
     }
     withTransaction(this.driver, () => {
       this.driver.run(
-        `INSERT OR IGNORE INTO memory_rejections (scope, scope_id, content_key, rejected_at) VALUES (?, ?, ?, ?)`,
-        [memory.scope, memory.projectId ?? '', rejectionKey(memory.content), Date.now()],
+        `INSERT OR IGNORE INTO memory_rejections (scope, scope_id, content_key, rejected_at, source_thread_id) VALUES (?, ?, ?, ?, ?)`,
+        [memory.scope, memory.projectId ?? '', this.rejectionKey(memory.content), Date.now(), memory.sourceThreadId],
       );
       this.driver.run('DELETE FROM memories WHERE id = ?', [memoryId]);
     });
@@ -206,7 +245,7 @@ export class MemoryRepository {
     return (
       this.driver.get(
         'SELECT 1 AS found FROM memory_rejections WHERE scope = ? AND scope_id = ? AND content_key = ?',
-        [scope, projectId ?? '', rejectionKey(content)],
+        [scope, projectId ?? '', this.rejectionKey(content)],
       ) !== undefined
     );
   }
