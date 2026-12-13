@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
-import { APPROVALS_DECIDE_METHOD, approvalsDecideResultSchema, type ApprovalDecision, type ApprovalDTO } from '@cas/protocol';
+import { APPROVALS_CONTENT_METHOD, approvalsContentResultSchema, APPROVALS_DECIDE_METHOD, approvalsDecideResultSchema, type ApprovalDecision, type ApprovalDTO } from '@cas/protocol';
 import { localizeView } from './localize-view';
 import { Icon } from '../icons';
 import { errorText } from '../workspace/data';
@@ -36,6 +36,16 @@ export function ApprovalCard({
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const pending = approval.status === 'pending';
+  const [whole, setWhole] = useState<string | null>(null);
+  const showWhole = async () => {
+    setFailure(null);
+    try {
+      const { content } = approvalsContentResultSchema.parse(await client.request(APPROVALS_CONTENT_METHOD, { approvalId: approval.id }));
+      setWhole(content ?? t('r3_fullGone'));
+    } catch (cause) {
+      setFailure(errorText(cause));
+    }
+  };
   const canRule = approval.rule !== null && approval.projectId !== null;
 
   const decide = async (decision: ApprovalDecision) => {
@@ -92,6 +102,19 @@ export function ApprovalCard({
           <summary>{t('r3_approvalPreview')}</summary>
           <pre className="tool-result mono">{view.preview}</pre>
         </details>
+      )}
+      {pending && approval.view.previewTruncated === true && (
+        <div className="tool-full">
+          {whole === null ? (
+            <button type="button" className="btn" data-testid="approval-full" onClick={() => void showWhole()}>
+              {t('r3_fullShow')}
+            </button>
+          ) : (
+            <pre className="tool-result mono tool-full-text" data-testid="approval-full-text" tabIndex={0}>
+              {whole}
+            </pre>
+          )}
+        </div>
       )}
       {view.warnings.length > 0 && (
         <ul className="warn-list">

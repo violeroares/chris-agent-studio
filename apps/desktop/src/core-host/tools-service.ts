@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { PlanService, ToolHost, effectivePermissions, wideningChanges, type CheckpointPort, type ToolScope, type ToolScopePort, type LoggerPort, type ClockPort, type StudioEventBus } from '@cas/core';
 import {
+  APPROVALS_CONTENT_METHOD,
   APPROVALS_DECIDE_METHOD,
+  approvalsContentParamsSchema,
   APPROVALS_LIST_METHOD,
   CHECKPOINTS_CREATE_METHOD,
   CHECKPOINTS_DELETE_METHOD,
@@ -344,6 +346,7 @@ export function createToolsService(options: ToolsServiceOptions) {
           }),
         };
       },
+      [APPROVALS_CONTENT_METHOD]: (params) => ({ content: host.approvalContent(approvalsContentParamsSchema.parse(params ?? {}).approvalId) }),
       [APPROVALS_DECIDE_METHOD]: (params) => {
         const input = approvalsDecideParamsSchema.parse(params ?? {});
         return { approval: host.decideApproval(input.approvalId, input.decision) };

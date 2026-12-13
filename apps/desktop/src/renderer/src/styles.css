@@ -4212,3 +4212,9 @@ html[data-motion='reduced'] .dot.run {
 .suggestions { display: flex; flex-wrap: wrap; gap: 6px; }
 .suggestion { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; height: 28px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--surface); color: var(--ink2); font-size: var(--fs-meta); }
 .suggestion:hover { background: var(--hover); color: var(--ink); }
+
+/* The whole change of an approval: its own scroll, so the decision stays at hand. */
+.tool-full-text {
+  max-height: 50vh;
+  overflow: auto;
+}

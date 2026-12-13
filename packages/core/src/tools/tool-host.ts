@@ -258,6 +258,8 @@ export class ToolHost {
   private readonly plans: PlanService | null;
   private readonly artifacts: ArtifactSinkPort | null;
   private readonly waiters = new Map<string, Waiter>();
+  /** Whole changes of the waiting approvals whose view is cut. */
+  private readonly fullChanges = new Map<string, string>();
   /** The allow rules the user made from approvals. */
   readonly rules: {
     list(projectId?: string): PermissionRuleDTO[];
@@ -349,6 +351,11 @@ export class ToolHost {
     return summary === null
       ? null
       : `[Note from the app, not from the user: there is an active work ${summary}. Read it with ${toWireToolName(PLAN_GET_TOOL)} before going on with it.]`;
+  }
+
+  /** The whole change of a waiting approval whose view is cut; null otherwise. */
+  approvalContent(approvalId: string): string | null {
+    return this.fullChanges.get(approvalId) ?? null;
   }
 
   // ------------------------------------------------------------------ invoke
@@ -1097,6 +1104,7 @@ export class ToolHost {
       expiresAt: now + this.ttlMs,
     }));
     this.update(input.toolCallId, { status: 'pending_approval', approvalId: approval.id });
+    if (prepared.fullPreview !== undefined) this.fullChanges.set(approval.id, prepared.fullPreview);
     this.bus.emit('approval.requested', approval);
 
     await new Promise<void>((resolve) => {
@@ -1107,6 +1115,7 @@ export class ToolHost {
         }
         params.signal.removeEventListener('abort', onAbort);
         this.waiters.delete(approval.id);
+        this.fullChanges.delete(approval.id);
         resolve();
       };
       const onAbort = (): void => {

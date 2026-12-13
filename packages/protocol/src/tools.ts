@@ -90,6 +90,8 @@ export const operationViewSchema = z.object({
   cwd: z.string().max(2_000).nullable(),
   lines: z.array(z.object({ label: z.string().max(80), value: z.string().max(2_000) })).max(24),
   preview: z.string().max(8_000).nullable(),
+  /** The preview leaves something out; while the approval waits, the whole change can be asked for. */
+  previewTruncated: z.boolean().optional(),
   warnings: z.array(operationWarningSchema).max(16),
 });
 export type OperationView = z.infer<typeof operationViewSchema>;
@@ -256,6 +258,10 @@ export const TOOLS_STATUS_METHOD = 'tools.status';
 export const TOOL_CALLS_LIST_METHOD = 'toolCalls.list';
 export const APPROVALS_LIST_METHOD = 'approvals.list';
 export const APPROVALS_DECIDE_METHOD = 'approvals.decide';
+export const APPROVALS_CONTENT_METHOD = 'approvals.content';
+export const approvalsContentParamsSchema = z.object({ approvalId: entityIdSchema }).strict();
+/** Null once the approval no longer waits. */
+export const approvalsContentResultSchema = z.object({ content: z.string().nullable() });
 export const PERMISSIONS_LIST_METHOD = 'permissions.list';
 export const PERMISSIONS_REVOKE_METHOD = 'permissions.revoke';
 export const JOURNAL_LIST_METHOD = 'journal.list';

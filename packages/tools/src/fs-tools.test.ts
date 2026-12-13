@@ -370,3 +370,23 @@ describe('isolation', () => {
     mkdirSync(join(sb.root, 'keep'), { recursive: true });
   });
 });
+
+describe('the whole change behind a cut approval', () => {
+  it('is there for an edit and a write that do not fit, and only then', async () => {
+    const tool = (name: string) => tools[name] as ToolDefinition;
+    const old = 'o'.repeat(20_000);
+    sb.write('w.txt', old);
+    const edit = await tool('fs.edit').prepare({ path: 'w.txt', oldText: old, newText: `n\nEND-OF-EDIT`, expectedSha256: sha256Hex(old) }, sb.context());
+    expect(edit.view.previewTruncated).toBe(true);
+    expect(edit.fullPreview).toContain(old);
+    expect(edit.fullPreview).toContain('+ END-OF-EDIT');
+    const content = `${'line\n'.repeat(60)}END-OF-FILE`;
+    const write = await tool('fs.write_file').prepare({ path: 'n.txt', content }, sb.context());
+    expect(write.view.previewTruncated).toBe(true);
+    expect(write.view.preview).not.toContain('END-OF-FILE');
+    expect(write.fullPreview).toBe(content);
+    const small = await tool('fs.write_file').prepare({ path: 's.txt', content: 'x' }, sb.context());
+    expect(small.fullPreview).toBeUndefined();
+    expect(small.view.previewTruncated).toBeUndefined();
+  });
+});

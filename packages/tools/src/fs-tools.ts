@@ -556,8 +556,10 @@ export function createWriteTool(options: FileToolsOptions): ToolDefinition {
             ...(resolved.missingDirs.length > 0 ? [{ label: 'new folders', value: String(resolved.missingDirs.length) }] : []),
           ],
           preview: previewOf(args.content),
+          ...(previewOf(args.content) === args.content ? {} : { previewTruncated: true }),
           warnings,
         }),
+        fullPreview: previewOf(args.content) === args.content ? undefined : args.content,
         classification: writeClassification(resolved),
         handle: { resolved, data, existingSha, newSha },
       };
@@ -606,6 +608,8 @@ interface Applied {
   readonly text: string;
   readonly replacements: number;
   readonly preview: string;
+  /** The same, whole; null when the preview already is. */
+  readonly whole: string | null;
   /** An insertion next to its own anchor that is already there: applying it again would double it. */
   readonly effectPresent: boolean;
 }
@@ -645,6 +649,7 @@ function replace(
     replacements: change.replaceAll === true ? occurrences : 1,
     // Each side has its own room, so a long old text never pushes the new one out of view.
     preview: `${side(oldText, '- ', room)}\n${side(newText, '+ ', room)}`,
+    whole: ((full) => (full.length > 2 * room + 1 ? full : null))(`${side(oldText, '- ', Infinity)}\n${side(newText, '+ ', Infinity)}`),
     // Every `oldText` already sits inside a `newText`.
     effectPresent:
       newText.includes(oldText) && newText !== oldText && text.includes(newText) && occurrences === countOccurrences(text, newText) * countOccurrences(newText, oldText),
@@ -725,8 +730,10 @@ export function createEditTool(options: FileToolsOptions): ToolDefinition {
             { label: 'diff', value: lineCounts(text, updated) },
           ],
           preview,
+          ...(applied.some((done) => done.whole !== null) ? { previewTruncated: true } : {}),
           warnings: warningsFor(resolved, ['overwrites_existing']),
         }),
+        fullPreview: applied.some((done) => done.whole !== null) ? applied.map((done) => done.whole ?? done.preview).join('\n\n') : undefined,
         classification: {
           ...writeClassification(resolved),
           effectPresent: applied.some((done) => done.effectPresent),

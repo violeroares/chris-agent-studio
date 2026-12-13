@@ -64,6 +64,8 @@ export interface PreparedOperation {
   readonly canonical: { readonly [key: string]: JsonValue };
   readonly view: OperationView;
   readonly classification: OperationClassification;
+  /** The whole change, only when the view had to cut it. Shown to the person, never stored. */
+  readonly fullPreview?: string | undefined;
   /** Opaque to the host; handed back to `execute`. */
   readonly handle: unknown;
 }

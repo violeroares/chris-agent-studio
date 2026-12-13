@@ -128,6 +128,7 @@ import {
   projectDocsUpdateParamsSchema,
 } from './project-docs';
 import {
+  approvalsContentParamsSchema,
   approvalsDecideParamsSchema,
   approvalsListParamsSchema,
   checkpointsCreateParamsSchema,
@@ -141,6 +142,7 @@ import {
   permissionsRevokeParamsSchema,
   projectsSetFolderAccessParamsSchema,
   projectsSetFolderTrustParamsSchema,
+  APPROVALS_CONTENT_METHOD,
   APPROVALS_DECIDE_METHOD,
   APPROVALS_LIST_METHOD,
   CHECKPOINTS_CREATE_METHOD,
@@ -545,6 +547,7 @@ export const METHOD_PARAMS_SCHEMAS = {
   [TOOLS_STATUS_METHOD]: toolsStatusParamsSchema,
   [TOOL_CALLS_LIST_METHOD]: toolCallsListParamsSchema,
   [APPROVALS_LIST_METHOD]: approvalsListParamsSchema,
+  [APPROVALS_CONTENT_METHOD]: approvalsContentParamsSchema,
   [APPROVALS_DECIDE_METHOD]: approvalsDecideParamsSchema,
   [PERMISSIONS_LIST_METHOD]: permissionsListParamsSchema,
   [PERMISSIONS_REVOKE_METHOD]: permissionsRevokeParamsSchema,
