@@ -1746,6 +1746,9 @@ describe('where the work plan is drawn', () => {
     });
     renderChat(client, { modelRef: MODEL_REF });
     await loadChat();
+    // Put away until asked for; then it is where it was finished.
+    expect(screen.queryByTestId('plan-card-1')).toBeNull();
+    fireEvent.click(screen.getByTestId('plan-ended').querySelector('button')!);
     const finished = await card();
     expect(follows(finished, screen.getByTestId(`msg-msg_${'0'.repeat(25)}3`))).toBe(true);
     expect(screen.getByTestId(`msg-${MSG_ASSISTANT}`).contains(finished)).toBe(true);
@@ -1762,15 +1765,14 @@ describe('where the work plan is drawn', () => {
     // The plan of the run that answers: it stays open at the end while it goes on.
     client.emit('plan.updated', { threadId: THREAD_ID, plan: plan({ version: 2, lastRunId: RUN_ID, tasks: done }) });
     await waitFor(() => expect(screen.getByTestId('plan-card-1').querySelector('.plan-head')!.getAttribute('aria-expanded')).toBe('true'));
-    // The run finishes well with every task done: the card folds itself.
+    // The run finishes well with every task done: the card goes away by itself.
     client.emit('run.completed', { runId: RUN_ID, threadId: THREAD_ID, status: 'completed', assistantMessageId: null, usage: null, durationMs: 10 });
-    await waitFor(() => expect(screen.getByTestId('plan-card-1').querySelector('.plan-head')!.getAttribute('aria-expanded')).toBe('false'));
-    // It is hidden from the end of the conversation, not deleted: the discreet option brings it back.
-    // (The card itself stays in the history; the view stops following it.)
+    await waitFor(() => expect(screen.queryByTestId('plan-card-1')).toBeNull());
+    // It is put away, not deleted: the discreet option brings it back.
     await waitFor(() => expect(screen.queryByTestId('plan-ended')).toBeTruthy());
     const hide = screen.getByTestId('plan-ended');
     expect(follows(screen.getByTestId('chat-scroll').querySelector('.chat-messages')!, hide)).toBe(true);
-    // The option brings the card back to the end of the conversation. The
+    // The option brings the card back to the run that finished it. The
     // automatic fold still holds: the person decides the fold from here.
     fireEvent.click(hide.querySelector('button')!);
     await waitFor(() => expect(screen.queryByTestId('plan-ended')).toBeNull());

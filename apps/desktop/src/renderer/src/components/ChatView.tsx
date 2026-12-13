@@ -1638,15 +1638,12 @@ export function ChatView({
     ((plan.state === 'active' && openTasks(plan) > 0) ||
       (plan.lastRunId === latestRunId && !(stream === null && planDone(plan))));
   const tailPlans = messages === null ? [] : plans.filter(atTail);
-  const endingIn = (runId: string) => plans.filter((plan) => follows(plan) && !atTail(plan) && plan.lastRunId === runId);
-  const plansOf = (runId: string) => plans.filter((plan) => !follows(plan) && plan.anchor.runId === runId);
-  // A completed plan that left the end of the conversation is history: its
-  // card stays inside the message of the run that last touched it (as it was
-  // before), and a discreet option brings it back (UX-05).
-  const endedHidden =
-    stream === null && messages !== null
-      ? plans.filter((plan) => !atTail(plan) && planDone(plan) && planChoice[plan.id] !== true)
-      : [];
+  // A completed plan that left the end of the conversation is history: its card is not drawn
+  // until the discreet option brings it back to the run that last touched it (UX-05).
+  const putAway = (plan: PlanDTO) => !atTail(plan) && planDone(plan) && planChoice[plan.id] !== true;
+  const endingIn = (runId: string) => plans.filter((plan) => follows(plan) && !atTail(plan) && !putAway(plan) && plan.lastRunId === runId);
+  const plansOf = (runId: string) => plans.filter((plan) => !follows(plan) && !putAway(plan) && plan.anchor.runId === runId);
+  const endedHidden = stream === null && messages !== null ? plans.filter(putAway) : [];
   // Only when the conversation is at rest and the person has not started saying something else.
   const last = messageList.at(-1);
   const suggestions =
@@ -1680,7 +1677,7 @@ export function ChatView({
     return runId === null ? [] : [runId];
   });
   const bareRuns = [...new Set([...callsByRun.keys(), ...planRuns])].filter((runId) => !drawnRuns.has(runId));
-  const unplaced = messages === null ? [] : plans.filter((plan) => !follows(plan) && plan.anchor.runId === null);
+  const unplaced = messages === null ? [] : plans.filter((plan) => !follows(plan) && !putAway(plan) && plan.anchor.runId === null);
 
   // What the run is doing right now. It closes the live answer, or goes under the plan when there is one.
   const activityLine =
