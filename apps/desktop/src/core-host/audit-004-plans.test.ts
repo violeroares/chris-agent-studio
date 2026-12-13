@@ -119,3 +119,12 @@ describe('CAS-004-09: 25 changes is the limit of the whole call', () => {
     expect(update({ add: titles(23), changes: [{ task: 't1', title: 'otra' }], remove: ['t2'] }).ok).toBe(true);
   });
 });
+
+describe('CAS-004-08: the alternative count uses every task on both sides', () => {
+  const sub = (status: 'completed' | 'failed') => ({ parent: 't1', status });
+
+  it('reads 75 % with a done task, two done subtasks and a failed one', () => {
+    const tasks = [{ parent: null, status: 'completed' as const }, sub('completed'), sub('completed'), sub('failed')];
+    expect(planProgress(tasks)).toEqual({ done: 1, total: 1, skipped: 0, failed: 0, percent: 75 });
+  });
+});

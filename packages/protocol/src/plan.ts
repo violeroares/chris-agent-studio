@@ -125,6 +125,17 @@ export interface PlanProgress {
   readonly percent: number;
 }
 
+/**
+ * Rounded down: 100 only when everything is done, subtasks included. With all the main tasks done
+ * over an unfinished subtask, every task is counted instead, on both sides.
+ */
+function percentOf(tasks: readonly { readonly status: TaskStatus }[], mainTotal: number, mainDone: number): number {
+  if (mainTotal === 0) return 0;
+  const completed = tasks.filter((task) => task.status === 'completed').length;
+  const everyTask = mainDone === mainTotal && completed < tasks.length;
+  return Math.floor(everyTask ? (completed * 100) / tasks.length : (mainDone * 100) / mainTotal);
+}
+
 /** Over main tasks only; skipped and failed count in the total and never as done (H-04). */
 export function planProgress(tasks: readonly { readonly parent: string | null; readonly status: TaskStatus }[]): PlanProgress {
   const main = tasks.filter((task) => task.parent === null);
@@ -135,9 +146,7 @@ export function planProgress(tasks: readonly { readonly parent: string | null; r
     total: main.length,
     skipped: count('skipped'),
     failed: count('failed'),
-    // Rounded down: 100 only when everything is done, subtasks included. With all the main tasks
-    // done over an unfinished subtask, it counts every task instead.
-    percent: main.length === 0 ? 0 : Math.floor((done * 100) / (done === main.length && tasks.some((task) => task.status !== 'completed') ? tasks.length : main.length)),
+    percent: percentOf(tasks, main.length, done),
   };
 }
 
