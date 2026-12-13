@@ -50,7 +50,7 @@ import { deriveTitle } from './thread-title';
 import { contextInput, RunEngine, type ActiveRunRecord, type RetryOptions } from './run-engine';
 import { publicRunError, stopReasonFor } from './run-errors';
 import { toModelParts } from '../context/attachments';
-import type { AttachmentContentPort, AttachmentPart } from '../ports';
+import type { AttachmentContentPort } from '../ports';
 import type { ModelMessagePart } from '@cas/protocol';
 
 /** Default thread title when the caller does not provide one (data, not UI chrome; the renderer passes localized titles). */

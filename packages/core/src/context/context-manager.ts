@@ -21,7 +21,7 @@ import {
   type LoggerPort,
   type MessageStorePort,
   type SummaryUsage,
-  AttachmentPart,
+  type AttachmentPart,
 } from '../ports';
 import {
   compactionInputThreshold,

@@ -34,7 +34,6 @@ import {
   type MessageDTO,
   type ProviderDTO,
   type ProviderModel,
-  type ReasoningEffort,
   type RunActivity,
   type RunDTO,
   type ThreadMode,
