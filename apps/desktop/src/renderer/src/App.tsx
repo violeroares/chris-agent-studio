@@ -56,6 +56,7 @@ import { APPEARANCE_PREFS_DEFAULTS, applyAppearance, stepZoom, type AppearancePr
 import { connectBridge } from './bridge';
 import { useProjects } from './components/workspace/data';
 import { BottomPanel } from './components/BottomPanel';
+import { clearQueue } from './components/message-queue';
 import { ChatView, type DraftAssignment } from './components/ChatView';
 import { ConnectionError } from './components/ConnectionError';
 import { ConversationDialog } from './components/ConversationDialog';
@@ -869,6 +870,7 @@ export function App() {
       threadsDeleteResultSchema.parse(
         await client.request(THREADS_DELETE_METHOD, { threadId: activeThread.id }),
       );
+      clearQueue(activeThread.id);
       setActiveThreadId(null);
       setNavHistory((current) => clearHistoryThread(current, activeThread.id));
     }

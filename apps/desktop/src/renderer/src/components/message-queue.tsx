@@ -28,6 +28,11 @@ function read(threadId: string | null): QueuedMessage[] {
   }
 }
 
+/** A deleted conversation leaves nothing it had typed behind. */
+export function clearQueue(threadId: string): void {
+  window.localStorage.removeItem(key(threadId));
+}
+
 /** The queue of one conversation, kept on this computer so a restart does not lose what was typed. */
 export function useMessageQueue(threadId: string | null) {
   const [state, setState] = useState(() => ({ threadId, items: read(threadId) }));

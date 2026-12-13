@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { QUEUE_LIMIT, useMessageQueue } from './message-queue';
+import { clearQueue, QUEUE_LIMIT, useMessageQueue } from './message-queue';
 
 describe('message queue', () => {
   beforeEach(() => window.localStorage.clear());
@@ -16,6 +16,13 @@ describe('message queue', () => {
     expect(again.result.current.items.map((item) => item.text)).toEqual(['uno', 'dos']);
     act(() => again.result.current.remove(again.result.current.items[0]!.id));
     expect(again.result.current.items.map((item) => item.text)).toEqual(['dos']);
+  });
+
+  it('forgets the queue of a deleted conversation', () => {
+    const queue = renderHook(() => useMessageQueue('a'));
+    act(() => void queue.result.current.add('uno', null));
+    clearQueue('a');
+    expect(window.localStorage.getItem('cas.queue.a')).toBeNull();
   });
 
   it('refuses past its limit and ignores a damaged store', () => {

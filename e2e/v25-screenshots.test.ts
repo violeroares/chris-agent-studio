@@ -239,6 +239,38 @@ test('V2.5 screens in both themes', async () => {
       await shot('14-artefacto');
       await page.getByTestId(`thread-${thread.id}`).click();
     }
+
+    // Narrowest window the app allows and 150 % zoom, in both languages: nothing may spill sideways.
+    await call(page, 'settings.set', { key: 'theme', value: 'light' });
+    const views: [string, () => Promise<void>][] = [
+      ['conversacion', async () => page.getByTestId(`thread-${thread.id}`).dispatchEvent('click')],
+      ['artefactos', async () => page.getByTestId('nav-artifacts').dispatchEvent('click')],
+      ['proyectos', async () => page.getByTestId('nav-projects').dispatchEvent('click')],
+      ['perfil', async () => { await page.keyboard.press('Control+,'); const tab = page.getByTestId('set-cat-profile'); if (await tab.isVisible()) await tab.click(); else await page.getByTestId('settings-category-select').selectOption('profile'); }],
+    ];
+    for (const lang of ['es', 'en'] as const) {
+      await call(page, 'settings.set', { key: 'lang', value: lang });
+      for (const [size, zoom] of [[[1280, 800], 1.5], [[1000, 700], 1]] as const) {
+        await page.reload();
+        await ready();
+        await app.evaluate(({ BrowserWindow }, [bounds, factor]) => {
+          const window = BrowserWindow.getAllWindows()[0]!;
+          window.setContentSize(bounds[0]!, bounds[1]!);
+          window.webContents.setZoomFactor(factor);
+        }, [size, zoom] as const);
+        for (const [name, open] of views) {
+          await open();
+          await page.waitForTimeout(400);
+          const spill = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+          expect.soft(spill, `${lang} ${size[0]}@${zoom} ${name}`).toBeLessThanOrEqual(0);
+          // The window's own image: the page screenshot crops a zoomed view.
+          const png = await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0]!.webContents.capturePage()).toPNG().toString('base64'));
+          writeFileSync(join(OUT, `${lang}-${size[0]}x${zoom * 100}-${name}.png`), Buffer.from(png, 'base64'));
+        }
+        await page.getByTestId('settings-close').click();
+      }
+    }
+
   } finally {
     await app.close();
     await fake.close();
