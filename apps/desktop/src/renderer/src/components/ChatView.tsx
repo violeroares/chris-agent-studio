@@ -48,6 +48,7 @@ import { ToolCallGroup } from './tools/ToolCallGroup';
 import { timeline } from './tools/timeline';
 import { runStatusLine } from '../run-activity';
 import { RunStatus } from './RunStatus';
+import { MessageQueue, useMessageQueue, type QueuedMessage } from './message-queue';
 import { ConversationTools, type ConversationToolsProps } from './WorkspaceControls';
 import { AssignmentPills } from './workspace/composer';
 import { RepositoryPills } from './workspace/git-panel';
@@ -418,6 +419,7 @@ export function ChatView({
   const workingThreadId = useRef(threadId);
   const sendPending = useRef(false);
   const runIdRef = useRef<string | null>(null);
+  const released = useRef(false);
   const terminalRunId = useRef<string | null>(null);
   // Guards message ordering (R1-UX1-D9): only the latest issued load may
   // write `messages`, so a terminal-event refresh racing the mount fetch
@@ -857,6 +859,7 @@ export function ChatView({
         if (!parsed.success || !matches(parsed.data.threadId)) {
           return;
         }
+        if (parsed.data.runId === runIdRef.current && parsed.data.status === 'completed') released.current = true;
         terminalRunId.current = parsed.data.runId;
         if (parsed.data.runId !== runIdRef.current) {
           // A fast terminal reply racing the mount fetch (R1-UX1-D9): this
@@ -931,12 +934,20 @@ export function ChatView({
     el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
   }, [draft, hasMessages]);
 
-  const send = useCallback(async () => {
-    if (client === null || sendPending.current || phase !== 'idle' || selected === undefined || unconfirmedRun !== null) {
+  const { items: queuedMessages, add: enqueue, remove: dequeue } = useMessageQueue(thread?.id ?? null);
+  const threadProject = thread?.projectId ?? null;
+
+  const send = useCallback(async (queued?: QueuedMessage) => {
+    const text = (queued?.text ?? draft).trim();
+    if (text === '') {
       return;
     }
-    const text = draft.trim();
-    if (text === '') {
+    // While the agent works, what is written waits its turn instead of starting a second run.
+    if (queued === undefined && (phase === 'streaming' || phase === 'cancelling')) {
+      if (enqueue(text, threadProject)) setDraft('');
+      return;
+    }
+    if (client === null || sendPending.current || phase !== 'idle' || selected === undefined || unconfirmedRun !== null) {
       return;
     }
     sendPending.current = true;
@@ -954,7 +965,9 @@ export function ChatView({
           modelRef: { providerId: selected.provider.id, modelId: selected.model.id },
         }),
       );
-      setDraft('');
+      // Sent once: it leaves the queue as soon as the host accepts it.
+      if (queued === undefined) setDraft('');
+      else dequeue(queued.id);
       // The host discards whatever was paused when a new request arrives.
       setInterrupted([]);
       if (terminalRunId.current === result.runId) {
@@ -986,7 +999,16 @@ export function ChatView({
     } finally {
       sendPending.current = false;
     }
-  }, [client, phase, selected, draft, onCreateThread, reloadMessages, t, unconfirmedRun]);
+  }, [client, phase, selected, draft, onCreateThread, reloadMessages, t, unconfirmedRun, enqueue, dequeue, threadProject]);
+
+  // Only a run that finished well releases the next message: after a stop, a pause, a failure
+  // or a restart the queue stays until the person sends it.
+  useEffect(() => {
+    if (!released.current || phase !== 'idle') return;
+    released.current = false;
+    const next = queuedMessages[0];
+    if (next !== undefined && next.projectId === threadProject) void Promise.resolve().then(() => send(next));
+  }, [phase, queuedMessages, send, threadProject]);
 
   const cancelRun = useCallback(async () => {
     if (client === null) {
@@ -1630,6 +1652,17 @@ export function ChatView({
               </button>
             </div>
           )}
+          <MessageQueue
+            items={queuedMessages}
+            canSend={phase === 'idle' && unconfirmedRun === null && selected !== undefined && client !== null}
+            onSend={(item) => void send(item)}
+            onEdit={(item) => {
+              dequeue(item.id);
+              setDraft((current) => (current === '' ? item.text : `${current}\n${item.text}`));
+              textareaRef.current?.focus();
+            }}
+            onRemove={(item) => dequeue(item.id)}
+          />
           <div className={messageList.length > 0 || stream !== null ? 'cmp compact' : 'cmp'} data-testid="chat-composer">
             <label className="sr" htmlFor="cmp-input">
               {t('message')}

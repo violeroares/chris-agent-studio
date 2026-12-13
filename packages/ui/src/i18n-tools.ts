@@ -1,6 +1,10 @@
 /** Texts of tools, permissions and approvals (R3). */
 
 export const TOOLS_ES = {
+  queue_title: 'Mensajes en cola',
+  queue_send: 'Enviar ahora',
+  queue_edit: 'Editar',
+  queue_remove: 'Quitar de la cola',
   profile_title: 'Perfil',
   profile_fullName: 'Nombre completo',
   profile_preferredName: 'Cómo quieres que te llame',
@@ -312,6 +316,10 @@ export const TOOLS_ES = {
 } as const;
 
 export const TOOLS_EN = {
+  queue_title: 'Queued messages',
+  queue_send: 'Send now',
+  queue_edit: 'Edit',
+  queue_remove: 'Remove from queue',
   profile_title: 'Profile',
   profile_fullName: 'Full name',
   profile_preferredName: 'What should I call you',

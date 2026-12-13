@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { i18n, initI18n } from '@cas/ui';
 import type {
   ChatWidth,
@@ -1299,5 +1299,42 @@ describe('ChatView: states of a run (R3.1 E6)', () => {
     } else {
       await waitFor(() => expect(screen.getByTestId('context-excluded').textContent).toContain(expected));
     }
+  });
+});
+
+describe('ChatView: message queue (V2.5 E11)', () => {
+  beforeEach(() => window.localStorage.clear());
+
+  const sent = (client: FakeClient): number => client.requests.filter((entry) => entry.method === 'chat.send').length;
+  const finish = (client: FakeClient, status: 'completed' | 'cancelled'): void =>
+    client.emit('run.completed', { runId: RUN_ID, threadId: THREAD_ID, status, assistantMessageId: null, usage: null, durationMs: 1 });
+
+  async function queueWhileStreaming(): Promise<FakeClient> {
+    const client = fakeClient();
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    await startStreaming(client);
+    const input = screen.getByTestId('cmp-input');
+    fireEvent.change(input, { target: { value: 'después' } });
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+    expect(screen.getByTestId('message-queue').textContent).toContain('después');
+    expect(sent(client)).toBe(1);
+    return client;
+  }
+
+  it('queues what is written during a run and sends it once when the run completes', async () => {
+    const client = await queueWhileStreaming();
+    finish(client, 'completed');
+    await waitFor(() => expect(sent(client)).toBe(2));
+    expect(screen.queryByTestId('message-queue')).toBeNull();
+    expect(client.requests.filter((entry) => entry.method === 'chat.send')[1]!.params).toMatchObject({ text: 'después' });
+  });
+
+  it('keeps the queue after a stopped run', async () => {
+    const client = await queueWhileStreaming();
+    finish(client, 'cancelled');
+    await waitFor(() => expect(screen.queryByTestId('chat-streaming')).toBeNull());
+    expect(screen.getByTestId('message-queue').textContent).toContain('después');
+    expect(sent(client)).toBe(1);
   });
 });
