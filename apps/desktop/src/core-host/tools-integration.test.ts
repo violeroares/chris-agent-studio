@@ -238,13 +238,13 @@ describe('tools end to end', () => {
     expect(JSON.stringify(ctx.requests)).not.toContain('belongs to B');
   });
 
-  it('threads without a project are never offered tools and tool calls from the model are ignored', async () => {
+  it('threads without a project are offered only the app\'s own tools, and a file call is denied', async () => {
     const ctx = await setup({ script: [() => useTool('c1', 'fs__list', { path: '.' }), () => say('unused')] });
     const { thread } = await ctx.call<{ thread: ThreadSummary }>('threads.create', {});
     const run = await ctx.runUntilSettled(thread.id, 'hello');
     expect(run.status).toBe('completed');
-    expect(ctx.requests[0]?.tools).toBeUndefined();
-    expect(await ctx.toolCalls(thread.id)).toEqual([]);
+    expect(ctx.requests[0]?.tools?.map((tool) => tool.name)).toEqual(['plan__create', 'plan__update', 'plan__get', 'artifact__save']);
+    expect(await ctx.toolCalls(thread.id)).toMatchObject([{ toolName: 'fs.list', status: 'denied', errorCode: 'ACCESS_NOT_GRANTED' }]);
     const status = await ctx.call<ToolsStatus>('tools.status', { threadId: thread.id });
     expect(status).toMatchObject({ available: false, reasons: ['no_project'] });
   });

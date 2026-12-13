@@ -36,6 +36,9 @@ async function workspace(script: Step[], access: 'read' | 'write' = 'read', extr
 const sent = (request: ModelRequest): string => JSON.stringify(request.messages);
 const read = (line: number): ModelEvent[] => useTool(`r${String(line)}`, 'fs__read_file', { path: 'big.txt', startLine: line, maxLines: 1 });
 
+/** Tools that reach the user's files or run commands, as opposed to the app's own. */
+const folderTools = (request: ModelRequest) => (request.tools ?? []).filter((tool) => /^(fs|terminal)__/.test(tool.name));
+
 describe('R3.1 E7: one long run through everything that can interrupt it', () => {
   it('compacts several times, survives failures, cut replies and a restart, and finishes', async () => {
     const script: Step[] = [];
@@ -157,15 +160,16 @@ describe('R3.1 E7: a reply that ends without a reason (PV-26)', () => {
 describe('R3.1 E7: what the integral review found', () => {
   const parts = (request: ModelRequest): string[] => request.messages.flatMap((message) => message.parts.map((part) => part.type));
 
-  it('sends Anthropic earlier tool use as text once no tool is offered', async () => {
+  it('sends Anthropic only a placeholder for tool use it may no longer see', async () => {
     const made = await workspace([() => read(1), () => say('seen'), () => say('again')], 'read', { providerKind: 'anthropic' });
     await made.send('look');
     await made.ctx.call('projects.removeFolder', { projectId: made.project.id, folderId: made.folderId });
     expect((await made.send('and now?')).status).toBe('completed');
     const request = made.ctx.requests.at(-1)!;
-    expect(request.tools).toBeUndefined();
-    expect(parts(request).filter((type) => type !== 'text')).toEqual([]);
-    expect(request.messages.every((message) => message.role !== 'tool')).toBe(true);
+    expect(folderTools(request)).toEqual([]);
+    // With the app's own tools on offer the pair stays a tool block, holding only the host's placeholder.
+    expect(parts(request).filter((type) => type !== 'text')).toEqual(['tool_call', 'tool_result']);
+    expect(request.messages.flatMap((message) => message.parts).flatMap((part) => (part.type === 'tool_call' ? [[part.name, part.arguments]] : []))).toEqual([['omitted_tool', '{}']]);
     expect(sent(request)).toContain('omitted_tool');
     expect(sent(request)).not.toContain('fs__read_file');
   });

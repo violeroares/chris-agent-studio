@@ -53,7 +53,7 @@ async function build(overrides: Partial<World> = {}, ttlMs = 60_000) {
   const world: World = { target: 'a.txt', executed: [], failWith: null, reconcile: null, slow: false, sensitive: false, trust: 'N1', command: null, prepares: 0, gate: null, captureGate: null, ...overrides };
   const project = new ProjectRepository(driver).create({ name: 'p', description: '', instructions: '', defaultAgentId: null, defaultModelRef: null });
   const scope: { value: ToolScope } = {
-    value: { projectId: project.id, agentId: null, folders: [{ ...FOLDER }], policy: { files: true, terminal: true } },
+    value: { projectId: project.id, agentId: null, folders: [{ ...FOLDER }], policy: { files: true, terminal: true, planning: true } },
   };
   const tool: ToolDefinition = {
     name: 'fs.fake',
@@ -280,7 +280,7 @@ describe('ToolHost under hostile conditions', () => {
 
   it('the agent policy removes a tool group entirely', async () => {
     const t = await build();
-    t.scope.value = { ...t.scope.value, policy: { files: false, terminal: true } };
+    t.scope.value = { ...t.scope.value, policy: { files: false, terminal: true, planning: true } };
     expect(t.host.offer(t.scope.value)).toBeNull();
     const result = await t.invoke();
     expect(result.text).toContain('disabled');
@@ -417,7 +417,7 @@ describe('ToolHost under hostile conditions', () => {
       const t = await build();
       const pending = t.invoke();
       const approval = await t.nextApproval();
-      t.scope.value = { ...t.scope.value, policy: { files: false, terminal: true } };
+      t.scope.value = { ...t.scope.value, policy: { files: false, terminal: true, planning: true } };
       t.host.decideApproval(approval.id, 'allow_once');
       const result = await pending;
       expect(result.isError).toBe(true);
@@ -432,7 +432,7 @@ describe('ToolHost under hostile conditions', () => {
       const t = await build();
       const pending = t.invoke();
       const approval = await t.nextApproval();
-      t.scope.value = { ...t.scope.value, policy: { files: true, terminal: false } };
+      t.scope.value = { ...t.scope.value, policy: { files: true, terminal: false, planning: true } };
       t.host.decideApproval(approval.id, 'allow_once');
       expect((await pending).isError).toBe(false);
       expect(t.world.executed).toHaveLength(1);
@@ -441,7 +441,7 @@ describe('ToolHost under hostile conditions', () => {
     it('a rule does not outrank a policy that was switched off', async () => {
       const t = await build();
       await Promise.all([t.invoke(), decide(t, 'allow_session')]);
-      t.scope.value = { ...t.scope.value, policy: { files: false, terminal: true } };
+      t.scope.value = { ...t.scope.value, policy: { files: false, terminal: true, planning: true } };
       const result = await t.invoke({ path: 'b.txt' }, 'c2');
       expect(result.isError).toBe(true);
       expect(t.world.executed).toHaveLength(1);
@@ -454,7 +454,7 @@ describe('ToolHost under hostile conditions', () => {
         const t = await build();
         const pending = t.invoke();
         const approval = await t.nextApproval();
-        t.scope.value = { ...t.scope.value, policy: { files: false, terminal: true } };
+        t.scope.value = { ...t.scope.value, policy: { files: false, terminal: true, planning: true } };
         t.host.decideApproval(approval.id, choice);
         // Deciding alone creates nothing.
         expect(t.host.rules.list()).toEqual([]);
@@ -463,7 +463,7 @@ describe('ToolHost under hostile conditions', () => {
         expect(t.host.rules.list()).toEqual([]);
         expect(new PermissionRuleRepository(t.driver).list()).toEqual([]);
         // Re-enabled: a new call is not authorized by the invalidated approval.
-        t.scope.value = { ...t.scope.value, policy: { files: true, terminal: true } };
+        t.scope.value = { ...t.scope.value, policy: { files: true, terminal: true, planning: true } };
         const [again] = await Promise.all([t.invoke({ path: 'b.txt' }, 'c2'), decide(t, 'deny')]);
         expect(again.isError).toBe(true);
         expect(t.world.executed).toEqual([]);
@@ -530,7 +530,7 @@ describe('ToolHost under hostile conditions', () => {
   describe('H2.3: revocations that happen while the operation is being prepared', () => {
     const choices = ['allow_once', 'allow_session', 'allow_always'] as const;
     const changes: Array<[string, (t: Awaited<ReturnType<typeof build>>) => void]> = [
-      ['the tool is disabled', (t) => { t.scope.value = { ...t.scope.value, policy: { files: false, terminal: true } }; }],
+      ['the tool is disabled', (t) => { t.scope.value = { ...t.scope.value, policy: { files: false, terminal: true, planning: true } }; }],
       ['the folder is revoked', (t) => { t.scope.value = { ...t.scope.value, folders: [] }; }],
       ['the folder is lowered to read-only', (t) => { t.scope.value = { ...t.scope.value, folders: [{ ...FOLDER, access: 'read' }] }; }],
     ];
@@ -561,7 +561,7 @@ describe('ToolHost under hostile conditions', () => {
       const g = holdPrepare(t, 1);
       const pending = t.invoke();
       await g.entered;
-      t.scope.value = { ...t.scope.value, policy: { files: false, terminal: true } };
+      t.scope.value = { ...t.scope.value, policy: { files: false, terminal: true, planning: true } };
       g.release();
       const result = await pending;
       expect(result.isError).toBe(true);
@@ -643,7 +643,7 @@ describe('ToolHost under hostile conditions', () => {
       const approval = await t.nextApproval();
       t.host.decideApproval(approval.id, 'allow_always');
       await capture.entered; // approved, prepared, revalidated: now inside checkpoints.capture
-      t.scope.value = { ...t.scope.value, policy: { files: false, terminal: true } };
+      t.scope.value = { ...t.scope.value, policy: { files: false, terminal: true, planning: true } };
       capture.release();
       const result = await pending;
       expect(result.isError).toBe(true);

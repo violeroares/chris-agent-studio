@@ -3,6 +3,7 @@ import {
   artifactToolInputSchema,
   type ArtifactInput,
   type TranscriptScope,
+  PLAN_GET_TOOL,
 } from '@cas/protocol';
 import {
   DomainError,
@@ -37,8 +38,8 @@ import type {
   ToolScopePort,
 } from './ports';
 import type { PlanService } from '../plan/plan-service';
-import { PLAN_TOOL_LIST, invalidArguments, type PlanTool } from './plan-tools';
-import { buildToolsPreamble, frameToolResult, newBoundaryToken } from './result-framing';
+import { PLAN_INSTRUCTIONS, PLAN_TOOL_LIST, invalidArguments, type PlanTool } from './plan-tools';
+import { buildAppToolsPreamble, buildToolsPreamble, frameToolResult, newBoundaryToken } from './result-framing';
 
 export const APPROVAL_TTL_MS = 10 * 60 * 1000;
 /** Largest argument document accepted from a model. */
@@ -137,6 +138,7 @@ export interface OfferedTools {
   readonly preamble: string;
   /** Rough token weight of the specs (JSON length / 4). */
   readonly specTokens: number;
+  readonly note?: string | null;
 }
 
 const MAX_PREPARE_ATTEMPTS = 3;
@@ -174,7 +176,8 @@ function transcriptScope(scope: ToolScope): TranscriptScope {
     projectId: scope.projectId,
     agentId: scope.agentId,
     folderIds: scope.folders.map((folder) => folder.id),
-    toolGroups: Object.entries(scope.policy).flatMap(([group, allowed]) => (allowed ? [group] : [])),
+    // Planning obtains no data, so content never depends on it.
+    toolGroups: Object.entries(scope.policy).flatMap(([group, allowed]) => (allowed && group !== 'planning' ? [group] : [])),
   };
 }
 
@@ -245,35 +248,46 @@ export class ToolHost {
     return this.scopes.resolve(threadId);
   }
 
-  /** The specs and system preamble for a thread, from its current scope. */
+  /**
+   * The specs and system preamble for a thread, from its current scope. File and terminal tools
+   * need a granted folder; the app's own (plans, artifacts) do not and grant nothing (E11.1 §4.1).
+   */
   offer(scope: ToolScope): OfferedTools | null {
-    if (scope.folders.length === 0) {
-      return null;
-    }
-    const specs = [...this.tools.values()]
-      .filter((tool) => scope.policy[tool.group])
-      .map<ModelToolSpec>((tool) => ({
-        name: toWireToolName(tool.name),
-        description: tool.description,
-        inputSchema: toolJsonSchema(tool.inputSchema),
-      }));
+    const spec = (name: string, description: string, schema: Parameters<typeof toolJsonSchema>[0]): ModelToolSpec => ({
+      name: toWireToolName(name),
+      description,
+      inputSchema: toolJsonSchema(schema),
+    });
+    const specs =
+      scope.folders.length === 0
+        ? []
+        : [...this.tools.values()].filter((tool) => scope.policy[tool.group]).map((tool) => spec(tool.name, tool.description, tool.inputSchema));
+    const folderTools = specs.length > 0;
+    const planning = this.plans !== null && scope.policy.planning;
+    if (planning) specs.push(...PLAN_TOOL_LIST.map((tool) => spec(tool.name, tool.description, tool.inputSchema)));
+    if (this.artifacts !== null) specs.push(spec(ARTIFACT_TOOL, ARTIFACT_DESCRIPTION, artifactToolInputSchema));
     if (specs.length === 0) {
       return null;
     }
-    const preamble = buildToolsPreamble(scope.folders, scope.policy);
-    if (this.plans !== null) {
-      specs.push(
-        ...PLAN_TOOL_LIST.map((tool) => ({ name: toWireToolName(tool.name), description: tool.description, inputSchema: toolJsonSchema(tool.inputSchema) })),
-      );
-    }
-    if (this.artifacts !== null) {
-      specs.push({ name: toWireToolName(ARTIFACT_TOOL), description: ARTIFACT_DESCRIPTION, inputSchema: toolJsonSchema(artifactToolInputSchema) });
-    }
+    const preamble = [
+      folderTools ? buildToolsPreamble(scope.folders, scope.policy) : buildAppToolsPreamble(),
+      ...(planning ? [PLAN_INSTRUCTIONS] : []),
+    ].join('\n\n');
     return {
       specs,
       preamble,
       specTokens: Math.ceil(JSON.stringify(specs).length / 4),
     };
+  }
+
+  /** Keys and states of the active plan, to put in front of the model after a gap. No texts. */
+  planNote(threadId: string): string | null {
+    if (this.plans === null) return null;
+    const scope = this.scopes.resolve(threadId);
+    const summary = scope.policy.planning ? this.plans.summary(threadId, transcriptScope(scope)) : null;
+    return summary === null
+      ? null
+      : `[Note from the app, not from the user: there is an active work ${summary}. Read it with ${toWireToolName(PLAN_GET_TOOL)} before going on with it.]`;
   }
 
   // ------------------------------------------------------------------ invoke
@@ -482,7 +496,11 @@ export class ToolHost {
 
     // Plans touch only the app's own state: no folder, no permission to ask.
     const planTool = this.plans === null ? undefined : PLAN_TOOL_LIST.find((candidate) => candidate.name === name);
-    if (planTool !== undefined) return this.invokePlan(planTool, params, row, parseError, raw, finish);
+    if (planTool !== undefined) {
+      return this.scopes.resolve(params.threadId).policy.planning
+        ? this.invokePlan(planTool, params, row, parseError, raw, finish)
+        : finish('denied', 'TOOL_DISABLED', 'This tool is disabled for the current agent.', true);
+    }
     this.attributeToTask(params.threadId, row.id);
     if (name === ARTIFACT_TOOL && this.artifacts !== null) {
       const input = parseError === null ? artifactToolInputSchema.safeParse(raw) : null;
@@ -500,6 +518,10 @@ export class ToolHost {
     }
     if (params.signal.aborted) {
       return finish('cancelled', 'CANCELLED', 'The run was cancelled.', true);
+    }
+    // App tools may be offered with no folder at all: these may not be.
+    if (this.scopes.resolve(params.threadId).folders.length === 0) {
+      return finish('denied', 'ACCESS_NOT_GRANTED', 'No folder is granted to this conversation.', true);
     }
     // Authorization flow (ADR-052/055, SEGURIDAD §6). Every `await` below can outlive the state that
     // was read before it, so nothing read before an await is trusted after it:

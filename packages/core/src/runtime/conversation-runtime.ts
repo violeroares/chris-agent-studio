@@ -264,7 +264,7 @@ export class ConversationRuntime {
       projectId: thread?.projectId ?? null,
       agentId: thread?.agentId ?? null,
       folderIds: scope?.folders.map((folder) => folder.id) ?? [],
-      toolGroups: Object.entries(scope?.policy ?? {}).flatMap(([group, allowed]) => (allowed ? [group] : [])),
+      toolGroups: Object.entries(scope?.policy ?? {}).flatMap(([group, allowed]) => (allowed && group !== 'planning' ? [group] : [])),
     };
   }
 

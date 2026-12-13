@@ -26,7 +26,7 @@ const agent = {
   role: 'Analista',
   instructions: 'Sé breve.',
   modelRef: null,
-  toolPolicy: { files: true, terminal: true },
+  toolPolicy: { files: true, terminal: true, planning: true },
   createdAt: at,
   updatedAt: at,
 };
@@ -201,7 +201,7 @@ describe('agents page', () => {
         role: 'Desarrollo',
         instructions: 'Escribe pruebas.',
         modelRef: null,
-        toolPolicy: { files: true, terminal: true },
+        toolPolicy: { files: true, terminal: true, planning: true },
       }),
     );
     await waitFor(() => expect(screen.queryByTestId('dialog-agent')).toBeNull());

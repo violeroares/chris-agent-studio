@@ -331,6 +331,7 @@ export const TOOLS_ES = {
   r3_agentTools: 'Herramientas',
   r3_agentToolFiles: 'Archivos: listar, leer, buscar, escribir y editar',
   r3_agentToolTerminal: 'Terminal: ejecutar comandos',
+  e11_agentToolPlanning: 'Planificación: llevar un plan de trabajo',
   r3_agentToolsHint: 'Ofrecer una herramienta no la autoriza: cada operación sigue pidiendo permiso y respeta el acceso de la carpeta.',
 
   r3_modelTools: 'Herramientas',
@@ -723,6 +724,7 @@ export const TOOLS_EN = {
   r3_agentTools: 'Tools',
   r3_agentToolFiles: 'Files: list, read, search, write and edit',
   r3_agentToolTerminal: 'Terminal: run commands',
+  e11_agentToolPlanning: 'Planning: keep a work plan',
   r3_agentToolsHint: 'Offering a tool does not authorize it: each operation still asks for permission and respects the folder’s access.',
 
   r3_modelTools: 'Tools',

@@ -48,6 +48,8 @@ export interface ActiveRunRecord {
   readonly modelRef: ModelRef;
   readonly resolved: ResolvedProvider;
   estimatedInputTokens: number;
+  /** The plan note of this run; undefined until taken. */
+  planNote?: string | null | undefined;
   readonly controller: AbortController;
   readonly startedAt: number;
   cancelRequested: boolean;
@@ -129,7 +131,7 @@ export function contextInput(
     threadId,
     model: { modelRef, provider: resolved.provider, modelInfo: resolved.modelInfo },
     userMaxOutput: resolved.settings?.maxOutputTokens,
-    ...(offered !== null ? { tools: { preamble: offered.preamble, specTokens: offered.specTokens } } : {}),
+    ...(offered !== null ? { tools: { preamble: offered.preamble, specTokens: offered.specTokens, note: offered.note } } : {}),
   };
 }
 
@@ -518,11 +520,15 @@ export class RunEngine {
     if (this.tools === null || resolved.supportsTools !== true) {
       return null;
     }
-    return this.tools.offer(this.tools.scopeFor(threadId));
+    const offered = this.tools.offer(this.tools.scopeFor(threadId));
+    return offered === null ? null : { ...offered, note: this.tools.planNote(threadId) };
   }
 
   private currentInput(record: ActiveRunRecord): ContextPlanInput {
-    record.offered = this.offerFor(record.threadId, record.resolved);
+    const offered = this.offerFor(record.threadId, record.resolved);
+    // Taken when the run starts and after a summary, so that the beginning of each request holds still.
+    if (record.planNote === undefined) record.planNote = offered?.note ?? null;
+    record.offered = offered === null ? null : { ...offered, note: record.planNote };
     return contextInput(record.threadId, record.modelRef, record.resolved, record.offered);
   }
 
@@ -543,6 +549,7 @@ export class RunEngine {
         force: !plan.fits,
       });
       if (compacted !== null) {
+        record.planNote = undefined;
         record.loops.forget();
         record.floorInputTokens = undefined;
       }
@@ -570,7 +577,10 @@ export class RunEngine {
     }
     const input = this.currentInput(record);
     const compaction = await this.context.compact({ ...input, ...this.compactionCall(record), force: true });
-    if (compaction !== null) record.loops.forget();
+    if (compaction !== null) {
+      record.loops.forget();
+      record.planNote = undefined;
+    }
     if (compaction === null) {
       return false;
     }

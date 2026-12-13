@@ -89,7 +89,14 @@ export interface ContextPlanInput {
    * and `specTokens` stands for the JSON definitions the provider receives, so
    * the budget counts what is really sent.
    */
-  readonly tools?: { readonly preamble: string; readonly specTokens: number } | undefined;
+  readonly tools?:
+    | {
+        readonly preamble: string;
+        readonly specTokens: number;
+        /** A short note of the app added to the last user message, never to the instructions. */
+        readonly note?: string | null | undefined;
+      }
+    | undefined;
   /** What the provider counted for the last request plus what was added since: a lower bound. */
   readonly floorInputTokens?: number | undefined;
   /** Tokens already left out of the last request: what the floor was counted without. */
@@ -166,6 +173,12 @@ interface Assembled {
 
 function textMessage(role: ModelMessage['role'], text: string): ModelMessage {
   return { role, parts: [{ type: 'text', text }] };
+}
+
+function withNote(messages: ModelMessage[], note: string | null): ModelMessage[] {
+  const at = note === null ? -1 : messages.findLastIndex((message) => message.role === 'user');
+  if (at < 0) return messages;
+  return messages.map((message, index) => (index === at ? { ...message, parts: [...message.parts, { type: 'text' as const, text: note! }] } : message));
 }
 
 /** A call or its result as plain text, for a request without tool definitions. */
@@ -491,7 +504,8 @@ export class ContextManager {
       ]) +
       estimateTokens(prefaceText) +
       // The tool definitions travel outside the messages and count too.
-      (input.tools?.specTokens ?? 0);
+      (input.tools?.specTokens ?? 0) +
+      estimateTokens(input.tools?.note ?? '');
     const raw = (blocks: readonly HistoryBlock[]): number => fixed + estimateMessagesTokens(historyMessages(blocks));
     const wholeTokens = raw(whole);
     const committed = this.omitted.get(input.threadId) ?? new Map<string, boolean>();
@@ -523,7 +537,8 @@ export class ContextManager {
       history.push(textMessage('user', input.pendingText));
     }
     const conversation = withSummary(history, prefaceText);
-    const messages = system === '' ? conversation : [textMessage('system', system), ...conversation];
+    const noted = withNote(conversation, input.tools?.note ?? null);
+    const messages = system === '' ? noted : [textMessage('system', system), ...noted];
     const inputTokens = measure(blocks);
     const reservation = planReservation({
       inputTokens,

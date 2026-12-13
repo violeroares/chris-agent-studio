@@ -60,6 +60,13 @@ export const PLAN_TOOL_LIST: readonly PlanTool[] = [
   ),
 ];
 
+/** Fixed text: nothing that changes between requests goes in the instructions. */
+export const PLAN_INSTRUCTIONS = [
+  'Use a work plan (plan__create) for work with several stages: changes across files or components, audits and research, work that needs implementation and then validation, or work likely to span several runs. Do not plan for simple questions or direct answers.',
+  'Mark a task in_progress before starting it, and update it as soon as it is done, blocked or failed, not only at the end. Add tasks you discover. Never mark as completed what you did not do.',
+  'After an interruption or a summary, read the plan before continuing and do not add tasks that already exist.',
+].join('\n');
+
 /** What was wrong with the arguments, in words a model can act on. */
 export function invalidArguments(error: z.ZodError): string {
   const issues = error.issues.slice(0, 3).map((issue) => `${issue.path.join('.') || 'arguments'}: ${issue.message}`);

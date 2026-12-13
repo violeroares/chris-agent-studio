@@ -188,10 +188,10 @@ describe('R3 persistence', () => {
 
   it('agents store their tool policy and default to files + terminal', async () => {
     const { driver, agents } = await setup();
-    const created = agents.create({ name: 'A', role: '', instructions: '', modelRef: null, toolPolicy: { files: true, terminal: false } });
-    expect(created.toolPolicy).toEqual({ files: true, terminal: false });
+    const created = agents.create({ name: 'A', role: '', instructions: '', modelRef: null, toolPolicy: { files: true, terminal: false, planning: true } });
+    expect(created.toolPolicy).toEqual({ files: true, terminal: false, planning: true });
     driver.run(`INSERT INTO agents (id, kind, name, created_at, updated_at) VALUES (?, 'own', 'Old', 1, 1)`, [LEGACY]);
-    expect(agents.get(LEGACY)?.toolPolicy).toEqual({ files: true, terminal: true });
+    expect(agents.get(LEGACY)?.toolPolicy).toEqual({ files: true, terminal: true, planning: true });
     driver.close();
   });
 
