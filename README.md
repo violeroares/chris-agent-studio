@@ -4,7 +4,7 @@
 
 Aplicación de escritorio para Windows destinada a trabajar con agentes de inteligencia artificial locales y cloud, propios y externos.
 
-**Estado de la aplicación** — R3.1, versión técnica **0.0.3** (E10.2) para Windows. Ver [progreso de R3.1](docs/desarrollo/R3.1-PROGRESO.md) y [hoja de ruta](docs/arquitectura/ROADMAP.md).
+**Estado de la aplicación** — versión técnica **0.0.4** (candidata, sin publicar) para Windows. Ver [cambios](CHANGELOG.md), [progreso V2.5](docs/desarrollo/V2.5-DOGFOODING-PROGRESO.md) y [hoja de ruta](docs/arquitectura/ROADMAP.md).
 
 ## Documentación
 

@@ -106,3 +106,11 @@ A estos se suma el commit de este informe. Sin push, merge, release ni instalado
 3. **E10.2 real** con Qwen4 y Basalt: una tarea larga que llegue a compactar y continúe con el plan y las decisiones previas.
 
 Opcional, con credenciales propias: un proveedor en la nube con una conversación que use planes.
+
+## 8. Cierre de la auditoría (2026-12-13)
+
+Resultado comunicado por Chris: Codex verificó de forma independiente `b310c46ab6dd19e720502211e0a8e95d51835811` con veredicto **apto para validación final**: seis bloqueantes resueltos, diez de once hallazgos corregidos completamente, 301 pruebas independientes sin fallos, matriz de permisos verificada y ningún bloqueante nuevo. La auditoría técnica queda cerrada. Sustituye a la nota inicial sobre la verificación pendiente.
+
+- **Residual de CAS-004-08**, corregido después (`a9c6681`): el porcentaje alternativo contaba tareas distintas en el numerador y en el denominador. Con una principal y dos subtareas completadas y una fallida, ahora da 75 %.
+- **Diferidos:** CAS-004-12 (medir con el uso) y CAS-004-13 (limitación aceptada), anotados en `BACKLOG.md`.
+- **E10.2 no está cerrada:** falta la validación real con modelos.

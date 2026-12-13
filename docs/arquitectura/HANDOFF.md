@@ -10,6 +10,8 @@ E9 autorizada para integrar, empaquetar sin firma y publicar solo el código tra
 
 E10.2 (versión 0.0.3, preparada en `fix/r3.1-context-retention`): la prueba real con Basalt fue satisfactoria según Chris. **Pendiente de cierre formal:** la verificación independiente exigida por AGENTS.md, pospuesta por decisión de Chris. Ver `docs/desarrollo/R3.1-PROGRESO.md`.
 
+**CAS 0.0.4 (2026-12-13), candidata en `feat/dogfooding-improvements`, sin push ni integración.** V2.5 (E0–E13) y E11.1 implementadas; auditoría independiente de Codex con 13 hallazgos, 11 corregidos, CAS-004-12 diferido y CAS-004-13 aceptado; verificación independiente de las correcciones «apto para validación final». Pendiente: validación real de Chris con la app instalada, incluida E10.2, que sigue sin cierre formal. Ver `docs/desarrollo/AUDITORIA-004-ENTREGA.md` y `docs/desarrollo/BACKLOG.md`.
+
 ## 1. Estado actual
 
 - **Etapa**: arquitectura y planificación **cerradas y aprobadas** (revisión 3, D-11). Auditoría del núcleo **aprobada y cerrada** (auditorias/AUDITORIA-NUCLEO-E4-E5-2026-12-10.md). No habrá más revisiones generales ni planificación previa; los cambios posteriores se registran como ADR breves junto al código. **R0 ejecutada y aprobada definitivamente por Chris (2026-12-10)**, incluyendo las revisiones de diseño R0-UX, R0-UX.2 y R0-UX.3; validación manual satisfactoria del instalador y de la aplicación real; versión inicial **0.0.1**. Hay código (monorepo pnpm + app Electron), Git local en `main` con el primer commit autorizado por Chris; **sin repositorio remoto, sin pushes, sin tags, sin ramas adicionales**. **R1 pendiente de autorización explícita.**
