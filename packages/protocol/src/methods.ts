@@ -4,6 +4,18 @@ import {
   permissionsGetSettingsParamsSchema,
   permissionsSetSettingsParamsSchema,
 } from './permissions';
+import {
+  PRIVACY_STATUS_METHOD,
+  PRIVACY_DELETE_PREVIEW_METHOD,
+  PRIVACY_CLEANUP_METHOD,
+  PRIVACY_DELETE_BACKUP_METHOD,
+  PRIVACY_CLEAR_REJECTIONS_METHOD,
+  privacyStatusParamsSchema,
+  privacyDeletePreviewParamsSchema,
+  privacyCleanupParamsSchema,
+  privacyDeleteBackupParamsSchema,
+  privacyClearRejectionsParamsSchema,
+} from './privacy';
 import { z } from 'zod';
 import { domainErrorDtoSchema } from './domain-errors';
 import { CAS_ERROR_CODES } from './errors';
@@ -499,6 +511,11 @@ export const METHOD_PARAMS_SCHEMAS = {
   [CHECKPOINTS_DELETE_METHOD]: checkpointsDeleteParamsSchema,
   [CHECKPOINTS_FILES_METHOD]: checkpointsFilesParamsSchema,
   [PROJECTS_SET_FOLDER_ACCESS_METHOD]: projectsSetFolderAccessParamsSchema,
+  [PRIVACY_STATUS_METHOD]: privacyStatusParamsSchema,
+  [PRIVACY_DELETE_PREVIEW_METHOD]: privacyDeletePreviewParamsSchema,
+  [PRIVACY_CLEANUP_METHOD]: privacyCleanupParamsSchema,
+  [PRIVACY_DELETE_BACKUP_METHOD]: privacyDeleteBackupParamsSchema,
+  [PRIVACY_CLEAR_REJECTIONS_METHOD]: privacyClearRejectionsParamsSchema,
 } as const satisfies Record<string, z.ZodType>;
 
 export type KnownMethod = keyof typeof METHOD_PARAMS_SCHEMAS;

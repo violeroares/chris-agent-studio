@@ -54,7 +54,10 @@ export interface PurgeChoices {
 
 /** Removes the content of a conversation already marked as deleted. Runs inside a transaction. */
 export function purgeConversation(driver: SqlDriver, threadId: string, choices: PurgeChoices = {}): void {
-  driver.run(`UPDATE threads SET title = '', objective = NULL WHERE id = ? AND deleted_at IS NOT NULL`, [threadId]);
+  driver.run(`UPDATE threads SET title = '', objective = NULL, purged_at = ? WHERE id = ? AND deleted_at IS NOT NULL`, [
+    Date.now(),
+    threadId,
+  ]);
   for (const { table, set, owner } of SCRUBBED_TABLES) {
     driver.run(`UPDATE ${table} SET ${set} WHERE ${owner(`${table}.`)} = ?`, [threadId]);
   }

@@ -40,7 +40,7 @@ function freeName(path: string, suffix: string): string {
  * `VACUUM INTO` writes a consistent copy of the committed state, WAL content included, without
  * stopping the database. The copy is opened and checked before it gets its final name.
  */
-async function copyDatabase(
+export async function copyDatabase(
   driver: SqlDriver,
   path: string,
   suffix: string,
@@ -67,7 +67,7 @@ async function copyDatabase(
     return target;
   } catch (error) {
     rmSync(temporary, { force: true });
-    throw new Error('database backup failed; the migration was not run', { cause: error });
+    throw new Error('database backup failed; nothing was changed', { cause: error });
   }
 }
 

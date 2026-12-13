@@ -535,4 +535,11 @@ WHEN NEW.source = 'agent' AND EXISTS (SELECT 1 FROM threads WHERE id = NEW.sourc
     id: '0025_pending_file_deletions',
     sql: `CREATE TABLE pending_file_deletions (checkpoint_id TEXT PRIMARY KEY, created_at INTEGER NOT NULL);`,
   },
+  {
+    // E11.1a: which deletions already removed their content (earlier ones did not), and the key
+    // under which rejected suggestions are remembered without their text.
+    id: '0026_purged_conversations',
+    sql: `ALTER TABLE threads ADD COLUMN purged_at INTEGER NULL;
+CREATE TABLE profile_keys (name TEXT PRIMARY KEY, value TEXT NOT NULL);`,
+  },
 ];

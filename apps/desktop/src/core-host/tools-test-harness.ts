@@ -73,6 +73,7 @@ export async function setup(options: { confirmWrite?: boolean; confirmPermission
     secretChannel: { encrypt: async (v) => v, decrypt: async (v) => v, close: () => undefined },
     providerFactory: provider,
     pickFolder: async () => currentPick,
+    dbPath: join(dataDir, 'studio.db'),
     tools: {
       checkpointsDir: join(dataDir, 'checkpoints'),
       protectedRoots: [dataDir],

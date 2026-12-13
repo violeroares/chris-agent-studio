@@ -80,6 +80,7 @@ import { createProviderRegistry, toolCallingSupport, type ProviderFactory } from
 import { createGitHandlers } from './git-handlers';
 import { createProfileHandlers, type AvatarPicker } from './profile';
 import { createToolsService, type PermissionConfirmer, type WriteAccessConfirmer } from './tools-service';
+import { createPrivacyService } from './privacy-service';
 import { createSecretResolver } from './secrets';
 import type { FolderPicker } from './folders';
 import { createWorkspace } from './workspace-handlers';
@@ -153,6 +154,8 @@ export interface CoreHostServicesOptions {
   readonly providerFactory?: ProviderFactory;
   /** Native folder dialog (main). Without it no folder can be granted. */
   readonly pickFolder?: FolderPicker;
+  /** The profile database file; without it there are no copies to manage nor cleanup. */
+  readonly dbPath?: string;
   /** Where the avatar lives and how it is chosen; without it the profile has no picture. */
   readonly profile?: { readonly dir: string; readonly pickAvatar: AvatarPicker };
   /**
@@ -559,6 +562,14 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     },
 
     ...(toolsService !== null ? toolsService.handlers() : {}),
+    ...(toolsService === null || options.dbPath === undefined || options.tools === undefined
+      ? {}
+      : createPrivacyService({
+          driver,
+          dbPath: options.dbPath,
+          checkpointsDir: options.tools.checkpointsDir,
+          removeCheckpoint: toolsService.removeCheckpoint,
+        }).handlers),
     ...workspace.handlers({ runtime, bus, pickFolder: options.pickFolder ?? (async () => null) }),
   };
   const git = createGitHandlers({

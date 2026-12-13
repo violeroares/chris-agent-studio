@@ -500,6 +500,7 @@ export function createToolsService(options: ToolsServiceOptions) {
     handlers,
     recover,
     checkpoints: checkpointRepo,
+    removeCheckpoint,
     /** The points taken for a conversation, removed with their copies when the user asks. */
     removeThreadCheckpoints: async (threadId: string): Promise<void> => {
       for (const id of checkpointRepo.idsOfThread(threadId)) await removeCheckpoint(id);

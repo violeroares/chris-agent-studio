@@ -135,6 +135,7 @@ async function initialize(
     driver,
     secretChannel,
     pickFolder,
+    dbPath,
     profile: { dir: join(dirname(dbPath), 'profile'), pickAvatar },
     tools: {
       checkpointsDir: join(dirname(dbPath), 'checkpoints'),
