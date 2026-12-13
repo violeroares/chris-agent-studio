@@ -26,6 +26,7 @@ import {
 } from '@cas/protocol';
 import { z } from 'zod';
 import type { SqlDriver } from './driver';
+import { withTransaction } from './transaction';
 import { parseJsonColumn, parseNullableJsonColumn, toIso } from './row-helpers';
 
 /**
@@ -762,5 +763,37 @@ export class CheckpointRepository {
 
   delete(id: string): void {
     this.driver.run('DELETE FROM checkpoints WHERE id = ?', [id]);
+  }
+
+  idsOfThread(threadId: string): string[] {
+    return this.driver.all<{ id: string }>('SELECT id FROM checkpoints WHERE thread_id = ?', [threadId]).map((row) => row.id);
+  }
+
+  deletedConversations(threadIds: readonly string[]): ReadonlySet<string> {
+    if (threadIds.length === 0) return new Set();
+    return new Set(
+      this.driver
+        .all<{ id: string }>(
+          `SELECT id FROM threads WHERE deleted_at IS NOT NULL AND id IN (${threadIds.map(() => '?').join(',')})`,
+          [...threadIds],
+        )
+        .map((row) => row.id),
+    );
+  }
+
+  /** The record goes now; the files are owed until `filesRemoved` says otherwise. */
+  release(id: string, now: number = Date.now()): void {
+    withTransaction(this.driver, () => {
+      this.driver.run('INSERT OR IGNORE INTO pending_file_deletions (checkpoint_id, created_at) VALUES (?, ?)', [id, now]);
+      this.delete(id);
+    });
+  }
+
+  pendingFileDeletions(): string[] {
+    return this.driver.all<{ checkpoint_id: string }>('SELECT checkpoint_id FROM pending_file_deletions').map((row) => row.checkpoint_id);
+  }
+
+  filesRemoved(id: string): void {
+    this.driver.run('DELETE FROM pending_file_deletions WHERE checkpoint_id = ?', [id]);
   }
 }

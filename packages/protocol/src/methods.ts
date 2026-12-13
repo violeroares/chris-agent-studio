@@ -115,6 +115,8 @@ import {
   approvalsDecideParamsSchema,
   approvalsListParamsSchema,
   checkpointsCreateParamsSchema,
+  checkpointsDeleteParamsSchema,
+  checkpointsFilesParamsSchema,
   checkpointsListParamsSchema,
   checkpointsRestoreParamsSchema,
   journalListParamsSchema,
@@ -125,6 +127,8 @@ import {
   APPROVALS_DECIDE_METHOD,
   APPROVALS_LIST_METHOD,
   CHECKPOINTS_CREATE_METHOD,
+  CHECKPOINTS_DELETE_METHOD,
+  CHECKPOINTS_FILES_METHOD,
   CHECKPOINTS_LIST_METHOD,
   CHECKPOINTS_RESTORE_METHOD,
   JOURNAL_LIST_METHOD,
@@ -492,6 +496,8 @@ export const METHOD_PARAMS_SCHEMAS = {
   [CHECKPOINTS_LIST_METHOD]: checkpointsListParamsSchema,
   [CHECKPOINTS_CREATE_METHOD]: checkpointsCreateParamsSchema,
   [CHECKPOINTS_RESTORE_METHOD]: checkpointsRestoreParamsSchema,
+  [CHECKPOINTS_DELETE_METHOD]: checkpointsDeleteParamsSchema,
+  [CHECKPOINTS_FILES_METHOD]: checkpointsFilesParamsSchema,
   [PROJECTS_SET_FOLDER_ACCESS_METHOD]: projectsSetFolderAccessParamsSchema,
 } as const satisfies Record<string, z.ZodType>;
 

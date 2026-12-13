@@ -369,10 +369,11 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
       runtime.renameThread(parsed.threadId, parsed.title);
       return { ok: true };
     },
-    [THREADS_DELETE_METHOD]: (params) => {
+    [THREADS_DELETE_METHOD]: async (params) => {
       const parsed = threadsDeleteParamsSchema.parse(params ?? {});
       runtime.deleteThread(parsed.threadId, { approvedMemories: parsed.approvedMemories });
       toolsService?.host.rules.forgetThread(parsed.threadId);
+      if (parsed.restorePoints === 'delete') await toolsService?.removeThreadCheckpoints(parsed.threadId);
       return { ok: true };
     },
     [MESSAGES_LIST_METHOD]: (params) => {

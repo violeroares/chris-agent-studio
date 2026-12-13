@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   CHECKPOINTS_CREATE_METHOD,
+  CHECKPOINTS_DELETE_METHOD,
+  CHECKPOINTS_FILES_METHOD,
   CHECKPOINTS_LIST_METHOD,
   CHECKPOINTS_RESTORE_METHOD,
   JOURNAL_LIST_METHOD,
@@ -9,12 +11,15 @@ import {
   PERMISSIONS_LIST_METHOD,
   PERMISSIONS_REVOKE_METHOD,
   PROJECTS_SET_FOLDER_ACCESS_METHOD,
+  checkpointsDeleteResultSchema,
+  checkpointsFilesResultSchema,
   checkpointsListResultSchema,
   checkpointsRestoreResultSchema,
   journalListResultSchema,
   permissionsListResultSchema,
   type ApprovalDTO,
   type CheckpointDTO,
+  type CheckpointFile,
   type ProjectDTO,
   type RestoreReport,
 } from '@cas/protocol';
@@ -241,25 +246,71 @@ function Matrix({ client, initialProjectId }: { client: ToolsClient | null; init
   );
 }
 
-function CheckpointRow({ checkpoint, onRestore }: { checkpoint: CheckpointDTO; onRestore: (checkpoint: CheckpointDTO) => void }) {
+function CheckpointRow({
+  client,
+  checkpoint,
+  onRestore,
+  onDelete,
+}: {
+  client: ToolsClient | null;
+  checkpoint: CheckpointDTO;
+  onRestore: (checkpoint: CheckpointDTO) => void;
+  onDelete: (checkpoint: CheckpointDTO) => void;
+}) {
   const { t } = useTranslation();
   const when = useWhen();
+  const [files, setFiles] = useState<CheckpointFile[] | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const missing = checkpoint.missingFiles ?? 0;
+  const date = when(checkpoint.createdAt);
+  const toggle = async () => {
+    setFailure(null);
+    if (files !== null) return setFiles(null);
+    if (client === null) return;
+    try {
+      setFiles(checkpointsFilesResultSchema.parse(await client.request(CHECKPOINTS_FILES_METHOD, { checkpointId: checkpoint.id })).files);
+    } catch (cause) {
+      setFailure(errorText(cause));
+    }
+  };
   return (
-    <div className="li cp-row" data-testid={`checkpoint-${checkpoint.id}`}>
-      <span className="tile">
-        <Icon name="history" />
-      </span>
-      <span className="grow">
-        <span className="t mono">{checkpoint.folderPath}</span>
-        <span className="s">
-          {when(checkpoint.createdAt)} · {checkpoint.reason} · {t('r3_checkpointFiles', { count: checkpoint.fileCount })}
+    <div data-testid={`checkpoint-${checkpoint.id}`}>
+      <div className="li cp-row">
+        <span className="tile">
+          <Icon name="history" />
         </span>
-      </span>
-      {!checkpoint.complete && <span className="tag warn">{t('r3_checkpointPartial')}</span>}
-      {checkpoint.restoredAt !== null && <span className="tag dash">{t('r3_checkpointRestored')}</span>}
-      <button type="button" className="btn sec sm" aria-label={t('r3_restoreNamed', { when: when(checkpoint.createdAt) })} onClick={() => onRestore(checkpoint)}>
-        {t('r3_restore')}
-      </button>
+        <span className="grow">
+          <span className="t mono">{checkpoint.folderPath}</span>
+          <span className="s">
+            {date} · {checkpoint.reason} · {t('r3_checkpointFiles', { count: checkpoint.fileCount })}
+          </span>
+        </span>
+        {!checkpoint.complete && <span className="tag warn">{t('r3_checkpointPartial')}</span>}
+        {missing > 0 && <span className="tag warn">{t('e11_checkpointMissing', { count: missing })}</span>}
+        {checkpoint.conversationDeleted === true && <span className="tag dash">{t('e11_conversationDeleted')}</span>}
+        {checkpoint.restoredAt !== null && <span className="tag dash">{t('r3_checkpointRestored')}</span>}
+        <button type="button" className="btn ghost sm" aria-expanded={files !== null} aria-label={t('e11_checkpointFilesNamed', { when: date })} onClick={() => void toggle()}>
+          {t('e11_checkpointShowFiles')}
+        </button>
+        <button type="button" className="btn sec sm" aria-label={t('r3_restoreNamed', { when: date })} onClick={() => onRestore(checkpoint)}>
+          {t('r3_restore')}
+        </button>
+        <button type="button" className="btn ghost sm" aria-label={t('e11_checkpointDeleteNamed', { when: date })} onClick={() => onDelete(checkpoint)}>
+          {t('e11_delete')}
+        </button>
+      </div>
+      {files !== null && (
+        <ul className="muted" data-testid={`checkpoint-files-${checkpoint.id}`}>
+          {files.map((file) => (
+            <li key={file.path}>
+              <span className="mono">{file.path}</span>
+              {!file.existed && ` — ${t('e11_fileWasNew')}`}
+              {file.missing && ` — ${t('e11_fileMissing')}`}
+            </li>
+          ))}
+        </ul>
+      )}
+      {failure !== null && <p className="note err" role="alert">{failure}</p>}
     </div>
   );
 }
@@ -305,6 +356,8 @@ function History({ client }: { client: ToolsClient | null }) {
   const checkpoints = useRemote(client, CHECKPOINTS_LIST_METHOD, CHECKPOINT_PARAMS, checkpointsListResultSchema);
   const [restoring, setRestoring] = useState<CheckpointDTO | null>(null);
   const [report, setReport] = useState<RestoreReport | null>(null);
+  const [deleting, setDeleting] = useState<CheckpointDTO | null>(null);
+  const [filesPending, setFilesPending] = useState(false);
   const decided = useMemo(() => (approvals ?? []).filter((approval) => approval.status !== 'pending'), [approvals]);
   return (
     <>
@@ -335,9 +388,29 @@ function History({ client }: { client: ToolsClient | null }) {
       {checkpoints.data !== undefined && checkpoints.data.checkpoints.length === 0 && <p className="muted">{t('r3_noCheckpoints')}</p>}
       <div className="list" data-testid="checkpoints-list">
         {checkpoints.data?.checkpoints.map((checkpoint) => (
-          <CheckpointRow key={checkpoint.id} checkpoint={checkpoint} onRestore={setRestoring} />
+          <CheckpointRow key={checkpoint.id} client={client} checkpoint={checkpoint} onRestore={setRestoring} onDelete={setDeleting} />
         ))}
       </div>
+      {filesPending && (
+        <p className="note" role="status">
+          {t('e11_checkpointFilesPending')}
+        </p>
+      )}
+      {deleting !== null && client !== null && (
+        <ProjectedDialog
+          title="e11_checkpointDeleteTitle"
+          submitLabel="e11_delete"
+          testId="dialog-checkpoint-delete"
+          onClose={() => setDeleting(null)}
+          onSubmit={async () => {
+            const result = checkpointsDeleteResultSchema.parse(await client.request(CHECKPOINTS_DELETE_METHOD, { checkpointId: deleting.id }));
+            setFilesPending(result.filesPending);
+            checkpoints.reload();
+          }}
+        >
+          <p>{t('e11_checkpointDeleteConfirm', { folder: deleting.folderPath })}</p>
+        </ProjectedDialog>
+      )}
       {report !== null && (
         <p className="note" role="status" data-testid="restore-report">
           {t('r3_restoreDone', { restored: report.restored.length, removed: report.removed.length, skipped: report.skipped.length, extras: report.extras.length })}

@@ -54,6 +54,7 @@ export const CONVERSATION_INVENTORY: Readonly<Record<string, InventoryEntry>> = 
   memories: entry('by-choice', 'title content', 'id scope scope_id source status source_thread_id access_json'),
   // Normalized text of rejected suggestions: removed with the conversation they came from. Older rows
   // have no record of it (H-11).
+  pending_file_deletions: entry('unrelated', '', 'checkpoint_id'),
   memory_rejections: entry('by-choice', '', 'scope scope_id content_key source_thread_id'),
   summarizer_usage: entry('unrelated', '', 'thread_id'),
   agents: entry('unrelated', '', 'id kind name role instructions model_preference_json tool_policy_json'),

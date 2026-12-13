@@ -530,4 +530,9 @@ WHEN EXISTS (SELECT 1 FROM threads WHERE id = NEW.thread_id AND deleted_at IS NO
 CREATE TRIGGER guard_memories BEFORE INSERT ON memories
 WHEN NEW.source = 'agent' AND EXISTS (SELECT 1 FROM threads WHERE id = NEW.source_thread_id AND deleted_at IS NOT NULL) BEGIN SELECT RAISE(IGNORE); END;`,
   },
+  {
+    // E11.1a: copies whose record is gone but whose files could not be removed yet.
+    id: '0025_pending_file_deletions',
+    sql: `CREATE TABLE pending_file_deletions (checkpoint_id TEXT PRIMARY KEY, created_at INTEGER NOT NULL);`,
+  },
 ];

@@ -5,6 +5,8 @@ import {
   APPROVALS_DECIDE_METHOD,
   APPROVALS_LIST_METHOD,
   CHECKPOINTS_CREATE_METHOD,
+  CHECKPOINTS_DELETE_METHOD,
+  CHECKPOINTS_FILES_METHOD,
   CHECKPOINTS_LIST_METHOD,
   CHECKPOINTS_RESTORE_METHOD,
   DEFAULT_AGENT_TOOL_POLICY,
@@ -35,6 +37,8 @@ import {
   approvalsDecideParamsSchema,
   approvalsListParamsSchema,
   checkpointsCreateParamsSchema,
+  checkpointsDeleteParamsSchema,
+  checkpointsFilesParamsSchema,
   checkpointsListParamsSchema,
   checkpointsRestoreParamsSchema,
   journalListParamsSchema,
@@ -140,10 +144,26 @@ export function createToolsService(options: ToolsServiceOptions) {
     },
   };
 
+  /** Removes a point and its copies; what cannot be removed now stays recorded and is retried. */
+  async function removeFiles(id: string): Promise<boolean> {
+    try {
+      await snapshots.remove(id);
+      checkpointRepo.filesRemoved(id);
+      return true;
+    } catch {
+      options.logger?.log('warn', 'restore point files not removed yet', { checkpointId: id });
+      return false;
+    }
+  }
+
+  async function removeCheckpoint(id: string): Promise<boolean> {
+    checkpointRepo.release(id);
+    return removeFiles(id);
+  }
+
   function pruneCheckpoints(projectId: string | null): void {
     for (const id of checkpointRepo.olderThanNewest(projectId, CHECKPOINT_RETENTION)) {
-      checkpointRepo.delete(id);
-      void snapshots.remove(id).catch(() => undefined);
+      void removeCheckpoint(id);
     }
   }
 
@@ -215,6 +235,7 @@ export function createToolsService(options: ToolsServiceOptions) {
     const cancelledApprovals = approvals.cancelAllPending();
     const recovered = toolCalls.recoverInterrupted();
     let reconciled = 0;
+    for (const id of checkpointRepo.pendingFileDeletions()) await removeFiles(id);
     for (const { entry, canonicalJson } of journal.uncertain()) {
       const tool = definitions.find((candidate) => candidate.name === entry.toolName);
       const call = toolCalls.get(entry.toolCallId);
@@ -385,15 +406,41 @@ export function createToolsService(options: ToolsServiceOptions) {
         }
         return { entry: resolved };
       },
-      [CHECKPOINTS_LIST_METHOD]: (params) => {
+      [CHECKPOINTS_LIST_METHOD]: async (params) => {
         const input = checkpointsListParamsSchema.parse(params ?? {});
-        return {
-          checkpoints: checkpointRepo.list({
+        const points = checkpointRepo.list({
             ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
             ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
-          }),
+        });
+        const deleted = checkpointRepo.deletedConversations(points.flatMap((point) => (point.threadId === null ? [] : [point.threadId])));
+        return {
+          checkpoints: await Promise.all(
+            points.map(async (point) => ({
+              ...point,
+              conversationDeleted: point.threadId !== null && deleted.has(point.threadId),
+              // No manifest: none of what it claims to hold can be restored.
+              missingFiles: await snapshots.files(point.id).then(
+                (files) => files.filter((file) => file.missing).length,
+                () => Math.max(1, point.fileCount),
+              ),
+            })),
+          ),
         };
+      },
+      [CHECKPOINTS_FILES_METHOD]: async (params) => {
+        const input = checkpointsFilesParamsSchema.parse(params ?? {});
+        if (checkpointRepo.get(input.checkpointId) === null) {
+          throw new DomainError('VALIDATION', 'checkpoint not found');
+        }
+        return { files: await snapshots.files(input.checkpointId) };
+      },
+      [CHECKPOINTS_DELETE_METHOD]: async (params) => {
+        const input = checkpointsDeleteParamsSchema.parse(params ?? {});
+        if (checkpointRepo.get(input.checkpointId) === null) {
+          throw new DomainError('VALIDATION', 'checkpoint not found');
+        }
+        return { filesPending: !(await removeCheckpoint(input.checkpointId)) };
       },
       [CHECKPOINTS_CREATE_METHOD]: async (params) => {
         const input = checkpointsCreateParamsSchema.parse(params ?? {});
@@ -453,6 +500,10 @@ export function createToolsService(options: ToolsServiceOptions) {
     handlers,
     recover,
     checkpoints: checkpointRepo,
+    /** The points taken for a conversation, removed with their copies when the user asks. */
+    removeThreadCheckpoints: async (threadId: string): Promise<void> => {
+      for (const id of checkpointRepo.idsOfThread(threadId)) await removeCheckpoint(id);
+    },
     dispose: async (): Promise<void> => {
       try {
         host.dispose();

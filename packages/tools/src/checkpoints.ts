@@ -1,7 +1,7 @@
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile, lstat } from 'node:fs/promises';
 import * as nodePath from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { DomainError, type GrantedFolder, type RestoreReport } from '@cas/protocol';
+import { DomainError, type CheckpointFile, type GrantedFolder, type RestoreReport } from '@cas/protocol';
 import { PathDeniedError, PathGuard } from './path-guard';
 import { sha256Hex } from './util';
 
@@ -274,6 +274,19 @@ export class CheckpointService {
       await walk(folder.path).catch(() => undefined);
     }
     return report;
+  }
+
+  /** What a point holds, and which of its copies are gone. An unreadable manifest is a damaged point. */
+  async files(id: string): Promise<CheckpointFile[]> {
+    const manifest = await this.read(id);
+    return Promise.all(
+      manifest.entries.map(async (entry) => ({
+        path: entry.rel,
+        existed: entry.existed,
+        size: entry.size,
+        missing: entry.blob !== null && (await stat(nodePath.join(this.dir(id), 'blobs', entry.blob)).then(() => false, () => true)),
+      })),
+    );
   }
 
   async remove(id: string): Promise<void> {

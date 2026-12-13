@@ -137,6 +137,8 @@ export const threadsDeleteParamsSchema = z
     threadId: entityIdSchema,
     /** Memory approved from the conversation; kept unless asked. */
     approvedMemories: z.enum(['keep', 'delete']).optional(),
+    /** File copies taken for it; kept unless asked. The user's own files are never touched. */
+    restorePoints: z.enum(['keep', 'delete']).optional(),
   })
   .strict();
 
