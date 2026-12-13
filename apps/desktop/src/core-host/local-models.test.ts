@@ -66,3 +66,21 @@ describe('local engine models', () => {
     expect(calls.slice(before).some((call) => call.url.endsWith('/api/generate'))).toBe(false);
   });
 });
+
+describe('a Basalt engine', () => {
+  const ask = async (props: unknown, the = provider()) => {
+    const fetchImpl: ProviderFetch = async (url) => {
+      const found = url.endsWith('/props');
+      return { ok: found, status: found ? 200 : 404, body: null, json: async () => props, text: async () => '' };
+    };
+    const local = createLocalModels({ bus: new StudioEventBus(), providers: { get: () => the } as unknown as ProviderRepository, models: {} as ModelRepository, inUse: () => [], fetchImpl });
+    return (await local.enrich(the, listed, new AbortController().signal))[0]!.capabilities;
+  };
+
+  it('takes a reasoning effort only when it says so itself', async () => {
+    expect(await ask({ basalt: {}, chat_template_caps: { supports_reasoning_effort: true } })).toContain('reasoning_effort');
+    for (const props of [{ chat_template_caps: { supports_reasoning_effort: true } }, { basalt: {}, chat_template_caps: {} }, {}]) {
+      expect(await ask(props)).not.toContain('reasoning_effort');
+    }
+  });
+});

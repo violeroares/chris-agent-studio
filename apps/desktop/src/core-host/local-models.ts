@@ -18,7 +18,7 @@ import {
   type ProviderDTO,
 } from '@cas/protocol';
 import type { ModelRepository, ProviderRepository } from '@cas/persistence';
-import { createOllamaClient, type OllamaClient, type ProviderFetch } from '@cas/providers';
+import { createOllamaClient, takesReasoningEffort, type OllamaClient, type ProviderFetch } from '@cas/providers';
 import type { RequestHandler } from './composition';
 
 /** Asking is quick; loading a large model from disk is not. */
@@ -37,8 +37,11 @@ export function createLocalModels(deps: LocalModelsDeps) {
   const client = (provider: ProviderDTO): OllamaClient => createOllamaClient(provider.baseUrl, deps.fetchImpl);
 
   /** Only a local, compatible provider without a key is ever asked. */
+  const ownable = (provider: ProviderDTO): boolean =>
+    provider.location === 'local' && provider.kind === 'openai-compatible' && provider.credentialId === null && provider.enabled;
+
   async function engine(provider: ProviderDTO): Promise<OllamaClient | null> {
-    if (provider.location !== 'local' || provider.kind !== 'openai-compatible' || provider.credentialId !== null || !provider.enabled) return null;
+    if (!ownable(provider)) return null;
     const ollama = client(provider);
     return (await ollama.detect(AbortSignal.timeout(ASK_TIMEOUT_MS))) ? ollama : null;
   }
@@ -58,7 +61,10 @@ export function createLocalModels(deps: LocalModelsDeps) {
   /** Adds what the engine knows. A failure leaves the plain listing: it is never required. */
   async function enrich(provider: ProviderDTO, listed: readonly ModelInfo[], signal: AbortSignal): Promise<ModelInfo[]> {
     const ollama = await engine(provider);
-    if (ollama === null) return [...listed];
+    if (ollama === null) {
+      if (!ownable(provider) || !(await takesReasoningEffort(provider.baseUrl, signal, deps.fetchImpl))) return [...listed];
+      return listed.map((info) => ({ ...info, capabilities: [...new Set([...info.capabilities, 'reasoning' as const, 'reasoning_effort' as const])] }));
+    }
     const running = await ollama.running(signal).catch(() => []);
     const enriched: ModelInfo[] = [];
     for (const info of listed) {

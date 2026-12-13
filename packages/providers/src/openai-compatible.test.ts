@@ -646,3 +646,19 @@ describe('openai-compatible: usage details', () => {
     expect(events).toContainEqual({ type: 'usage', inputTokens: 100, outputTokens: 40, cachedInputTokens: 90, reasoningOutputTokens: 30, exact: true });
   });
 });
+
+describe('reasoning effort on a compatible endpoint', () => {
+  it('sends it only when the request carries one, with off spelled as none', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const fetchImpl: ProviderFetch = async (_url, init) => {
+      bodies.push(JSON.parse(init.body!) as Record<string, unknown>);
+      throw new Error('stop here');
+    };
+    const provider = new OpenAICompatibleProvider({ baseUrl: 'https://fake.local', fetchImpl });
+    for (const effort of [undefined, 'low', 'off'] as const) {
+      const request = { model: 'm', messages: [{ role: 'user' as const, parts: [{ type: 'text' as const, text: 'x' }] }], ...(effort === undefined ? {} : { reasoning: { effort } }) };
+      await expect((async () => { for await (const _ of provider.stream(request, new AbortController().signal)) void _; })()).rejects.toThrow();
+    }
+    expect(bodies.map((body) => body['reasoning_effort'])).toEqual([undefined, 'low', 'none']);
+  });
+});

@@ -2,6 +2,7 @@ import { ARTIFACTS_SAVE_METHOD } from '@cas/protocol';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactElement } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  effortLevels,
   ATTACHMENTS_MAX_FILES,
   ATTACHMENTS_PICK_METHOD,
   ATTACHMENTS_REMOVE_METHOD,
@@ -2466,7 +2467,7 @@ function ReasoningPill({
 }): ReactElement | null {
   const { t } = useTranslation();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const levels = reasoningLevels(model);
+  const levels = effortLevels(model.capabilities);
   if (levels.length === 0) return null;
   const current = (levels as readonly string[]).includes(choice) ? choice : '';
   const label = current === '' ? t('reasoningDefault') : t(`reasoningEffort${current.charAt(0).toUpperCase()}${current.slice(1)}`);
@@ -2501,17 +2502,3 @@ function ReasoningPill({
   );
 }
 
-/**
- * The effort levels one model really admits (MOD-01). Only a kind whose API
- * is known to accept an effort parameter offers levels; a model without the
- * `reasoning` capability never does. Until a kind's effort shape is settled
- * here, the honest answer is no levels, so the selector stays out (UX-02:
- * hidden when the model admits no configurable reasoning).
- */
-function reasoningLevels(model: { readonly capabilities: readonly string[] }): readonly ReasoningEffort[] {
-  if (!model.capabilities.includes('reasoning')) return [];
-  // Honest by default: no kind is claimed to accept effort parameters until
-  // its API shape is verified (MOD-01), so nothing is offered that the
-  // runtime would drop.
-  return [];
-}

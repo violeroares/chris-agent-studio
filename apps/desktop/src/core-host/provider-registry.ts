@@ -8,6 +8,7 @@ import type {
 } from '@cas/core';
 import type { ReasoningSettings } from '@cas/protocol';
 import {
+  effortLevels,
   CREDENTIAL_TRANSPORT_MESSAGE,
   DomainError,
   isSecureEndpoint,
@@ -166,6 +167,11 @@ export function modelReasoningCapabilities(kind: ProviderKind, stored: ProviderM
       return { supported: reported, efforts: [], budget: reported };
     case 'openai':
       return { supported: reported, efforts: [], budget: false };
+    case 'openai-compatible': {
+      // Only what the engine itself said at discovery: a compatible endpoint is not assumed to take it.
+      const efforts = effortLevels(stored?.capabilities ?? []);
+      return { supported: efforts.length > 0, efforts, budget: false };
+    }
     default:
       return { supported: false, efforts: [], budget: false };
   }

@@ -5,7 +5,7 @@ import {
   MODELS_RUNTIME_METHOD,
   MODELS_SET_PARAMETERS_METHOD,
   MODELS_UNLOAD_METHOD,
-  REASONING_EFFORTS,
+  effortLevels,
   modelsRuntimeResultSchema,
   type ModelsRuntime,
   type ProviderModel,
@@ -42,6 +42,7 @@ export function ModelSettings({
   // MOD-01 (0.0.9): the model's default reasoning effort is a choice, not a
   // number; '' means "the provider's default".
   const [effort, setEffort] = useState<string>(model.reasoningEffortOverride ?? '');
+  const levels = effortLevels(model.capabilities);
   const [runtime, setRuntime] = useState<ModelsRuntime | null>(null);
   const [busy, setBusy] = useState<'save' | 'load' | 'unload' | null>(null);
   const [outcome, setOutcome] = useState<{ text: string; error: boolean } | null>(null);
@@ -126,22 +127,24 @@ export function ModelSettings({
         <h4 className="set-section-title">{t('providerModelParams')}</h4>
         <p className="set-row-desc muted">{t('modelParamsHelp')}</p>
         <div className="model-fields">
-          <label data-testid="model-param-reasoningEffort">
-            {t('reasoningEffort')}
-            <select
-              className="inp"
-              data-testid="model-param-reasoningEffort-select"
-              value={effort}
-              onChange={(event) => setEffort(event.target.value)}
-            >
-              <option value="">{t('modelDefault')}</option>
-              {REASONING_EFFORTS.map((level) => (
-                <option key={level} value={level}>
-                  {t(`reasoningEffort${level.charAt(0).toUpperCase()}${level.slice(1)}`)}
-                </option>
-              ))}
-            </select>
-          </label>
+          {levels.length > 0 && (
+            <label data-testid="model-param-reasoningEffort">
+              {t('reasoningEffort')}
+              <select
+                className="inp"
+                data-testid="model-param-reasoningEffort-select"
+                value={effort}
+                onChange={(event) => setEffort(event.target.value)}
+              >
+                <option value="">{t('modelDefault')}</option>
+                {levels.map((level) => (
+                  <option key={level} value={level}>
+                    {t(`reasoningEffort${level.charAt(0).toUpperCase()}${level.slice(1)}`)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {FIELDS.filter((field) => field.key !== 'keepAliveSeconds' || runtime?.supported === true).map((field) => (
             <label key={field.key}>
               {t(field.label)}

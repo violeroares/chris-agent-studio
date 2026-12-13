@@ -16,4 +16,5 @@ export * from './multimodal';
 export * from './openai-compatible';
 export * from './anthropic';
 export * from './openai';
+export * from './basalt';
 export * from './ollama';

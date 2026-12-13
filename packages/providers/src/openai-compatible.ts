@@ -313,6 +313,8 @@ export class OpenAICompatibleProvider implements ModelProvider {
       ...(request.maxOutputTokens !== undefined ? { max_tokens: request.maxOutputTokens } : {}),
       ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
       ...(request.topP !== undefined ? { top_p: request.topP } : {}),
+      // Set only for a model whose engine said it takes it; `none` is its spelling of off.
+      ...(request.reasoning?.effort === undefined ? {} : { reasoning_effort: request.reasoning.effort === 'off' ? 'none' : request.reasoning.effort }),
     });
     // R1-UX.1 audit P2: connect/first-byte/inactivity deadlines bound a server
     // that leaves the connection open; the watchdog aborts the transport and

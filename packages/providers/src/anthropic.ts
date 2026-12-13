@@ -315,7 +315,9 @@ export class AnthropicProvider implements ModelProvider {
     }
     // Only a conversation is sent again: a one-off request would pay to write a cache nobody reads.
     if (body['tools'] !== undefined || messages.length > 1) markEnd(messages);
-    if (request.reasoning?.budgetTokens !== undefined) {
+    // With tools the API requires the thinking blocks back on the next turn, and CAS does not
+    // keep them: asking for thinking there would fail the second request.
+    if (request.reasoning?.budgetTokens !== undefined && (request.tools?.length ?? 0) === 0) {
       // Extended thinking: budget_tokens requires temperature 1, so a custom
       // temperature is not forwarded when thinking is enabled (R1 decision).
       body['thinking'] = { type: 'enabled', budget_tokens: request.reasoning.budgetTokens };

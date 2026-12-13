@@ -27,6 +27,8 @@ export const CAPABILITIES = [
   'vision',
   'json_schema',
   'reasoning',
+  /** The engine takes a reasoning effort per request, as detected from the engine itself. */
+  'reasoning_effort',
   'prompt_cache',
   'exact_token_count',
   'streaming',
@@ -43,6 +45,14 @@ export const capabilitySchema = z.enum(CAPABILITIES);
 export const REASONING_EFFORTS = ['off', 'low', 'medium', 'high'] as const;
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
 export const reasoningEffortSchema = z.enum(REASONING_EFFORTS);
+
+/**
+ * The levels to offer for a model, none unless its engine said it takes them. `medium` is left
+ * out: on the model this was checked with it means the same as `high`.
+ */
+export function effortLevels(capabilities: readonly string[]): readonly ReasoningEffort[] {
+  return capabilities.includes('reasoning_effort') ? ['off', 'low', 'high'] : [];
+}
 
 /**
  * What a model's reasoning can take, as far as the provider is known (MOD-01).
