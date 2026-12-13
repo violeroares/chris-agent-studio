@@ -1,4 +1,5 @@
 import type {
+  AccessOwner,
   AccessPart,
   MessageDTO,
   ModelMessage,
@@ -60,6 +61,7 @@ export interface HistoryBlock {
   readonly folderIds: readonly string[];
   readonly toolGroups: readonly string[];
   readonly projectIds?: readonly string[];
+  readonly within?: readonly AccessOwner[];
   /** For a part of a reply that is being continued: its text, as sent. */
   readonly fragment?: string;
   /** The results of the turn that may be left out. */
@@ -93,7 +95,7 @@ export function scopeAllows(stored: TranscriptScope, current: TranscriptScope): 
   return (
     stored.projectId === current.projectId &&
     stored.agentId === current.agentId &&
-    accessAllows({ folderIds: stored.folderIds, toolGroups: stored.toolGroups ?? [], projectIds: stored.projectIds }, current)
+    accessAllows({ folderIds: stored.folderIds, toolGroups: stored.toolGroups ?? [], projectIds: stored.projectIds, within: stored.within }, current)
   );
 }
 
@@ -102,8 +104,21 @@ export function accessAllows(access: TranscriptAccess, current: TranscriptScope)
   return (
     access.folderIds.every((id) => current.folderIds.includes(id)) &&
     access.toolGroups.every((group) => groupAllowed(group, current)) &&
-    (access.projectIds ?? []).every((id) => id === current.projectId)
+    (access.projectIds ?? []).every((id) => id === current.projectId) &&
+    (access.within ?? []).every((owner) => owner.projectId === current.projectId && owner.agentId === current.agentId)
   );
+}
+
+/** The restrictions of several things put together, each one once. */
+export function mergeWithin(...lists: (readonly AccessOwner[] | undefined)[]): AccessOwner[] {
+  const owners = new Map<string, AccessOwner>();
+  for (const owner of lists.flatMap((list) => list ?? [])) owners.set(JSON.stringify([owner.projectId, owner.agentId]), owner);
+  return [...owners.values()];
+}
+
+/** `within` as it is written: absent when nothing restricts. */
+export function withinOf(owners: readonly AccessOwner[] | undefined): { within?: AccessOwner[] } {
+  return owners === undefined || owners.length === 0 ? {} : { within: [...owners] };
 }
 
 function isAccess(part: TranscriptPart): part is AccessPart {
@@ -134,6 +149,7 @@ function messageBlock(
     folderIds: access.folderIds,
     toolGroups: access.toolGroups,
     projectIds: access.projectIds ?? [],
+    ...withinOf(access.within),
   };
 }
 
@@ -243,6 +259,7 @@ export function buildHistory(input: HistoryInput): HistoryBlock[] {
           {
             folderIds: [...(result.folderId === undefined ? [] : [result.folderId]), ...(result.folderIds ?? [])],
             toolGroups: groupsOf(result),
+            ...withinOf(result.within),
           },
           input.scope,
         ),
@@ -297,6 +314,7 @@ export function buildHistory(input: HistoryInput): HistoryBlock[] {
         const reducible: ReducibleResult[] = [];
         const folderIds = new Set<string>(turnAllowed ? access.folderIds : []);
         const toolGroups = new Set<string>(turnAllowed ? access.toolGroups : []);
+        let within = mergeWithin(turnAllowed ? access.within : []);
         for (const part of turn.assistant.parts) {
           const said = textOf(part);
           if (said !== null) {
@@ -308,12 +326,13 @@ export function buildHistory(input: HistoryInput): HistoryBlock[] {
               ...(result?.folderId === undefined ? [] : [result.folderId]),
               ...(result?.folderIds ?? []),
             ];
-            const needs = { folderIds: from, toolGroups: result === undefined ? [] : groupsOf(result) };
+            const needs = { folderIds: from, toolGroups: result === undefined ? [] : groupsOf(result), ...withinOf(result?.within) };
             const allowed = turnAllowed && accessAllows(needs, input.scope);
             if (!allowed) excluded ??= 'access';
             if (allowed) {
               for (const folder of needs.folderIds) folderIds.add(folder);
               for (const name of needs.toolGroups) toolGroups.add(name);
+              within = mergeWithin(within, needs.within);
             }
             // Provider metadata may itself quote restricted content. Only transport
             // host placeholders for withheld pairs; the persistent ref never changes.
@@ -358,6 +377,7 @@ export function buildHistory(input: HistoryInput): HistoryBlock[] {
           folderIds: [...folderIds],
           toolGroups: [...toolGroups],
           projectIds: turnAllowed ? (access.projectIds ?? []) : [],
+          ...withinOf(within),
           ...(excluded === undefined ? {} : { excluded }),
           ...(cut ? { fragment: turn.assistant.parts.map(textOf).join('') } : {}),
           ...(reducible.length === 0 ? {} : { reducible }),

@@ -193,7 +193,11 @@ describe('PlanService: what another scope may see (H-02)', () => {
     const wider: TranscriptScope = { ...HERE, folderIds: ['fld_1', 'fld_9'] };
     update({ changes: [{ task: 't1', status: 'completed' }, { task: 't2', title: 'dos' }] }, wider);
     expect([task('t1').title.origin, task('t2').title.origin]).toEqual([HERE, HERE]);
-    expect(service.get(context(wider), {}).access).toEqual({ folderIds: ['fld_1'], toolGroups: ['files'] });
+    expect(service.get(context(wider), {}).access).toEqual({
+      folderIds: ['fld_1'],
+      toolGroups: ['files'],
+      within: [{ projectId: HERE.projectId, agentId: HERE.agentId }],
+    });
   });
 
   it('records what the request held on the texts it writes', () => {

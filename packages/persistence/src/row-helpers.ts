@@ -50,6 +50,7 @@ export function parseAccess(json: string | null): TranscriptAccess | null {
           folderIds: value.folderIds,
           toolGroups: value.toolGroups,
           ...(Array.isArray(value.projectIds) ? { projectIds: value.projectIds } : {}),
+          ...(Array.isArray(value.within) ? { within: value.within } : {}),
         }
       : null;
   } catch {

@@ -36,7 +36,7 @@ import { frameSummary, mergeSummaries, parseSummary, renderSummary, SUMMARIZER_I
 import { filesTouched, summaryChunks } from './summary-input';
 import { estimateMessagesTokens, estimateTokens } from './tokens';
 import { transportFailure } from '../transport-failure';
-import { accessAllows, buildHistory, historyMessages, scopeAllows, type HistoryBlock } from './history';
+import { accessAllows, buildHistory, historyMessages, mergeWithin, scopeAllows, withinOf, type HistoryBlock } from './history';
 import type { RunTranscript, TranscriptPort } from './transcript';
 import { factsAccess, hasUnsettled, renderFacts, type OperationRecord } from './facts';
 
@@ -583,12 +583,14 @@ export class ContextManager {
       folderIds: memory.access?.folderIds ?? [],
       toolGroups: memory.access?.toolGroups ?? [],
       projectIds: [...(memory.access?.projectIds ?? []), ...(memory.projectId === null ? [] : [memory.projectId])],
+      ...withinOf(memory.access?.within),
     }));
     // A summary without a record passed as clean, but its project's memory may have been in front of it.
     const unrecorded =
       compaction !== null && compaction.scope == null && scope.projectId !== null ? [scope.projectId] : [];
     const used = [...blocks, ...named, ...remembered];
     const projectIds = [...new Set([...(compaction?.scope?.projectIds ?? []), ...unrecorded, ...used.flatMap((item) => ('projectIds' in item ? (item.projectIds ?? []) : []))])];
+    const within = mergeWithin(compaction?.scope?.within, ...used.map((item) => ('within' in item ? item.within : undefined)));
     const continued: string[] = [];
     for (let index = blocks.length - 1; index >= 0 && blocks[index]!.fragment !== undefined; index -= 1) {
       continued.unshift(blocks[index]!.fragment!);
@@ -612,6 +614,7 @@ export class ContextManager {
           ]),
         ],
         ...(projectIds.length === 0 ? {} : { projectIds }),
+        ...withinOf(within),
       },
       omissions,
       trimmedTokens,
@@ -713,7 +716,7 @@ export class ContextManager {
         : latest.scope.complete === true &&
           // What tools read stays with the agent and project that read it; memory, with its project.
           (latest.scope.folderIds.length + (latest.scope.toolGroups?.length ?? 0) === 0
-            ? accessAllows({ folderIds: [], toolGroups: [], projectIds: latest.scope.projectIds }, scope)
+            ? accessAllows({ folderIds: [], toolGroups: [], projectIds: latest.scope.projectIds, within: latest.scope.within }, scope)
             : scopeAllows(latest.scope, scope)));
     const compaction = usable ? latest : null;
     if (!usable) excluded[latest?.scope == null ? 'unknown' : 'access'] = true;
@@ -783,7 +786,7 @@ export class ContextManager {
         ...old,
         ...(compaction?.scope == null
           ? []
-          : [{ folderIds: compaction.scope.folderIds, toolGroups: compaction.scope.toolGroups ?? [], projectIds: compaction.scope.projectIds ?? [] }]),
+          : [{ folderIds: compaction.scope.folderIds, toolGroups: compaction.scope.toolGroups ?? [], projectIds: compaction.scope.projectIds ?? [], ...withinOf(compaction.scope.within) }]),
       ];
       const stillAllowed = (): boolean => {
         const now = this.scope(input.threadId);
@@ -796,6 +799,7 @@ export class ContextManager {
                 folderIds: [...item.folderIds],
                 toolGroups: [...(item.toolGroups ?? [])],
                 projectIds: [...(item.projectIds ?? [])],
+                ...withinOf('within' in item ? item.within : undefined),
               },
               now,
             ),
@@ -828,11 +832,12 @@ export class ContextManager {
       ];
       const folderIds = new Set([...(compaction?.scope?.folderIds ?? []), ...old.flatMap((block) => block.folderIds)]);
       const toolGroups = new Set([...(compaction?.scope?.toolGroups ?? []), ...old.flatMap((block) => block.toolGroups)]);
+      const within = mergeWithin(compaction?.scope?.within, ...old.map((block) => block.within));
       const created = store.create({
         threadId: input.threadId,
         coversFromMessageId: compaction?.coversFromMessageId ?? old.find((block) => block.messageId !== null)!.messageId!,
         ...covers,
-        scope: { projectId: scope.projectId, agentId: scope.agentId, folderIds: [...folderIds], toolGroups: [...toolGroups], ...(projectIds.length === 0 ? {} : { projectIds }), complete: true as const },
+        scope: { projectId: scope.projectId, agentId: scope.agentId, folderIds: [...folderIds], toolGroups: [...toolGroups], ...(projectIds.length === 0 ? {} : { projectIds }), ...withinOf(within), complete: true as const },
         summary,
         modelRef: input.model.modelRef,
         tokensBefore,
@@ -844,6 +849,7 @@ export class ContextManager {
         folderIds: [...folderIds],
         toolGroups: [...toolGroups],
         projectIds,
+        ...withinOf(within),
       });
       this.bus.emit('compaction.created', {
         compactionId: created.id,

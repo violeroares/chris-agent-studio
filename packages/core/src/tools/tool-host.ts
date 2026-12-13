@@ -2,6 +2,8 @@ import {
   ARTIFACT_TOOL,
   artifactToolInputSchema,
   type ArtifactInput,
+  type AccessOwner,
+  type TranscriptAccess,
   type TranscriptScope,
   PLAN_GET_TOOL,
 } from '@cas/protocol';
@@ -15,6 +17,7 @@ import {
   type ApprovalDecision,
   type ModelToolSpec,
   type OperationClassification,
+  type PermissionLayers,
   type PreparedOperation,
   type ToolCallDTO,
   type ToolDefinition,
@@ -22,7 +25,8 @@ import {
   type ToolInfo,
 } from '@cas/protocol';
 import type { StudioEventBus } from '../event-bus';
-import { evaluatePolicy } from '../policy/policy-engine';
+import { withinOf } from '../context/history';
+import { evaluatePolicy, type PolicyDecision } from '../policy/policy-engine';
 import { NULL_LOGGER, SYSTEM_CLOCK, type ClockPort, type LoggerPort, type UnitOfWorkPort } from '../ports';
 import { persisting } from '../persistence-failure';
 import { canonicalJson, operationDigest, summarizeArguments, type HashPort } from './canonical';
@@ -81,7 +85,9 @@ export interface InvokeParams {
   /** A note of the host to add after the result the model receives. */
   readonly annotate?: (outcome: CallOutcome) => string | null;
   /** What the request that produced the call held. */
-  readonly access?: { readonly folderIds: readonly string[]; readonly toolGroups: readonly string[] };
+  readonly access?: TranscriptAccess;
+  /** What that request was offered. The call never does more than it allowed, whatever changed since. */
+  readonly offered?: OfferGrant;
   /** The tool is about to run: from here on it may change things until `invoke` returns. */
   readonly onExecute?: (access: { readonly folderIds: string[]; readonly toolGroups: string[] }) => void;
 }
@@ -104,13 +110,15 @@ export interface InvokeResult {
   readonly folderIds?: readonly string[];
   /** Every tool group the content depends on, when it is not the one group of the tool. */
   readonly toolGroups?: readonly string[];
+  /** The project and agent the content may only be sent back to. */
+  readonly within?: AccessOwner[];
   /** A successful read that can be asked for again. */
   readonly replayable?: boolean;
 }
 
 interface Extra {
   /** What the content depends on when the tool itself has no folder. */
-  readonly access?: { readonly folderIds: readonly string[]; readonly toolGroups: readonly string[] };
+  readonly access?: TranscriptAccess;
   readonly view?: ToolCallDTO['view'];
   readonly checkpointId?: string | null;
   readonly replayable?: boolean;
@@ -133,7 +141,34 @@ const SKIPPED: Record<SkipReason, readonly [ToolCallDTO['status'], ToolErrorCode
   filtered: ['not_executed', 'NOT_EXECUTED', 'The reply was stopped by the provider content filter, so this call was not executed.'],
 };
 
+/** What one request offered the model, and the scope it was offered in. */
+export interface OfferGrant {
+  readonly names: readonly string[];
+  readonly scope: ToolScope;
+}
+
+const MOVED_TEXT = 'The project or agent of this conversation changed after this call was requested; nothing was executed.';
+
+/** The current scope without anything the earlier one did not have. */
+function restrictScope(current: ToolScope, offered: ToolScope): ToolScope {
+  const granted = new Map(offered.folders.map((folder) => [folder.id, folder]));
+  return {
+    ...current,
+    folders: current.folders.flatMap((folder) => {
+      const before = granted.get(folder.id);
+      if (before === undefined || before.path !== folder.path) return [];
+      return [before.access === 'write' ? folder : { ...folder, access: 'read' as const }];
+    }),
+    policy: {
+      files: current.policy.files && offered.policy.files,
+      terminal: current.policy.terminal && offered.policy.terminal,
+      planning: current.policy.planning && offered.policy.planning,
+    },
+  };
+}
+
 export interface OfferedTools {
+  readonly grant: OfferGrant;
   readonly specs: ModelToolSpec[];
   readonly preamble: string;
   /** Rough token weight of the specs (JSON length / 4). */
@@ -144,12 +179,13 @@ export interface OfferedTools {
 const MAX_PREPARE_ATTEMPTS = 3;
 
 type StablePrepare =
-  | { readonly kind: 'ok'; readonly scope: ToolScope; readonly prepared: PreparedOperation }
+  | { readonly kind: 'ok'; readonly scope: ToolScope; readonly basis: string; readonly prepared: PreparedOperation }
+  | { readonly kind: 'moved' }
   | { readonly kind: 'disabled' }
   | { readonly kind: 'unstable' };
 
 /** Everything in a scope that can make an operation lawful or not; compared, never trusted stale. */
-function scopeFingerprint(scope: ToolScope): string {
+export function scopeFingerprint(scope: ToolScope): string {
   const folders = [...scope.folders].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return JSON.stringify([scope.projectId, scope.agentId, scope.policy, folders, scope.permissions ?? null]);
 }
@@ -274,6 +310,7 @@ export class ToolHost {
       ...(planning ? [PLAN_INSTRUCTIONS] : []),
     ].join('\n\n');
     return {
+      grant: { names: specs.map((entry) => fromWireToolName(entry.name)), scope },
       specs,
       preamble,
       specTokens: Math.ceil(JSON.stringify(specs).length / 4),
@@ -291,6 +328,35 @@ export class ToolHost {
   }
 
   // ------------------------------------------------------------------ invoke
+
+  /** The scope in force, never wider than the one the call was requested under. */
+  private scopeOfCall(params: InvokeParams): ToolScope {
+    const current = this.scopes.resolve(params.threadId);
+    return params.offered === undefined ? current : restrictScope(current, params.offered.scope);
+  }
+
+  /** Whether the conversation left the project or agent the call was requested in. */
+  private moved(params: InvokeParams): boolean {
+    if (params.offered === undefined) return false;
+    const current = this.scopes.resolve(params.threadId);
+    return current.projectId !== params.offered.scope.projectId || current.agentId !== params.offered.scope.agentId;
+  }
+
+  /** The stricter of the permissions in force and the ones the call was requested under. */
+  private decide(params: InvokeParams, tool: ToolDefinition, scope: ToolScope, classification: OperationClassification): PolicyDecision {
+    const under = (layers: PermissionLayers | undefined): PolicyDecision =>
+      evaluatePolicy({
+        classification,
+        folders: scope.folders,
+        rules: this.rules.lookupFor(params.threadId, scope.projectId),
+        group: tool.group,
+        ...(layers === undefined ? {} : { layers }),
+      });
+    const now = under(scope.permissions);
+    if (params.offered === undefined || now.kind === 'deny') return now;
+    const then = under(params.offered.scope.permissions);
+    return then.kind === 'deny' || (then.kind === 'ask' && now.kind === 'allow') ? then : now;
+  }
 
   /** Parses what the model sent; a failure is recorded on the call, not thrown. */
   private parse(args: string): { raw: unknown; error: string | null } {
@@ -396,7 +462,7 @@ export class ToolHost {
         isError,
         ...(folder === undefined ? {} : { folderId: folder }),
         ...(several.length === 0 ? {} : { folderIds: several }),
-        ...(extra.access === undefined ? {} : { folderIds: extra.access.folderIds, toolGroups: extra.access.toolGroups }),
+        ...(extra.access === undefined ? {} : { folderIds: extra.access.folderIds, toolGroups: extra.access.toolGroups, ...withinOf(extra.access.within) }),
         ...((folder === undefined && from === undefined) || group === undefined ? {} : { toolGroup: group }),
         ...((status === 'succeeded' && from?.read === true) || extra.replayable === true ? { replayable: true } : {}),
       };
@@ -431,7 +497,7 @@ export class ToolHost {
     if (parseError !== null) return finish('failed', 'INVALID_ARGUMENTS', `Invalid arguments: ${parseError}.`, true);
     const input = tool.inputSchema.safeParse(raw);
     if (!input.success) return finish('failed', 'INVALID_ARGUMENTS', invalidArguments(input.error, tool.description), true);
-    const current = transcriptScope(this.scopes.resolve(params.threadId));
+    const current = transcriptScope(this.scopeOfCall(params));
     const result = persisting(() =>
       tool.run(
         this.plans!,
@@ -446,6 +512,7 @@ export class ToolHost {
             ...current,
             folderIds: [...(params.access?.folderIds ?? current.folderIds)],
             toolGroups: [...(params.access?.toolGroups ?? current.toolGroups ?? [])],
+            ...(params.access?.projectIds === undefined ? {} : { projectIds: [...params.access.projectIds] }),
           },
         },
         input.data,
@@ -470,7 +537,7 @@ export class ToolHost {
     this.publish(row);
     const touched: { folderId?: string; writes?: boolean; everywhere?: boolean } = {};
     // Every folder that could be reached while the call was handled.
-    const reachable = new Set<string>(tool === undefined ? [] : this.scopes.resolve(params.threadId).folders.map((folder) => folder.id));
+    const reachable = new Set<string>(tool === undefined ? [] : this.scopeOfCall(params).folders.map((folder) => folder.id));
     const annotate = params.annotate;
     const finish = this.finisher(
       row.id,
@@ -496,8 +563,17 @@ export class ToolHost {
 
     // Plans touch only the app's own state: no folder, no permission to ask.
     const planTool = this.plans === null ? undefined : PLAN_TOOL_LIST.find((candidate) => candidate.name === name);
+    const known = tool !== undefined || planTool !== undefined || (name === ARTIFACT_TOOL && this.artifacts !== null);
+    if (known && params.offered !== undefined) {
+      if (!params.offered.names.includes(name)) {
+        return tool !== undefined && params.offered.scope.folders.length === 0
+          ? finish('denied', 'ACCESS_NOT_GRANTED', 'No folder was granted when this call was requested.', true)
+          : finish('denied', 'TOOL_DISABLED', 'This tool was not offered in the request that called it.', true);
+      }
+      if (this.moved(params)) return finish('failed', 'OPERATION_CHANGED', MOVED_TEXT, true);
+    }
     if (planTool !== undefined) {
-      return this.scopes.resolve(params.threadId).policy.planning
+      return this.scopeOfCall(params).policy.planning
         ? this.invokePlan(planTool, params, row, parseError, raw, finish)
         : finish('denied', 'TOOL_DISABLED', 'This tool is disabled for the current agent.', true);
     }
@@ -520,7 +596,7 @@ export class ToolHost {
       return finish('cancelled', 'CANCELLED', 'The run was cancelled.', true);
     }
     // App tools may be offered with no folder at all: these may not be.
-    if (this.scopes.resolve(params.threadId).folders.length === 0) {
+    if (this.scopeOfCall(params).folders.length === 0) {
       return finish('denied', 'ACCESS_NOT_GRANTED', 'No folder is granted to this conversation.', true);
     }
     // Authorization flow (ADR-052/055, SEGURIDAD §6). Every `await` below can outlive the state that
@@ -551,6 +627,9 @@ export class ToolHost {
     if (stable.kind === 'disabled') {
       return finish('denied', 'TOOL_DISABLED', 'This tool is disabled for the current agent.', true);
     }
+    if (stable.kind === 'moved') {
+      return finish('failed', 'OPERATION_CHANGED', MOVED_TEXT, true);
+    }
     if (stable.kind === 'unstable') {
       return finish('failed', 'OPERATION_CHANGED', 'The permissions changed repeatedly while the operation was prepared; nothing was executed.', true);
     }
@@ -564,13 +643,7 @@ export class ToolHost {
     const digest = operationDigest(this.hash, tool, prepared.canonical);
     this.update(row.id, { view: prepared.view, operationDigest: digest });
 
-    const decision = evaluatePolicy({
-      classification: prepared.classification,
-      folders: scope.folders,
-      rules: this.rules.lookupFor(params.threadId, scope.projectId),
-      group: tool.group,
-      ...(scope.permissions === undefined ? {} : { layers: scope.permissions }),
-    });
+    const decision = this.decide(params, tool, scope, prepared.classification);
     if (decision.kind === 'deny') {
       return finish('denied', decision.code, `Denied: ${decision.reason}.`, true, { view: prepared.view });
     }
@@ -615,6 +688,7 @@ export class ToolHost {
     }
     if (again.kind !== 'ok') {
       if (approvalId !== null) this.approvals.consume(approvalId);
+      if (again.kind === 'moved') return finish('failed', 'OPERATION_CHANGED', MOVED_TEXT, true);
       return again.kind === 'disabled'
         ? finish('denied', 'TOOL_DISABLED', 'This tool was disabled for the agent before it could run; nothing was executed.', true)
         : finish('failed', 'OPERATION_CHANGED', 'The permissions changed repeatedly while the operation was prepared; nothing was executed.', true);
@@ -627,7 +701,7 @@ export class ToolHost {
       this.approvals.consume(grantedApproval.id);
       return finish('failed', 'OPERATION_CHANGED', 'The project of this conversation changed while the request waited; nothing was executed.', true);
     }
-    const early = this.revalidate({ params, tool, basis: again.scope, prepared: again.prepared, approvalId, commit: false, finish });
+    const early = this.revalidate({ params, tool, basis: again.basis, prepared: again.prepared, approvalId, commit: false, finish });
     if (early !== null) {
       return early;
     }
@@ -638,6 +712,7 @@ export class ToolHost {
       prepared: repeat === 'none' ? again.prepared : { ...again.prepared, view: prepared.view },
       digest,
       scope: again.scope,
+      basis: again.basis,
       rowId: row.id,
       approvalId,
       grantedApproval,
@@ -677,13 +752,18 @@ export class ToolHost {
     contextFor: (scope: ToolScope) => Parameters<ToolDefinition['prepare']>[1],
   ): Promise<StablePrepare> {
     for (let attempt = 0; attempt < MAX_PREPARE_ATTEMPTS; attempt += 1) {
-      const scope = this.scopes.resolve(params.threadId);
+      if (this.moved(params)) {
+        return { kind: 'moved' };
+      }
+      // Compared as it is in force; used as far as the request that asked may use it.
+      const basis = scopeFingerprint(this.scopes.resolve(params.threadId));
+      const scope = this.scopeOfCall(params);
       if (!scope.policy[tool.group]) {
         return { kind: 'disabled' };
       }
       const prepared = await tool.prepare(raw, contextFor(scope));
-      if (scopeFingerprint(this.scopes.resolve(params.threadId)) === scopeFingerprint(scope)) {
-        return { kind: 'ok', scope, prepared };
+      if (scopeFingerprint(this.scopes.resolve(params.threadId)) === basis) {
+        return { kind: 'ok', scope, basis, prepared };
       }
     }
     return { kind: 'unstable' };
@@ -697,7 +777,7 @@ export class ToolHost {
   private revalidate(input: {
     params: InvokeParams;
     tool: ToolDefinition;
-    basis: ToolScope;
+    basis: string;
     prepared: PreparedOperation;
     approvalId: string | null;
     commit: boolean;
@@ -713,22 +793,16 @@ export class ToolHost {
       spend();
       return finish('cancelled', 'CANCELLED', 'The run was cancelled.', true, extra);
     }
-    const current = this.scopes.resolve(params.threadId);
+    const current = this.scopeOfCall(params);
     if (!current.policy[tool.group]) {
       spend();
       return finish('denied', 'TOOL_DISABLED', 'This tool was disabled for the agent before it could run; nothing was executed.', true, extra);
     }
-    if (scopeFingerprint(current) !== scopeFingerprint(basis)) {
+    if (scopeFingerprint(this.scopes.resolve(params.threadId)) !== basis) {
       spend();
       return finish('failed', 'OPERATION_CHANGED', 'The folders or permissions changed after the operation was prepared; nothing was executed.', true, extra);
     }
-    const check = evaluatePolicy({
-      classification: prepared.classification,
-      folders: current.folders,
-      rules: this.rules.lookupFor(params.threadId, current.projectId),
-      group: tool.group,
-      ...(current.permissions === undefined ? {} : { layers: current.permissions }),
-    });
+    const check = this.decide(params, tool, current, prepared.classification);
     if (check.kind === 'deny') {
       spend();
       return finish('denied', check.code, `Denied: ${check.reason}.`, true, extra);
@@ -748,12 +822,14 @@ export class ToolHost {
     prepared: PreparedOperation;
     digest: string;
     scope: ToolScope;
+    /** The scope in force the operation was prepared against. */
+    basis: string;
     rowId: string;
     approvalId: string | null;
     grantedApproval: ApprovalDTO | null;
     finish: Finish;
   }): Promise<InvokeResult> {
-    const { params, tool, prepared, digest, scope, rowId, finish } = input;
+    const { params, tool, prepared, digest, scope, basis, rowId, finish } = input;
     const classification: OperationClassification = prepared.classification;
     let checkpointId: string | null = null;
     const folder = scope.folders.find((candidate) => candidate.id === classification.folderId);
@@ -799,7 +875,7 @@ export class ToolHost {
     // Core Host state (rules, grants, agent policy) lives in one process with a synchronous
     // SQLite driver, so nothing of it can change inside this block. It does not cover the file
     // system, which other programs can change at any time (TOCTOU, SEGURIDAD §15).
-    const denied = this.revalidate({ params, tool, basis: scope, prepared, approvalId: input.approvalId, commit: true, finish, checkpointId });
+    const denied = this.revalidate({ params, tool, basis, prepared, approvalId: input.approvalId, commit: true, finish, checkpointId });
     if (denied !== null) {
       return denied;
     }

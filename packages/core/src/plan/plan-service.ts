@@ -12,9 +12,10 @@ import {
   type PlanUpdateInput,
   type StoredPlan,
   type TaskStatus,
+  type TranscriptAccess,
   type TranscriptScope,
 } from '@cas/protocol';
-import { scopeAllows } from '../context/history';
+import { mergeWithin, scopeAllows, withinOf } from '../context/history';
 import { EMPTY_PLAN, applyEvent, orderedTasks, planOrigins, replay, type PlanData, type PlanTaskState } from './plan-model';
 
 /** A stored plan and what its events add up to. */
@@ -48,7 +49,7 @@ export interface PlanResult {
   readonly ok: boolean;
   readonly text: string;
   /** What the returned content depends on. */
-  readonly access?: { readonly folderIds: string[]; readonly toolGroups: string[] };
+  readonly access?: TranscriptAccess;
   /** Plans that changed, as the window shows them. */
   readonly changed?: readonly PlanDTO[];
 }
@@ -63,11 +64,25 @@ function visible(record: PlanRecord, scope: TranscriptScope): boolean {
   return planOrigins(record.events).every((origin) => origin !== null && scopeAllows(origin, scope));
 }
 
-function accessOf(record: PlanRecord): { folderIds: string[]; toolGroups: string[] } {
+function accessOf(record: PlanRecord): TranscriptAccess {
   const origins = planOrigins(record.events);
+  return union(
+    origins.flatMap((origin) =>
+      origin === null
+        ? []
+        : [{ folderIds: origin.folderIds, toolGroups: origin.toolGroups ?? [], projectIds: origin.projectIds, within: mergeWithin([{ projectId: origin.projectId, agentId: origin.agentId }], origin.within) }],
+    ),
+  );
+}
+
+/** What answering from a plan depends on, its project and agent included: the answer repeats it. */
+function union(accesses: readonly TranscriptAccess[]): TranscriptAccess {
+  const projectIds = [...new Set(accesses.flatMap((access) => access.projectIds ?? []))];
   return {
-    folderIds: [...new Set(origins.flatMap((origin) => origin?.folderIds ?? []))],
-    toolGroups: [...new Set(origins.flatMap((origin) => origin?.toolGroups ?? []))],
+    folderIds: [...new Set(accesses.flatMap((access) => access.folderIds))],
+    toolGroups: [...new Set(accesses.flatMap((access) => access.toolGroups))],
+    ...(projectIds.length === 0 ? {} : { projectIds }),
+    ...withinOf(mergeWithin(...accesses.map((access) => access.within))),
   };
 }
 
@@ -399,14 +414,10 @@ export class PlanService {
     if (plan === undefined) {
       if (input.plan !== undefined) return { ok: false, text: `There is no plan ${String(input.plan)} here.` };
       if (plans.length === 0) return { ok: true, text: 'There is no plan here.' };
-      const access = plans.map(accessOf);
       return {
         ok: true,
         text: `There is no active plan. Earlier plans: ${plans.map((p) => `${String(p.number)} (${p.data.state}) "${p.data.title.text}"`).join(', ')}.`,
-        access: {
-          folderIds: [...new Set(access.flatMap((a) => a.folderIds))],
-          toolGroups: [...new Set(access.flatMap((a) => a.toolGroups))],
-        },
+        access: union(plans.map(accessOf)),
       };
     }
     const progress = planProgress(orderedTasks(plan.data));
