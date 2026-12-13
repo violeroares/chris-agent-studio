@@ -64,8 +64,8 @@ function startFake(): Promise<{ baseUrl: string; requests: Wire[]; close(): Prom
     const user = [...body.messages].reverse().find((message) => message.role === 'user')?.content ?? '';
     if (user.includes('planifica')) {
       return {
-        name: 'plan__update',
-        args: { tasks: [{ title: 'Revisar la carpeta', status: 'completed' }, { title: 'Escribir el informe', status: 'in_progress' }, { title: 'Publicar el resumen', status: 'blocked' }] },
+        name: 'plan__create',
+        args: { replaces: 0, title: 'Informe', tasks: [{ title: 'Revisar la carpeta' }, { title: 'Escribir el informe' }, { title: 'Publicar el resumen' }] },
       };
     }
     if (user.includes('escapa')) return { name: 'fs__read_file', args: { path: '..\\outside.txt' } };
@@ -225,8 +225,7 @@ test('V2.5 screens in both themes', async () => {
       if (theme === 'light') {
         await page.getByTestId('cmp-input').fill('planifica el informe');
         await page.getByTestId('cmp-send').click();
-        await expect(page.getByTestId('work-plan')).toContainText('1/3');
-        await page.getByTestId('work-plan').locator('summary').click();
+        await expect(page.getByTestId('plan-card-1')).toBeVisible();
         await expect(page.getByTestId('cmp-stop')).toHaveCount(0);
         await shot('12-tareas');
         await page.locator('[data-testid^="artifact-msg_"]').last().click();

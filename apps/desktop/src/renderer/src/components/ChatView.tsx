@@ -37,6 +37,8 @@ import {
   type AgentDTO,
   type ProjectDTO,
   type ToolCallDTO,
+  PLAN_TOOLS,
+  type PlanDTO,
 } from '@cas/protocol';
 import { formatContextWindow, formatCount, formatMoment } from '../chat-format';
 import { appendLiveDelta, type LiveRunState } from '../live-runs';
@@ -49,7 +51,10 @@ import { ToolCallGroup } from './tools/ToolCallGroup';
 import { timeline } from './tools/timeline';
 import { runStatusLine } from '../run-activity';
 import { RunStatus } from './RunStatus';
-import { WorkPlan } from './WorkPlan';
+import { usePlans } from './plan/data';
+import { PlanCard } from './plan/PlanCard';
+import { PlanIndicator } from './plan/PlanIndicator';
+import type { RunFacts } from './plan/status';
 import { MessageQueue, useMessageQueue, type QueuedMessage } from './message-queue';
 import { ConversationTools, type ConversationToolsProps } from './WorkspaceControls';
 import { AssignmentPills } from './workspace/composer';
@@ -291,13 +296,26 @@ function ReasoningFold({
   );
 }
 
-/** The answer and the tool activity of its run, in the order they happened (UX-10). */
-function TimelineBody({ text, calls }: { readonly text: string; readonly calls: readonly ToolCallDTO[] }): ReactElement {
+/** The answer, the tool activity of its run and the plans created in it, in the order they happened (UX-10). */
+function TimelineBody({
+  text,
+  calls,
+  plans,
+  facts,
+}: {
+  readonly text: string;
+  readonly calls: readonly ToolCallDTO[];
+  readonly plans: readonly PlanDTO[];
+  readonly facts: RunFacts;
+}): ReactElement {
+  const marks = plans.map((plan) => ({ id: plan.id, offset: plan.anchor.textOffset }));
   return (
     <>
-      {timeline(text, calls).map((segment) =>
+      {timeline(text, calls, marks).map((segment) =>
         segment.kind === 'text' ? (
           <MarkdownBody key={`text-${segment.from}`} text={segment.text} />
+        ) : segment.kind === 'mark' ? (
+          <PlanCard key={segment.id} plan={plans.find((plan) => plan.id === segment.id)!} facts={facts} />
         ) : (
           <ToolCallGroup key={`calls-${segment.calls[0]!.id}`} calls={segment.calls} />
         ),
@@ -449,6 +467,8 @@ export function ChatView({
   const callsByRun = useMemo(() => {
     const grouped = new Map<string, typeof toolCalls[number][]>();
     for (const call of toolCalls) {
+      // Plans show as their card, not as operations of their own.
+      if (PLAN_TOOLS.includes(call.toolName)) continue;
       grouped.set(call.runId, [...(grouped.get(call.runId) ?? []), call]);
     }
     return grouped;
@@ -1309,6 +1329,26 @@ export function ChatView({
   // A failed run without any output has no message of its own: its note follows the user turn.
   const failedSilently = failures.filter((entry) => !(messages ?? []).some((item) => item.runId === entry.runId));
 
+  // Read again when a run or an operation ends: what was run for each task changes then too.
+  const plans = usePlans(client, threadId, `${String(toolCalls.filter((call) => call.endedAt !== null).length)}:${phase}`);
+  const facts: RunFacts = {
+    liveRunId: streaming ? (stream?.runId ?? null) : null,
+    awaiting: new Set((pendingApprovals.approvals ?? []).map((approval) => approval.runId)),
+    interrupted: new Set((interrupted ?? []).map((run) => run.id)),
+    cancelled: new Set([
+      ...cancellations.map((entry) => entry.runId),
+      ...messageList.flatMap((entry) => (entry.status === 'cancelled' && entry.runId !== null ? [entry.runId] : [])),
+    ]),
+    failed: new Set(failures.map((entry) => entry.runId)),
+  };
+  const plansOf = (runId: string) => plans.filter((plan) => plan.anchor.runId === runId);
+  const drawnRuns = new Set([...messageList.flatMap((entry) => (entry.runId === null ? [] : [entry.runId])), ...(stream === null ? [] : [stream.runId])]);
+  // Runs that left operations or a plan and no message of their own.
+  const bareRuns = [...new Set([...callsByRun.keys(), ...plans.flatMap((plan) => (plan.anchor.runId === null ? [] : [plan.anchor.runId]))])].filter(
+    (runId) => !drawnRuns.has(runId),
+  );
+  const unplaced = messages === null ? [] : plans.filter((plan) => plan.anchor.runId === null);
+
   const draftView = thread === null;
   const conversation = (
     <div className={`chat chat-w-${chatWidth}${draftView ? ' chat-draft' : ''}`} data-testid="chat">
@@ -1385,15 +1425,18 @@ export function ChatView({
                   )}
                   {/* The calls of a run go with its last answer (a continued run has several), between the
                       pieces of text they happened between. */}
-                  <TimelineBody
-                    text={message.text}
-                    calls={
-                      message.runId !== null && message.runId !== stream?.runId &&
-                      !messageList.slice(index + 1).some((later) => later.runId === message.runId)
-                        ? (callsByRun.get(message.runId) ?? [])
-                        : []
-                    }
-                  />
+                  {(() => {
+                    const closes =
+                      message.runId !== null && message.runId !== stream?.runId && !messageList.slice(index + 1).some((later) => later.runId === message.runId);
+                    return (
+                      <TimelineBody
+                        text={message.text}
+                        calls={closes ? (callsByRun.get(message.runId!) ?? []) : []}
+                        plans={closes ? plansOf(message.runId!) : []}
+                        facts={facts}
+                      />
+                    );
+                  })()}
                   {message.status === 'cancelled' && (
                     <div className="stopnote" role="status" data-testid={`stopped-${message.id}`}>
                       <Icon name="stop" size="xs" />
@@ -1466,13 +1509,14 @@ export function ChatView({
                 </article>
               ),
             )}
-            {[...callsByRun.entries()]
-              .filter(([runId]) => runId !== stream?.runId && !messageList.some((entry) => entry.runId === runId))
-              .map(([runId, calls]) => (
-                <article key={runId} className="msg msg-assistant" data-testid={`tool-only-${runId}`}>
-                  <ToolCallGroup calls={calls} />
-                </article>
-              ))}
+            {bareRuns.map((runId) => (
+              <article key={runId} className="msg msg-assistant" data-testid={`tool-only-${runId}`}>
+                <TimelineBody text="" calls={callsByRun.get(runId) ?? []} plans={plansOf(runId)} facts={facts} />
+              </article>
+            ))}
+            {unplaced.map((plan) => (
+              <PlanCard key={plan.id} plan={plan} facts={facts} />
+            ))}
             {stream !== null && (
               <article
                 className="msg msg-assistant msg-streaming"
@@ -1481,7 +1525,7 @@ export function ChatView({
                 aria-busy="true"
               >
                 {stream.reasoning !== '' && <ReasoningFold text={stream.reasoning} live />}
-                <TimelineBody text={stream.text} calls={callsByRun.get(stream.runId) ?? []} />
+                <TimelineBody text={stream.text} calls={callsByRun.get(stream.runId) ?? []} plans={plansOf(stream.runId)} facts={facts} />
                 <RunStatus
                   line={runStatusLine({
                     cancelling: phase === 'cancelling',
@@ -1493,7 +1537,7 @@ export function ChatView({
                   operations={(callsByRun.get(stream.runId) ?? []).length}
                   startedAt={startedAt}
                 />
-                {stream.text === '' && stream.reasoning === '' && !callsByRun.has(stream.runId) && (
+                {stream.text === '' && stream.reasoning === '' && !callsByRun.has(stream.runId) && plansOf(stream.runId).length === 0 && (
                   <div className="gen-live" role="status">
                     <span className="spin" aria-hidden="true" />
                     {streamProviderName !== undefined
@@ -1680,14 +1724,7 @@ export function ChatView({
               </button>
             </div>
           )}
-          {client !== null && thread !== null && (
-            <WorkPlan
-              client={client}
-              threadId={thread.id}
-              // Read again whenever an operation appears or ends.
-              version={[...callsByRun.values()].flat().filter((call) => call.status === 'succeeded').length}
-            />
-          )}
+          <PlanIndicator plans={plans} facts={facts} scrollRoot={scrollRef} drawn={`${String(messageList.length)}:${stream?.runId ?? ''}`} />
           <MessageQueue
             items={queuedMessages}
             canSend={phase === 'idle' && unconfirmedRun === null && selected !== undefined && client !== null}

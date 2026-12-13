@@ -4,7 +4,7 @@ import { timeline } from './timeline';
 
 const call = (seq: number, textOffset: number | null) => ({ id: `c${seq}`, seq, textOffset }) as ToolCallDTO;
 const shape = (text: string, calls: ToolCallDTO[]) =>
-  timeline(text, calls).map((segment) => (segment.kind === 'text' ? segment.text : segment.calls.map((c) => c.seq)));
+  timeline(text, calls).map((segment) => (segment.kind === 'text' ? segment.text : segment.kind === 'calls' ? segment.calls.map((c) => c.seq) : segment.id));
 
 describe('tool activity in the order it happened', () => {
   it('puts each group between the text around it', () => {
@@ -23,5 +23,12 @@ describe('tool activity in the order it happened', () => {
 
   it('never loses text or calls when a position is past the end', () => {
     expect(shape('abc', [call(0, 99)])).toEqual(['abc', [0]]);
+  });
+});
+
+describe('where a plan was created', () => {
+  it('sits between the text around it, before the operations made from that point', () => {
+    const segments = timeline('Planifico.\nListo.', [call(3, 11)], [{ id: 'pln', offset: 11 }]);
+    expect(segments.map((segment) => segment.kind)).toEqual(['text', 'mark', 'calls', 'text']);
   });
 });

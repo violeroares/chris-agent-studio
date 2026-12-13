@@ -178,7 +178,7 @@ function textMessage(role: ModelMessage['role'], text: string): ModelMessage {
 function withNote(messages: ModelMessage[], note: string | null): ModelMessage[] {
   const at = note === null ? -1 : messages.findLastIndex((message) => message.role === 'user');
   if (at < 0) return messages;
-  return messages.map((message, index) => (index === at ? { ...message, parts: [...message.parts, { type: 'text' as const, text: note! }] } : message));
+  return messages.map((message, index) => (index === at ? { ...message, parts: [...message.parts, { type: 'text' as const, text: `\n\n${note!}` }] } : message));
 }
 
 /** A call or its result as plain text, for a request without tool definitions. */

@@ -2333,35 +2333,6 @@ img.av {
 }
 
 /* V2.5 (E11): work plan. */
-.work-plan {
-  margin: 0 0 6px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 6px 12px;
-  font-size: 13px;
-}
-.work-plan summary {
-  cursor: pointer;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.work-plan ul {
-  list-style: none;
-  margin: 6px 0 0;
-  padding: 0;
-  max-height: 200px;
-  overflow-y: auto;
-}
-.work-plan li {
-  display: flex;
-  gap: 8px;
-  align-items: flex-start;
-  padding: 3px 0;
-}
-.work-plan li[data-status='completed'] {
-  color: var(--muted);
-}
 
 /* V2.5 (E12): artifacts library. */
 .art-new,
@@ -2447,4 +2418,159 @@ img.av {
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: 12px;
+}
+
+/* E11.1: work plans in the timeline and their line by the composer. */
+.plan-card {
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--raise);
+  margin: 10px 0;
+  overflow: hidden;
+  font-size: 13px;
+  scroll-margin-top: 8px;
+}
+.plan-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.plan-head:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: -2px;
+}
+.plan-head b {
+  flex: 1;
+  min-width: 160px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.plan-count {
+  color: var(--ink2);
+}
+.plan-chip {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 10px;
+  font-size: 12px;
+}
+.plan-card[data-mood='awaiting'] .plan-chip,
+.plan-card[data-mood='unfinished'] .plan-chip,
+.plan-card[data-mood='closedPending'] .plan-chip {
+  border-color: var(--warn);
+}
+.plan-card[data-mood='failed'] .plan-chip {
+  border-color: var(--err);
+}
+.plan-bar {
+  height: 3px;
+  background: var(--line);
+}
+.plan-bar i {
+  display: block;
+  height: 100%;
+  background: var(--acc);
+}
+.plan-act,
+.plan-foot {
+  margin: 0;
+  padding: 8px 14px;
+  color: var(--ink2);
+  font-size: 12px;
+}
+.plan-foot {
+  border-top: 1px solid var(--line);
+}
+.plan-card ul {
+  list-style: none;
+  margin: 0;
+  padding: 6px 14px 10px;
+}
+.plan-task {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px 10px;
+  padding: 4px 0;
+}
+.plan-task.sub {
+  padding-left: 26px;
+}
+.plan-task > svg {
+  flex: none;
+  margin-top: 2px;
+}
+.plan-text {
+  flex: 1;
+  min-width: 140px;
+  overflow-wrap: anywhere;
+}
+.plan-text small {
+  display: block;
+  color: var(--ink2);
+  font-size: 12px;
+}
+.plan-label {
+  color: var(--ink2);
+  font-size: 12px;
+}
+.plan-task[data-status='completed'] .plan-text {
+  color: var(--ink2);
+}
+.plan-task[data-status='in_progress'] .plan-text,
+.plan-task[data-status='awaiting'] .plan-text {
+  font-weight: 600;
+}
+.plan-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  align-self: flex-start;
+  margin-bottom: 6px;
+  padding: 3px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.plan-mini-count {
+  white-space: nowrap;
+}
+.plan-mini-text {
+  color: var(--ink2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.plan-task[data-status='completed'] > svg,
+.plan-task[data-status='completed'] .plan-label {
+  color: var(--ok);
+}
+.plan-task[data-status='in_progress'] > svg,
+.plan-task[data-status='in_progress'] .plan-label,
+.plan-mini > svg:first-child {
+  color: var(--acc);
+}
+.plan-task[data-status='awaiting'] > svg,
+.plan-task[data-status='awaiting'] .plan-label,
+.plan-task[data-status='blocked'] > svg,
+.plan-task[data-status='blocked'] .plan-label {
+  color: var(--warn);
+}
+.plan-task[data-status='failed'] > svg,
+.plan-task[data-status='failed'] .plan-label {
+  color: var(--err);
 }
