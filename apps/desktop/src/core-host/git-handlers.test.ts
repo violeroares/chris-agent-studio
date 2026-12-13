@@ -7,14 +7,14 @@ describe('worktree creation', () => {
   const make = (during: (state: { access: 'read' | 'write'; busy: boolean }) => void) => {
     const state = { access: 'write' as 'read' | 'write', busy: false };
     const { handlers } = createGitHandlers({
-      requireProject: () => ({ folders: [{ id: 'fld', path: 'C:/no/such/repository', access: state.access }] }) as unknown as ProjectDTO,
+      requireProject: () => ({ folders: [{ id: 'fld_01M9PMZW3E9MVV1Q3KAFFPB5M2', path: 'C:/no/such/repository', access: state.access }] }) as unknown as ProjectDTO,
       busy: () => state.busy,
       pickFolder: async () => {
         during(state);
         return 'C:/no/such/target';
       },
     });
-    return handlers[GIT_WORKTREE_METHOD]!({ projectId: 'prj', folderId: 'fld', branch: 'rama' });
+    return handlers[GIT_WORKTREE_METHOD]!({ projectId: 'prj_01M9PMZW3E9MVV1Q3KAFFPB5M2', folderId: 'fld_01M9PMZW3E9MVV1Q3KAFFPB5M2', branch: 'rama' });
   };
 
   it('stops when write access was taken away while the folder was being chosen', async () => {
