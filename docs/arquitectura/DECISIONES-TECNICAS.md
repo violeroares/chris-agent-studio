@@ -598,3 +598,16 @@ Cada llamada guarda `textOffset`: la longitud de la respuesta cuando el modelo l
 
 **Consecuencias.** Leer un plan cuesta reproducir como mucho 500 eventos. `thread_plans` se conserva sin uso. El número de un plan nuevo revela que hubo otro antes, aunque sea opaco. Las definiciones de herramientas de plan ocupan más de lo estimado (~1.000 tokens frente a ~440). Un modelo sin soporte de herramientas no tiene plan.
 
+
+## ADR-093 — Autoridad por inferencia y restricción de ámbito de lo derivado (auditoría 0.0.4)
+
+**Contexto.** La auditoría independiente del candidato `14a1303` (CAS-004-01 a 04) reprodujo cuatro fallos en los cambios de ámbito: una respuesta en curso podía usar herramientas no ofrecidas y permisos concedidos después; un plan podía registrarse con un proyecto distinto del que produjo sus textos; lo contestado a partir de un plan seguía enviándose en otro proyecto; y la nota de recuperación sobrevivía a la revocación.
+
+**Decisión.**
+1. **Oferta por inferencia.** Cada petición conserva las herramientas y el ámbito con que se ofrecieron. Una llamada solo se ejecuta si esa petición ofreció la herramienta; nunca con más carpetas, acceso, política ni permisos que entonces (se toma lo más estricto entre aquello y lo vigente), y no se ejecuta si la conversación cambió de proyecto o de agente. La política vigente se sigue evaluando al ejecutar, y las reglas reutilizables son las vigentes.
+2. **`within`.** El registro de acceso admite `within: [{ projectId, agentId }]`: aquello solo puede volver a enviarse en ese proyecto y con ese agente (`null` es un valor, «sin proyecto» o «sin agente»). Lo llevan los resultados de las herramientas de planes y se propaga a la respuesta, al resumen, al contexto reconstruido y a las memorias sugeridas.
+3. **Nota.** Se vuelve a tomar cuando cambia el ámbito y desaparece si el plan deja de ser visible.
+
+**Consecuencias.** Lo conversado después de leer o escribir un plan deja de enviarse al modelo si la conversación cambia de proyecto o de agente, incluido el paso de «sin proyecto» a un proyecto; la persona lo sigue viendo. Es la misma frontera que ya tenía el plan. No hay migración: el dato vive en las columnas JSON de acceso existentes. Los registros anteriores sin `within` no quedan restringidos por él.
+
+**Otras correcciones de la auditoría.** Un nombre de archivo sensible escrito en un comando exige aprobación individual en cualquier modo y no crea regla (ADR-055; es detección por nombre, la terminal sigue siendo N2). Un plan con 500 eventos admite el evento que lo cierra o sustituye (máximo 501). El límite de 25 cambios es del lote completo. Con subtareas sin completar el porcentaje nunca es 100. Una escritura que la base descarta no se informa como éxito.

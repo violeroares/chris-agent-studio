@@ -111,6 +111,8 @@ Convenciones: `id TEXT PRIMARY KEY` (ULID con prefijo), `created_at`/`updated_at
 > **R3.1 (E5)**: sin migración. Las entradas admiten la parte `truncated`; los intentos fallidos quedan en `run_steps` con `kind: 'error'`, el texto descartado y `detail: {retry, code, delayMs}`.
 
 > **R3.1 (E4b)**: la migración `0014_r3_1_call_access` solo agrega `tool_calls.access_json`. Las entradas de la transcripción admiten la parte `access` y, en resultados, `folderIds` y `replayable`; `compactions.scope_json` agrega `complete`. `runs.stop_reason` admite `storage_limit`. La migración `0015_r3_1_provenance` agrega `runs.access_json` y `memories.access_json` (nulo = desconocido). La copia previa se hace antes de cualquiera de `0013`–`0015` que falte y lleva el número de la primera (`.pre-0013` desde R3, `.pre-0014` desde una base que ya tenía `0013`).
+>
+> **Auditoría 0.0.4 (ADR-093)**: sin migración. Las partes `access` y `tool_result` de la transcripción, los `access_json` y `compactions.scope_json` admiten `within` (`[{ projectId, agentId }]`). Un plan puede llegar a 501 eventos: el último es el que lo cierra o sustituye.
 
 ## 4. Migraciones
 
