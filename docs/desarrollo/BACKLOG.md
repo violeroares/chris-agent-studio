@@ -202,3 +202,35 @@ Incorporar opciones seleccionables debajo de las respuestas del agente, similare
 | Elemento | Nota |
 |---|---|
 | Aviso «Generación detenida» duplicado | Mejora menor. Al detener, aparece en la respuesta y otra vez debajo del plan |
+
+## 0.0.8 — Permisos, autonomía y disposición de la conversación
+
+**Implementado y verificado con pruebas; falta la aceptación en dogfooding.** Sistema de permisos reemplazado (ADR-108); Repeat Guard y detección de comandos destructivos como autorización, eliminados. Doble desplazamiento del área central corregido: los elementos absolutos de los mensajes escapaban a `.main` (`e2e/conversation-layout.test.ts`).
+
+Pendiente:
+
+- Modos Auto (requiere un modelo clasificador) y Plan.
+- Aislamiento del sistema operativo para la terminal (N3).
+- Límite actual de 500 llamadas al modelo por ejecución (`round_fuse`): revisar si basta para trabajos de horas.
+- Observado en las capturas E2E: el plan puede mostrar «Finalizado con pendientes» mientras otra ejecución sigue generando (no investigado).
+- Adjuntos (ADR-107): completados en esta versión — composer con botón `+`, Ctrl+V y arrastrar y soltar; envío real de imágenes a openai-compatible/anthropic/openai (verificado contra Basalt/Qwen4); vista ampliada con Escape; documentos extraíbles como datos no confiables; i18n es/en. Pendiente de aceptación en dogfooding: validación con proveedores remotos reales (OpenAI/Anthropic) y pruebas E2E de extremo a extremo con diálogo nativo.
+
+## 0.0.9 — Optimización de contexto y ejecución prolongada (etapa futura)
+
+Registrado al cerrar CAS 0.0.9. Nada de esto se implementa en 0.0.9; son tareas independientes para una versión posterior.
+
+| Elemento | Nota |
+|---|---|
+| Optimización del consumo acumulado de tokens de entrada | En la ejecución anterior de dogfooding se acumularon ~64,18 millones de tokens de entrada. Investigar su optimización es una tarea propia, medida antes de cambiar |
+| Aprovechamiento de caché de contexto cuando el proveedor lo permita | Evaluar prompt caching por proveedor (OpenAI/Anthropic/OpenAI-compatible) y su efecto sobre el coste y la latencia |
+| Reducción de resultados redundantes de herramientas | Las mismas lecturas/búsquedas repetidas deben evitarse o resumirse; relacionado con CAS-004-12 (coste de reconstruir planes) |
+| Gestión eficiente del contexto en ejecuciones prolongadas | Estrategias de retención, resumen progresivo y límites por tipo de contenido para trabajos de horas |
+| Límites configurables de ejecución | Revisar el límite de 500 llamadas por ejecución (`round_fuse`) y permitir límites configurables sin debilitar la seguridad |
+| Preparación para equipos de agentes | La futura coordinación de equipos de agentes requiere presupuesto de contexto por agente y contabilidad de tokens compartible |
+| Niveles de razonamiento en otros proveedores (UX-02) | Disponibles con Basalt. Faltan OpenAI (varían por modelo), Ollama y Anthropic (requiere guardar y devolver los bloques de razonamiento) |
+| Contabilidad de tokens de razonamiento sin duplicar | Verificar que los tokens de razonamiento informados por el proveedor no se cuenten dos veces en las métricas existentes |
+
+## Rendimiento del motor (0.0.9)
+
+- Ver lo implementado y lo pendiente en `docs/desarrollo/RENDIMIENTO-MOTOR.md` (ADR-110).
+

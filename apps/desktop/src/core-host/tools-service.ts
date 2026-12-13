@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { PlanService, ToolHost, effectivePermissions, wideningChanges, type CheckpointPort, type ToolScope, type ToolScopePort, type LoggerPort, type ClockPort, type StudioEventBus } from '@cas/core';
 import {
+  APPROVALS_CONTENT_METHOD,
   APPROVALS_DECIDE_METHOD,
+  approvalsContentParamsSchema,
   APPROVALS_LIST_METHOD,
   CHECKPOINTS_CREATE_METHOD,
   CHECKPOINTS_DELETE_METHOD,
@@ -49,6 +51,7 @@ import {
   projectsSetFolderAccessParamsSchema,
   toolCallsListParamsSchema,
   toolsStatusParamsSchema,
+  type EffectivePermissions,
   type GrantedFolder,
   type ModelRef,
   type ToolsStatus,
@@ -59,7 +62,6 @@ import {
   ApprovalRepository,
   CheckpointRepository,
   JournalRepository,
-  PermissionRuleRepository,
   PermissionSettingsRepository,
   PlanRepository,
   ArtifactRepository,
@@ -105,6 +107,10 @@ export interface ToolsServiceOptions {
   readonly toolSupport: (modelRef: ModelRef) => Promise<ToolCallingSupport>;
 }
 
+/** How the project stands on edits, for the dialog that grants write access to a folder. */
+const writesOf = ({ mode, rules }: EffectivePermissions): 'allow' | 'ask' | 'deny' =>
+  rules.deny.includes('Edit') ? 'deny' : rules.ask.includes('Edit') || mode === 'manual' ? 'ask' : 'allow';
+
 const sha256Hex = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 
 export function createToolsService(options: ToolsServiceOptions) {
@@ -122,7 +128,6 @@ export function createToolsService(options: ToolsServiceOptions) {
     if (entry === null) throw new DomainError('VALIDATION', 'that artifact no longer exists');
     return entry;
   };
-  const ruleRepo = new PermissionRuleRepository(driver);
   const settings = new PermissionSettingsRepository(driver);
   const layersFor = (projectId: string | null, agentId: string | null) => ({
     global: settings.get('global'),
@@ -219,7 +224,7 @@ export function createToolsService(options: ToolsServiceOptions) {
     toolCalls,
     approvals,
     journal,
-    ruleStore: ruleRepo,
+    ruleStore: settings,
     plans,
     artifacts,
     checkpoints: checkpointPort,
@@ -341,6 +346,7 @@ export function createToolsService(options: ToolsServiceOptions) {
           }),
         };
       },
+      [APPROVALS_CONTENT_METHOD]: (params) => ({ content: host.approvalContent(approvalsContentParamsSchema.parse(params ?? {}).approvalId) }),
       [APPROVALS_DECIDE_METHOD]: (params) => {
         const input = approvalsDecideParamsSchema.parse(params ?? {});
         return { approval: host.decideApproval(input.approvalId, input.decision) };
@@ -349,7 +355,7 @@ export function createToolsService(options: ToolsServiceOptions) {
         rules: host.rules.list(permissionsListParamsSchema.parse(params ?? {}).projectId),
       }),
       [PERMISSIONS_REVOKE_METHOD]: (params) => {
-        if (!host.rules.revoke(permissionsRevokeParamsSchema.parse(params ?? {}).ruleId)) {
+        if (!host.rules.revoke(permissionsRevokeParamsSchema.parse(params ?? {}))) {
           throw new DomainError('VALIDATION', 'rule not found');
         }
         return { ok: true };
@@ -494,7 +500,7 @@ export function createToolsService(options: ToolsServiceOptions) {
             : await options.confirmWriteAccess({
                 projectName: project.name,
                 folderPath: folder.path,
-                writes: effectivePermissions(layersFor(project.id, null)).write,
+                writes: writesOf(effectivePermissions(layersFor(project.id, null))),
               });
           if (!confirmed) {
             throw new DomainError('PERMISSION_DENIED', 'write access was not confirmed', { retryable: false });

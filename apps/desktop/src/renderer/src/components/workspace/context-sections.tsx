@@ -80,7 +80,9 @@ export function ContextFold({ label, count, testId, children }: { label: string;
 export function CompactionHistory({ client, threadId, count }: { client: WorkspaceClient | null; threadId: string; count: number }) {
   const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
-  const list = useRemote(client, COMPACTIONS_LIST_METHOD, open ? { threadId, n: count } : null, compactionsListResultSchema).data?.compactions;
+  // BUG-01 (0.0.9): the schema accepts only threadId; an extra parameter used
+  // to fail validation and leave the list empty.
+  const list = useRemote(client, COMPACTIONS_LIST_METHOD, open ? { threadId } : null, compactionsListResultSchema).data?.compactions;
   return (
     <details className="ctx-fold" data-testid="context-compaction-history" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>
@@ -129,7 +131,12 @@ export function ThresholdSelect({ client, onChanged }: { client: WorkspaceClient
           ))}
         </select>
       </label>
-      <p className="ctx-meta">{t('ctxp_thresholdHelp')}</p>
+      {/* UX-03 (0.0.9): the explanation of the threshold is asked for, not
+          standing under the selector. */}
+      <details className="ctx-estimate" data-testid="context-threshold-help">
+        <summary>{t('ctxp_thresholdHelpShort')}</summary>
+        <p className="ctx-meta">{t('ctxp_thresholdHelp')}</p>
+      </details>
       {failed && <p className="note err" role="alert">{t('ctxp_thresholdFailed')}</p>}
     </>
   );

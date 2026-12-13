@@ -16,7 +16,7 @@ const QUERIES = [
   '(Select-String -Path "a.txt" -Pattern "needle").Count',
 ];
 
-async function scenario(mode: 'develop' | 'full', commands: readonly string[]) {
+async function scenario(mode: 'acceptEdits' | 'bypass', commands: readonly string[]) {
   const folder = tempDir();
   writeFileSync(join(folder, 'a.txt'), 'needle');
   execFileSync('git', ['init', '-q'], { cwd: folder });
@@ -30,14 +30,14 @@ async function scenario(mode: 'develop' | 'full', commands: readonly string[]) {
 }
 
 describe.skipIf(process.platform !== 'win32')('queries run on their own, however often', () => {
-  it.each(['develop', 'full'] as const)('in %s mode', async (mode) => {
+  it.each(['acceptEdits', 'bypass'] as const)('in %s mode', async (mode) => {
     const { approvals, calls } = await scenario(mode, [...QUERIES, ...QUERIES]);
     expect(approvals.map((approval) => approval.view.target)).toEqual([]);
     expect(calls.map((call) => call.status)).not.toContain('denied');
   }, 60_000);
 
-  it('still asks in develop mode for what may write', async () => {
-    const { approvals } = await scenario('develop', ['Set-Content b.txt x']);
+  it('still asks in acceptEdits mode for what may write', async () => {
+    const { approvals } = await scenario('acceptEdits', ['Set-Content b.txt x']);
     expect(approvals).toHaveLength(1);
   });
 });

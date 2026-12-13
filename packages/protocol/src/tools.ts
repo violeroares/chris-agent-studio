@@ -72,7 +72,8 @@ export const OPERATION_WARNINGS = [
   'command_not_read_only',
   'destructive_command',
   'output_may_be_large',
-  /** The same operation already ran, or may have: asking again cannot be skipped by a rule. */
+  'critical_removal',
+  /** No longer produced (ADR-108); kept so that stored calls of earlier versions can be read. */
   'repeat_done',
   'repeat_uncertain',
 ] as const;
@@ -89,6 +90,8 @@ export const operationViewSchema = z.object({
   cwd: z.string().max(2_000).nullable(),
   lines: z.array(z.object({ label: z.string().max(80), value: z.string().max(2_000) })).max(24),
   preview: z.string().max(8_000).nullable(),
+  /** The preview leaves something out; while the approval waits, the whole change can be asked for. */
+  previewTruncated: z.boolean().optional(),
   warnings: z.array(operationWarningSchema).max(16),
 });
 export type OperationView = z.infer<typeof operationViewSchema>;
@@ -166,23 +169,13 @@ export const APPROVAL_DECISIONS = ['allow_once', 'allow_session', 'allow_always'
 export type ApprovalDecision = (typeof APPROVAL_DECISIONS)[number];
 export const approvalDecisionSchema = z.enum(APPROVAL_DECISIONS);
 
-export const RULE_KINDS = ['fs_read', 'fs_write', 'command'] as const;
-export type RuleKind = (typeof RULE_KINDS)[number];
-export const ruleKindSchema = z.enum(RULE_KINDS);
-
-/** The explicit pattern a `allow_session` / `allow_always` decision would create. */
-export const rulePatternSchema = z.object({
-  kind: ruleKindSchema,
-  /** Canonical root of the granted folder. */
-  folder: z.string().max(1_024),
-  /** `command` only: exact command line and working directory. */
-  command: z.string().max(MAX_COMMAND_CHARS).nullable(),
-  cwd: z.string().max(1_024).nullable(),
-  /** `command` only: the interpreter and the timeout are part of the operation identity. */
-  shell: z.enum(['powershell', 'cmd']).nullable().default(null),
-  timeoutSeconds: z.number().int().positive().max(3_600).nullable().default(null),
+/** An allow rule the user made from an approval (see permissions.ts for the syntax). */
+export const permissionRuleDtoSchema = z.object({
+  scope: z.enum(['session', 'always']),
+  projectId: entityIdSchema,
+  rule: z.string(),
 });
-export type RulePattern = z.infer<typeof rulePatternSchema>;
+export type PermissionRuleDTO = z.infer<typeof permissionRuleDtoSchema>;
 
 export const approvalDtoSchema = z.object({
   id: entityIdSchema,
@@ -197,8 +190,8 @@ export const approvalDtoSchema = z.object({
   view: operationViewSchema,
   operationDigest: z.string().length(64),
   dataLeavesDevice: z.boolean(),
-  /** Pattern a rule decision would create; null when the operation can only be allowed once. */
-  rulePattern: rulePatternSchema.nullable(),
+  /** The allow rule a "session" or "always" answer would create; null = only this once. */
+  rule: z.string().nullable(),
   status: approvalStatusSchema,
   decision: approvalDecisionSchema.nullable(),
   createdAt: z.string().datetime(),
@@ -207,14 +200,6 @@ export const approvalDtoSchema = z.object({
 });
 export type ApprovalDTO = z.infer<typeof approvalDtoSchema>;
 
-export const permissionRuleDtoSchema = z.object({
-  id: entityIdSchema,
-  scope: z.enum(['session', 'always']),
-  projectId: entityIdSchema,
-  pattern: rulePatternSchema,
-  createdAt: z.string().datetime(),
-});
-export type PermissionRuleDTO = z.infer<typeof permissionRuleDtoSchema>;
 
 export const JOURNAL_OUTCOMES = ['succeeded', 'failed', 'unknown'] as const;
 export const journalEntryDtoSchema = z.object({
@@ -273,6 +258,10 @@ export const TOOLS_STATUS_METHOD = 'tools.status';
 export const TOOL_CALLS_LIST_METHOD = 'toolCalls.list';
 export const APPROVALS_LIST_METHOD = 'approvals.list';
 export const APPROVALS_DECIDE_METHOD = 'approvals.decide';
+export const APPROVALS_CONTENT_METHOD = 'approvals.content';
+export const approvalsContentParamsSchema = z.object({ approvalId: entityIdSchema }).strict();
+/** Null once the approval no longer waits. */
+export const approvalsContentResultSchema = z.object({ content: z.string().nullable() });
 export const PERMISSIONS_LIST_METHOD = 'permissions.list';
 export const PERMISSIONS_REVOKE_METHOD = 'permissions.revoke';
 export const JOURNAL_LIST_METHOD = 'journal.list';
@@ -329,7 +318,7 @@ export const approvalsDecideResultSchema = z.object({ approval: approvalDtoSchem
 
 export const permissionsListParamsSchema = z.object({ projectId: entityIdSchema.optional() }).strict();
 export const permissionsListResultSchema = z.object({ rules: z.array(permissionRuleDtoSchema) });
-export const permissionsRevokeParamsSchema = z.object({ ruleId: entityIdSchema }).strict();
+export const permissionsRevokeParamsSchema = permissionRuleDtoSchema.strict();
 
 export const journalListParamsSchema = z
   .object({

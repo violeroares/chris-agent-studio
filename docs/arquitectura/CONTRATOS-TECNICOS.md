@@ -251,7 +251,7 @@ export interface ApprovalRequest {
 export type ApprovalDecision = 'allow_once' | 'allow_session' | 'allow_always' | 'deny';
 ```
 
-El ToolHost recalcula `operationDigest` inmediatamente antes de ejecutar y rechaza si no coincide con la aprobación. `allow_session` / `allow_always` crean una `PermissionRule` con patrón explícito mostrado al usuario.
+El ToolHost recalcula `operationDigest` inmediatamente antes de ejecutar y rechaza si no coincide con la aprobación. `allow_session` / `allow_always` crean la regla de texto que muestra la solicitud (`ApprovalDTO.rule`); `permissions.list` devuelve `{scope, projectId, rule}` y `permissions.revoke` recibe lo mismo. `permissions.get/setSettings` trabajan con capas `{mode, rules, legacyFullAccess}` (`protocol/permissions.ts`, ADR-108). `OperationClassification` declara `access`, `subject`, `parts`, `needsWrite`, `protected`, `critical` y `confined`.
 
 ## 15. Diario de operaciones
 
@@ -356,4 +356,4 @@ Definidos en `packages/protocol/src/tools.ts` y `tool-definition.ts`: `ToolDefin
 - `run.state`: `status: 'interrupted'` con `stopReason`; `cancelling: true` mientras una operación termina (el estado persistido sigue en `streaming`). `run.cancel` devuelve `cancelling`.
 - `run.completed.unconfirmed`: cancelada sin confirmar el fin de la operación; hasta entonces `chat.send` y `run.resume` rechazan con `details.reason = 'operation_still_running'`.
 - `messages.list.unconfirmed`: `{runId, stillRunning}` de la última ejecución cancelada sin confirmar. `resumeBlocked` admite además `superseded`, `scope_changed` y `storage_limit`.
-- `messages.list.active`: `startedAt`, `cancelling`. Advertencias de aprobación nuevas: `repeat_done`, `repeat_uncertain`.
+- `messages.list.active`: `startedAt`, `cancelling`. Las advertencias `repeat_done` y `repeat_uncertain` ya no se producen (ADR-108).

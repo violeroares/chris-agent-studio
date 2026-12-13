@@ -2,6 +2,70 @@
 
 Versiones de la aplicación de escritorio (`apps/desktop/package.json`). Los paquetes internos del monorepo no se publican y no se versionan con ella.
 
+## 0.0.9 — interfaz, contexto y razonamiento (candidato)
+
+Sin publicar y sin firma. Migración 0031 (`runs.reasoning_settings_json`, aditiva), con copia de la base antes de aplicar. Desarrollado por Claude. Sin verificación por un agente distinto.
+
+### Rendimiento del motor (ADR-110)
+
+- Lo ya enviado al modelo no se reescribe entre peticiones (registro de operaciones, nota del plan y adjuntos), para que la caché de prefijo del servidor se aproveche. Anthropic pide caché y la entrada informada incluye lo leído de ella.
+- `fs.edit` admite varios cambios del mismo archivo en una operación y una aprobación; `fs.read_file` indica desde qué línea seguir.
+- Métricas opcionales con `CAS_PERF_LOG` y herramientas de comparación en `tools/scripts/perf-*.mjs`.
+
+### Interfaz (UX-01, UX-03, UX-04, UX-05)
+
+- El plan de tareas crece con la conversación: sin altura máxima ni desplazamiento propio; se desplaza con la conversación y conserva sus estados, subtareas, dependencias y contador.
+- Al finalizar una ejecución con todo completado, el plan se oculta solo; queda una opción discreta para volver a verlo. Ocultar no borra: la persistencia, los estados y las evidencias se conservan.
+- El panel de contexto se resume en una sola línea (`% usado` a la izquierda, cantidades a la derecha), sin símbolos ni leyendas redundantes; la aclaración de estimación vive en una ayuda contextual discreta y el umbral de compactación se informa desde su selector.
+- El borde izquierdo del panel de contexto y el borde inferior del header usan un separador de 1 px coherente; el inferior llega hasta el extremo derecho de la ventana, incluidos los controles de ventana, y sigue condicional al panel derecho.
+
+### Correcciones (BUG-01)
+
+- El historial de compactaciones vuelve a listar sus registros: el listado enviaba un parámetro no declarado que el esquema estricto rechazaba; el cliente de prueba ahora valida con el esquema real y hay pruebas de regresión.
+
+### Razonamiento por proveedor y modelo (MOD-01, UX-02)
+
+- Capacidades de razonamiento explícitas por proveedor/modelo (ADR-109): niveles de esfuerzo y presupuesto de tokens son dimensiones independientes; solo se envía lo que el adaptador admite de verdad.
+- La elección del run se persiste (`runs.reasoning_settings_json`) y se conserva al reanudar; una elección nueva solo se guarda si el proveedor la admite.
+- Selector de razonamiento junto al selector del modelo: muestra solo niveles admitidos, recuerda la selección por modelo y aplica a solicitudes posteriores sin alterar una ejecución en curso. Hoy aparece con Basalt (`off`, `low`, `high`, detectado en su `/props`); en los demás proveedores sigue oculta. Anthropic ya no pide `thinking` en peticiones con herramientas.
+- Ajustes de proveedor y overrides de modelo aceptan el esfuerzo de razonamiento; `ModelSettings` incluye el selector por modelo.
+
+### Correcciones de la integración
+
+- Enviar adjuntos funciona desde la aplicación (diálogo, pegar y arrastrar), también un mensaje sin texto, y los adjuntos anteriores siguen llegando al modelo.
+- Una vista previa de cambio recortada permite leer el contenido completo mientras la aprobación está pendiente.
+- El contador de una ejecución reanudada conserva el tiempo ya trabajado (tras reiniciar la aplicación empieza de cero) y no vuelve a cero al regresar a la conversación.
+- Un plan completado deja de dibujarse hasta que se pide con «Ver el plan».
+
+### Adjuntos (verificación E8)
+
+- La extracción de PDF/DOCX se registra al preparar el archivo (`extractedChars`, `transformed`) con los bytes ya en mano; pruebas de integración recorren inspección por bytes reales, registros honestos y las partes que recibe el modelo (texto de documentos, aviso honesto de escaneados, imágenes solo con modelos con visión).
+
+## 0.0.8 — permisos, autonomía y disposición de la conversación (candidato, 2026-12-13)
+
+Sin publicar y sin firma. Migraciones 0029 (adjuntos, sin interfaz) y 0030 (modos de permiso), con copia de la base antes de aplicarlas. Desarrollado por Claude. Sin verificación por un agente distinto. La aceptación del sistema de permisos queda para una sesión real de desarrollo.
+
+### Permisos y autonomía (ADR-108)
+
+- Sistema de permisos reemplazado: tres modos (Manual, Aceptar ediciones, Acceso completo) y reglas `Read`, `Edit` y `Terminal` para denegar, preguntar o permitir.
+- En Acceso completo solo detienen las reglas propias y el borrado de una unidad, el perfil, el sistema o la carpeta de trabajo entera. Repetir una operación ya no pide permiso.
+- Eliminados Repeat Guard, la matriz por capacidad, las reglas recordadas anteriores y las listas de comandos destructivos.
+- Al actualizar, un proyecto en el acceso completo anterior queda en «Aceptar ediciones» con un aviso para activar el nuevo: no se amplían permisos en silencio.
+
+### Conversación
+
+- Un solo desplazamiento vertical en el área central; el composer y sus selectores quedan anclados abajo.
+
+### Adjuntos (ADR-107)
+
+- Botón `+` del composer con diálogo nativo de archivos, pegado de imágenes con Ctrl+V y arrastrar y soltar; múltiples adjuntos por mensaje con límites de cantidad y tamaño revalidados contra el contenido real.
+- Miniaturas de imágenes y chips con nombre y tamaño para documentos; quitar adjuntos antes del envío; envío posible sin texto cuando hay adjuntos.
+- Las imágenes adjuntas se envían de verdad a los modelos compatibles: openai-compatible (`image_url` en data URL, verificado contra Basalt/Qwen4 con una imagen sintética), anthropic (bloques `base64`) y openai (`input_image`). Las rutas locales nunca se envían como sustituto del contenido.
+- Las imágenes de los mensajes se muestran en el historial y se abren en una vista ampliada que se cierra con Escape.
+- Documentos con texto extraíble (TXT, Markdown, JSON, CSV, XML, YAML, código, logs, PDF, DOCX) se adjuntan como datos no confiables enmarcados; lo que no se puede extraer se informa, no se afirma.
+- Archivos administrados por hash de contenido fuera de SQLite, huérfanos y temporales con limpieza; los adjuntos no conceden confianza sobre su carpeta de origen.
+- El formulario de creación de agentes explica que la disponibilidad de herramientas y su autorización dependen de la política efectiva de permisos, no de una pregunta por operación.
+
 ## 0.0.7 — composer refinado y plan de tareas dinámico (candidato, 2026-12-13)
 
 Sin publicar y sin firma. Sin migraciones nuevas. Desarrollado por CAS (primera pasada del composer) y Claude (corrección visual y plan de tareas). Sin verificación por un agente distinto.

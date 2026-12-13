@@ -280,7 +280,7 @@ if (forkCount === 1) {
         });
       };
       if (method === 'app.info') {
-        respond(true, { name: 'Chris Agent Studio', version: '0.0.7', protocol: 1 }, undefined);
+        respond(true, { name: 'Chris Agent Studio', version: '0.0.8', protocol: 1 }, undefined);
       } else if (method === 'settings.get') {
         const params = envelope.params;
         const key = params !== null && typeof params === 'object' ? params.key : null;

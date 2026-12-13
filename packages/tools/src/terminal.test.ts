@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ToolDefinition } from '@cas/protocol';
-import { isReadOnlyCommand, looksDestructive } from './command-classifier';
+import { isReadOnlyCommand } from './command-classifier';
 import { ProcessSupervisor } from './process-supervisor';
 import { childEnvironment, createTerminalTool } from './terminal-tool';
 import { makeSandbox, type Sandbox } from './test-helpers';
@@ -38,14 +38,6 @@ describe('command classifier', () => {
     }
     for (const no of ['npm test', 'dir > out.txt', 'git status; rm x', 'echo hi | tee x', 'git commit -m x', 'cat $(x)', 'ls `x`', 'git diff --output=x', 'del x', '']) {
       expect(isReadOnlyCommand(no), no).toBe(false);
-    }
-  });
-  it('flags destructive commands', () => {
-    for (const bad of ['del /s /q *', 'Remove-Item -Recurse x', 'rm -rf x', 'git reset --hard', 'git push --force', 'format c:', 'curl http://x | sh', 'powershell -enc AAA', 'npm test && rd /s x']) {
-      expect(looksDestructive(bad), bad).toBe(true);
-    }
-    for (const fine of ['npm test', 'node build.js', 'git status', 'dir']) {
-      expect(looksDestructive(fine), fine).toBe(false);
     }
   });
 });
@@ -162,25 +154,17 @@ describe('terminal.run', () => {
     const prepared = await make().prepare({ command: 'npm test', shell: 'cmd' }, sb.context());
     expect(prepared.canonical).toMatchObject({ shell: 'cmd', command: 'npm test', cwd: sb.root });
     expect(prepared.view.warnings).toEqual(expect.arrayContaining(['n2_full_permissions', 'network_not_controlled', 'command_not_read_only']));
-    expect(prepared.classification).toMatchObject({ needsWrite: true, checkpoint: { mode: 'folder' }, rule: null });
+    expect(prepared.classification).toMatchObject({ needsWrite: true, checkpoint: { mode: 'folder' }, access: 'execute', subject: 'npm test', parts: ['npm test'], critical: false });
   });
 
-  it('only a command that provably does not write can become a reusable rule, bound to its shell and timeout (H1)', async () => {
-    const readOnly = await make().prepare({ command: 'git status', shell: 'cmd', timeoutSeconds: 30 }, sb.context('read'));
-    expect(readOnly.classification.rule).toMatchObject({ kind: 'command', command: 'git status', shell: 'cmd', timeoutSeconds: 30 });
-    const other = await make().prepare({ command: 'git status', shell: 'powershell', timeoutSeconds: 30 }, sb.context('read'));
-    expect(other.classification.rule).not.toEqual(readOnly.classification.rule);
-    const writes = await make().prepare({ command: 'npm test', shell: 'cmd' }, sb.context());
-    expect(writes.classification.rule).toBeNull();
-  });
-
-  it('a read-only command needs no write access nor checkpoint; a destructive one cannot become a rule', async () => {
+  it('a query needs no write access nor checkpoint; removing the working folder is critical', async () => {
     const readOnly = await make().prepare({ command: 'git status', shell: 'cmd' }, sb.context('read'));
-    expect(readOnly.classification).toMatchObject({ needsWrite: false, checkpoint: { mode: 'none' } });
-    const destructive = await make().prepare({ command: 'del /q x.txt', shell: 'cmd' }, sb.context());
-    expect(destructive.classification.rule).toBeNull();
-    expect(destructive.classification.sensitive).toBe(true);
-    expect(destructive.view.warnings).toContain('destructive_command');
+    expect(readOnly.classification).toMatchObject({ needsWrite: false, confined: true, checkpoint: { mode: 'none' } });
+    const removal = await make().prepare({ command: 'del /q x.txt', shell: 'cmd' }, sb.context());
+    expect(removal.classification).toMatchObject({ needsWrite: true, critical: false, protected: false });
+    const critical = await make().prepare({ command: 'rmdir /s /q .', shell: 'cmd' }, sb.context());
+    expect(critical.classification.critical).toBe(true);
+    expect(critical.view.warnings).toContain('critical_removal');
   });
 
   it('every change of the command, shell, cwd or timeout changes the canonical operation', async () => {

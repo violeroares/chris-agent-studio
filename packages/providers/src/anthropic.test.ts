@@ -183,7 +183,7 @@ describe('anthropic: request building', () => {
     expect(body.max_tokens).toBe(500);
     expect(body.stream).toBe(true);
     // The Messages API takes `system` separately from `messages`.
-    expect(body.system).toBe('be brief');
+    expect(body.system).toEqual([{ type: 'text', text: 'be brief', cache_control: { type: 'ephemeral' } }]);
     // Audit A-01 fix: only protocol-allowed roles reach the wire, verbatim.
     expect(body.messages).toEqual([{ role: 'user', content: 'hello' }]);
     expect(body.temperature).toBe(0.3);
@@ -196,7 +196,7 @@ describe('anthropic: request building', () => {
     // Usage split across message_start (input) + message_delta (output).
     expect(events).toContainEqual({
       type: 'usage',
-      inputTokens: 10,
+      inputTokens: 14,
       outputTokens: 5,
       cachedInputTokens: 4,
       exact: true,
@@ -257,10 +257,11 @@ describe('anthropic: request building', () => {
       system?: string;
       messages: Array<{ role: string; content: string }>;
     };
-    expect(body.system).toBe('rule one\n\nrule two');
+    expect(body.system).toEqual([{ type: 'text', text: 'rule one\n\nrule two', cache_control: { type: 'ephemeral' } }]);
     expect(body.messages).toEqual([
       { role: 'user', content: 'hello' },
-      { role: 'assistant', content: 'hi there' },
+      // A conversation is cached up to its end; a single message is not.
+      { role: 'assistant', content: [{ type: 'text', text: 'hi there', cache_control: { type: 'ephemeral' } }] },
     ]);
   });
 });
@@ -388,7 +389,8 @@ describe('anthropic: SSE streaming', () => {
     expect(events).toEqual([
       { type: 'text_delta', text: 'fake reply' },
       { type: 'stop', reason: 'end_turn' },
-      { type: 'usage', inputTokens: 10, outputTokens: 5, cachedInputTokens: 4, exact: true },
+      // The input is all of it: what the API read from its cache included.
+      { type: 'usage', inputTokens: 14, outputTokens: 5, cachedInputTokens: 4, exact: true },
     ]);
   });
 

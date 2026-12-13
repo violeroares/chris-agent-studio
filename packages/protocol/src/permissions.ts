@@ -2,36 +2,41 @@ import { z } from 'zod';
 import { entityIdSchema } from './ids';
 
 /**
- * Permission modes and matrix (V2.5: UX-04, UX-06). Global, project and agent settings; the
- * effective value is worked out by the PolicyEngine, never by the interface.
+ * Permission modes and rules, after Claude Code (ADR-108). The effective result is worked out by
+ * the PolicyEngine, never by the interface.
+ *
+ * - `manual`: reading and queries run; editing and other commands ask.
+ * - `acceptEdits`: file edits also run; commands still ask.
+ * - `bypass`: nothing asks, except `ask` rules and the removal of a critical path.
+ *
+ * Rules are `Tool` or `Tool(specifier)` with Tool one of Read, Edit, Terminal, and are applied as
+ * deny, then ask, then allow, then the mode.
  */
 
-/** `ask`: every operation asks. `develop`: habitual work inside the granted folders runs. `full`: also commands. */
-export const PERMISSION_MODES = ['ask', 'develop', 'full'] as const;
+export const PERMISSION_MODES = ['manual', 'acceptEdits', 'bypass'] as const;
 export const permissionModeSchema = z.enum(PERMISSION_MODES);
 export type PermissionMode = z.infer<typeof permissionModeSchema>;
 
-export const PERMISSION_CAPABILITIES = ['read', 'write', 'command_read', 'command'] as const;
-export const permissionCapabilitySchema = z.enum(PERMISSION_CAPABILITIES);
-export type PermissionCapability = z.infer<typeof permissionCapabilitySchema>;
+export const PERMISSION_EFFECTS = ['deny', 'ask', 'allow'] as const;
+export type PermissionEffect = (typeof PERMISSION_EFFECTS)[number];
 
-export const PERMISSION_VALUES = ['allow', 'ask', 'deny'] as const;
-export const permissionValueSchema = z.enum(PERMISSION_VALUES);
-export type PermissionValue = z.infer<typeof permissionValueSchema>;
+export const MAX_RULES = 200;
+export const permissionRuleSchema = z
+  .string()
+  .max(20_000)
+  .regex(/^(?:Read|Edit|Terminal)(?:\([\s\S]+\))?$/);
+
+const ruleList = z.array(permissionRuleSchema).max(MAX_RULES).optional();
+export const permissionRuleSetSchema = z.object({ allow: ruleList, ask: ruleList, deny: ruleList }).strict();
+export type PermissionRuleSet = z.infer<typeof permissionRuleSetSchema>;
 
 /** One level of settings; what is absent is inherited. */
 export const permissionLayerSchema = z
   .object({
     mode: permissionModeSchema.optional(),
-    overrides: z
-      .object({
-        read: permissionValueSchema.optional(),
-        write: permissionValueSchema.optional(),
-        command_read: permissionValueSchema.optional(),
-        command: permissionValueSchema.optional(),
-      })
-      .strict()
-      .optional(),
+    rules: permissionRuleSetSchema.optional(),
+    /** Set by the migration where the old "full access" was: it is not turned into bypass unasked. */
+    legacyFullAccess: z.boolean().optional(),
   })
   .strict();
 export type PermissionLayer = z.infer<typeof permissionLayerSchema>;
@@ -44,10 +49,7 @@ export interface PermissionLayers {
 
 export const effectivePermissionsSchema = z.object({
   mode: permissionModeSchema,
-  read: permissionValueSchema,
-  write: permissionValueSchema,
-  command_read: permissionValueSchema,
-  command: permissionValueSchema,
+  rules: z.object({ allow: z.array(z.string()), ask: z.array(z.string()), deny: z.array(z.string()) }),
 });
 export type EffectivePermissions = z.infer<typeof effectivePermissionsSchema>;
 

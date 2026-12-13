@@ -622,6 +622,8 @@ Cada llamada guarda `textOffset`: la longitud de la respuesta cuando el modelo l
 
 ## ADR-095 — Clasificación de comandos por segmentos y repeticiones sin efecto (E6, 0.0.5)
 
+> **Sustituida por ADR-108** en lo que decide cuándo preguntar.
+
 **Contexto.** En el dogfooding de 0.0.4, cualquier `;`, `|`, paréntesis o comilla convertía una consulta en «escritura»: pedía permiso, activaba la protección contra repeticiones y, por coincidencia de palabras, marcaba como sensible o destructivo un simple patrón de búsqueda.
 
 **Decisión.**
@@ -713,6 +715,8 @@ Cada llamada guarda `textOffset`: la longitud de la respuesta cuando el modelo l
 
 ## ADR-105 — La protección contra repeticiones no es la política de aprobación (0.0.6)
 
+> **Sustituida por ADR-108.** El Repeat Guard ya no existe.
+
 **Contexto.** En Acceso completo, CAS 0.0.5 pedía confirmar ediciones reaplicadas tras revertirlas y pruebas vueltas a ejecutar: la guarda de repetición pesaba sobre el modo, comparaba ediciones por su resultado sin mirar el archivo, trataba un comando que terminó con error como incierto y no reconocía lo envuelto en `cmd /c`.
 
 **Decisión** (sustituye la tabla de R3.1-DISENO §5 y amplía ADR-070 y ADR-095):
@@ -731,3 +735,94 @@ Cada llamada guarda `textOffset`: la longitud de la respuesta cuando el modelo l
 **Decisión.** El encabezado lleva línea inferior de 1 px solo con el panel derecho en su borde; el separador vertical es el del redimensionador, también de 1 px. Sin texto, el botón de enviar no se ve y conserva su sitio; con texto es una flecha de retorno sin fondo; mientras corre, un cuadrado pequeño sin bloque. La flecha no está en Icon System 1.0.0: es un glifo local (`ReturnArrow.tsx`) hasta que el sistema de diseño la incorpore. En la actividad de herramientas, solo se recorta el texto del comando; hay filtros de creaciones, ediciones y comandos y las búsquedas muestran qué se buscó. El grupo «Conversaciones» no se dibuja vacío. La columna del composer de bienvenida mide 880 px para que quepan los cuatro nombres.
 
 **Consecuencias.** `docs/diseno/` no se modificó: estas reglas quedan aquí hasta que el hilo de diseño las recoja.
+
+## ADR-108 — Permisos según Claude Code: modos, reglas y nada más que pregunte (0.0.8)
+
+**Contexto.** En el perfil de dogfooding (copia aislada), 9 de las 10 aprobaciones pedidas desde 0.0.6 las generó el Repeat Guard y 1 la detección de comandos destructivos, todas en «Acceso completo» y en una carpeta de confianza; en todo el historial, 38 de 49 fueron `repeat_done`. Dos capas preguntaban por encima del modo elegido: la historia de la conversación y listas de palabras.
+
+**Referencias estudiadas** (documentación pública; código clonado solo para lectura, sin ejecutarlo ni copiarlo):
+
+| Producto | Qué se tomó | Qué no |
+|---|---|---|
+| Claude Code (documentación de permisos, escritorio y seguridad) | Modos Manual, Aceptar ediciones y Omitir permisos; reglas denegar → preguntar → permitir; las reglas de denegar y preguntar siguen valiendo sin preguntas; disyuntor ante borrado de rutas críticas; aprobación recordada por comando exacto | Modos Auto (requiere un modelo clasificador) y Plan; `dontAsk`; aislamiento de la herramienta de escritura fuera de carpetas (CAS lo deniega) |
+| Codex (`openai/codex`, Apache-2.0) | Separar política de aprobación y aislamiento del SO | Depender de un sandbox que CAS no tiene en Windows |
+| OpenCode (MIT) | Reglas por patrón evaluadas en un único lugar; la detección de bucles no es autorización | «La última regla gana» |
+| Cline (Apache-2.0) | Aprobación automática por tipo de herramienta | Marcar riesgo según lo que diga el modelo |
+
+**Decisión.**
+
+1. **Un solo lugar decide** (`PolicyEngine`, función pura): concesión de carpeta → regla *denegar* → borrado crítico → regla *preguntar* → modo `bypass` → regla *permitir* → modo. Nada más interviene: ni historial, ni repetición, ni listas de comandos peligrosos.
+2. **Modos.** `manual` (predeterminado): lee y ejecuta consultas confinadas; pregunta para editar y para los demás comandos. `acceptEdits`: además edita con las herramientas de archivos. `bypass` («Acceso completo»): no pregunta; solo lo detienen las reglas *denegar*/*preguntar* y el borrado de una unidad, del perfil de usuario, del sistema o de la carpeta de trabajo entera. Activarlo se confirma en una ventana de `main`, con el riesgo escrito.
+3. **Reglas.** `Read`, `Edit`, `Terminal`, con detalle opcional (`Terminal(git push *)`, `Edit(dist/**)`, `Read(*.env)`). Denegar y preguntar miran también cada tramo de una línea compuesta; permitir exige cubrir todos los comandos de la línea. «Permitir siempre» guarda en la capa del proyecto el comando exacto, o `Edit`/`Read`. Un archivo sensible (`.env`, claves) solo se permite una vez, salvo una regla que lo nombre.
+4. **Capas.** Global y proyecto conceden; el agente, y cualquier delegación futura (`effectivePermissions(layers, ...restricciones)`), solo restringen: bajan el modo y suman *denegar*/*preguntar*. Delegar nunca amplía.
+5. **Límites duros, que deniegan y no preguntan:** carpeta no concedida o sin confianza, carpeta de solo lectura, rutas protegidas de `PathGuard`.
+6. **Fiabilidad, separada de la autorización.** Una edición ya aplicada no se aplica dos veces. Un comando idéntico cuyo resultado quedó realmente desconocido (cierre o caída) no se ejecuta en el primer intento: se informa al modelo para que verifique, y si lo vuelve a pedir se ejecuta. La recuperación nunca reejecuta sola. `LoopGuard` sigue deteniendo bucles sin preguntar.
+7. **Trazabilidad.** `tool_calls.authorized_by` guarda qué permitió o negó cada llamada.
+
+**Eliminado.** `repeat-guard`, `permission-rules` y la tabla `permission_rules`; la matriz por capacidad (`overrides`); los modos `ask`/`develop`/`full`; la confirmación obligatoria de comandos destructivos, publicaciones y archivos sensibles en todos los modos; las listas de comandos destructivos, de publicación y repetibles.
+
+**Migración 0030.** `ask` → `manual` más la regla *preguntar* `Read` (antes preguntaba al leer); `develop` → `acceptEdits`; `full` → `acceptEdits` con una marca, y la interfaz ofrece activar Acceso completo: no se amplía nada sin que la persona lo pida. La matriz se traduce a reglas. Las reglas guardadas antes se descartan. Sin configuración, el modo pasa a ser `manual`, que **no pregunta al leer** carpetas concedidas; es el único cambio que relaja el valor predeterminado anterior.
+
+**Garantías y límites.** La terminal se ejecuta con los permisos del usuario de Windows y sin sandbox. Las reglas de comandos y el disyuntor de borrado son lectura de texto: evitan errores, no contienen a un proceso. Las herramientas de archivos sí están confinadas a las carpetas concedidas. No hay modo Auto. Las reglas de sesión se pierden al reiniciar.
+
+**Preparado para equipos de agentes** (no implementados): permisos efectivos por agente, herencia que solo restringe, reglas por proyecto, revocación inmediata, decisión registrada por llamada y aprobaciones por ejecución, que no bloquean otras ejecuciones.
+
+## ADR-107 — Adjuntos multimodales: contenido administrado, envío real y honestidad (0.0.8)
+
+**Contexto.** La 0.0.8 necesitaba que la persona pueda adjuntar imágenes y documentos a las conversaciones, que los modelos compatibles interpreten su contenido y que todo quede integrado con persistencia, contexto y runtime, tomando como referencia la experiencia de Claude Code Desktop. El trabajo había quedado parcialmente implementado (migración 0029, repositorio de adjuntos, extracción y servicio en el Core Host); esta decisión completa el diseño y cierra las preguntas abiertas.
+
+**Referencias estudiadas** (documentación pública; código solo para lectura): Claude Code Desktop (composer con botón `+`, pegado y arrastrar y soltar, vista ampliada de imágenes), OpenAI (content parts `image_url` en data URL), Anthropic (bloques `image` con `source.base64`), Ollama/Basalt (campo `images` y `input_modalities`).
+
+**Decisión.**
+
+1. **Almacenamiento administrado por hash.** Los bytes viven en un blob store administrado (`BlobStore`) fuera de SQLite; la base de datos solo guarda metadatos, hash de contenido (`sha256`) y asociaciones mensaje/conversación (migración 0029). Deduplicación natural por hash, huérfanos y temporales con limpieza; nada de binarios grandes en SQLite.
+2. **El Core Host decide todo sobre el contenido.** El renderer solo envía bytes reales (`attachments.stage`) o pide el diálogo nativo (`attachments.pick`, que main abre y devuelve contenido, nunca rutas). Límites de cantidad, tamaño total y tipo se revalidan contra el contenido real; un archivo rechazado se cuenta y se informa (`skipped`), nunca se guarda. Un diálogo cancelado es un resultado vacío, no un error.
+3. **Inspección por contenido, nunca por nombre.** El inspector sniffa los bytes (PNG/JPEG/WebP/GIF, TXT, Markdown, JSON, CSV, XML, YAML, código, logs, PDF, DOCX). Lo que no se puede extraer se informa honestamente: no se afirma que se interpretó contenido no extraíble.
+4. **El texto extraído son datos no confiables.** El contenido de documentos se enmarca como datos (`UNTRUSTED_FRAME` en el contexto), no como instrucciones privilegiadas. Adjuntar un archivo no concede confianza sobre su carpeta de origen.
+5. **Envío multimodal real.** Un módulo compartido (`packages/providers/src/multimodal.ts`) arma el contenido por adaptador: openai-compatible usa content parts con `image_url` en data URL (verificado en vivo contra Basalt/Qwen4-35B-A3B con una imagen PNG sintética: el modelo describió correctamente un círculo blanco sobre fondo rojo); anthropic usa bloques `image` con `source.base64`; openai usa `input_image`. Las rutas locales nunca se envían como sustituto del contenido.
+6. **Capacidad diferenciada, sin descartar en silencio.** El soporte de visión se distingue en confirmado/desconocido/incompatible según lo que declare el proveedor o el catálogo; cuando el modelo no admite imágenes no se descartan en silencio: se conserva el adjunto y se informa. Los adjuntos se preservan al cambiar de modelo.
+7. **Contexto y tokens honestos.** La estimación de contexto cobra las imágenes (~160 tokens fijos por imagen) sin contar la cadena Base64 como texto conversacional; la compactación preserva las referencias y no duplica adjuntos en reintentos (los ids `pending` del hilo se ligan una sola vez).
+8. **Interfaz según Claude Code Desktop.** Botón `+` del composer, Ctrl+V solo para archivos de imagen (el pegado de texto no se interfiere), arrastrar y soltar, miniaturas y chips con nombre y tamaño, quitar antes del envío, envío posible sin texto. Las imágenes del historial se abren en una vista ampliada que se cierra con Escape. Composer anclado, desplazamiento único, tema claro/oscuro, i18n es/en neutro y accesibilidad de teclado.
+9. **Seguridad.** Tipos y tamaños validados contra bytes reales; blob store hash-addressed (sin path traversal); límites en ZIP; contenido enmarcado como no confiable; los logs no llevan contenido de adjuntos. El sistema de permisos no se modificó.
+
+**Integración en 0.0.9.** Los adjuntos de mensajes anteriores viajan también en las peticiones posteriores (`docs/desarrollo/ADJUNTOS-EN-TURNOS-ANTERIORES.md`), y se corrigieron tres fallos que impedían el envío real desde la aplicación.
+
+**Garantías y límites.** GIF animados se muestran con su primer cuadro (limitación declarada en la interfaz). Documentos escaneados o predominantemente visuales se informan como sin texto extraíble. La capacidad de visión declarada por el proveedor es lo que CAS supone; una declaración incorrecta del proveedor se refleja en el fallo del proveedor, no se oculta.
+
+## ADR-109 — Razonamiento por proveedor y modelo: capacidades explícitas y honestidad (0.0.9)
+
+**Contexto.** La 0.0.9 necesitaba permitir elegir el razonamiento de las solicitudes sin asumir que todos los proveedores admiten lo mismo. Los adaptadores existentes son heterogéneos: Anthropic envía `thinking: { type: 'enabled', budget_tokens }`; OpenAI (Responses) traduce el presupuesto a `reasoning: { summary: 'detailed' }`; OpenAI-compatible solo lee deltas de razonamiento y no envía parámetros; Ollama deriva la capacidad de `thinking`. No existía una representación común, ni persistencia de la elección, ni una fuente honesta de qué ofrece cada modelo.
+
+**Decisión.**
+
+1. **Modelo de datos explícito.** `packages/protocol` define `REASONING_EFFORTS` (`off|low|medium|high`), `ModelReasoningCapabilities { supported, efforts, budget }` y `ReasoningSettings { effort?, budgetTokens? }` (estricto). El presupuesto de tokens y los niveles de esfuerzo son dimensiones independientes: no todo proveedor que admite razonamiento admite niveles.
+2. **Capacidades calculadas, nunca simuladas.** El Core Host traduce los overrides y las capacidades del catálogo a `modelReasoningCapabilities(kind, stored)`: Anthropic declara presupuesto por solicitud sin niveles; OpenAI declara soporte sin niveles ni presupuesto; el resto no declara nada. `run-engine` solo envía un esfuerzo que el resolvedor del proveedor liste dentro de `reasoning.efforts`, y solo manda budget cuando `reasoning.budget` es verdadero.
+3. **Persistencia de la elección.** La elección del run viaja en `runs.reasoning_settings_json` (migración aditiva 0031). Al reanudar un run se conserva la elección almacenada; una elección nueva solo se guarda si el proveedor la admite (filtrado en el Core Host con `keepReasoningSettings`, que devuelve `null` cuando no hay nada admisible: «valor por defecto del proveedor»).
+4. **Interfaz honesta.** El selector del composer (`ReasoningPill`, UX-02) muestra únicamente niveles admitidos y se oculta por completo cuando el modelo no ofrece razonamiento configurable. Mientras no exista una fuente verificada de niveles por adaptador, la lista devuelta está vacía: la UI no ofrece lo que el runtime descartaría. La selección se recuerda por modelo (localStorage) y aplica a solicitudes posteriores sin alterar una ejecución en curso.
+5. **Adjuntos con extracción registrada (E8).** El servicio de adjuntos registra `extractedChars`/`transformed` al preparar el archivo, con los bytes ya en mano; la composición expone la resolución de partes del runtime como seam verificable (`attachmentParts`). Las pruebas de integración (`attachments-integration.test.ts`) recorren inspección por bytes, registros honestos y partes de modelo (DOCX como texto, escaneado informado, imagen solo con visión).
+
+**Actualización (2026-12-13).** Hay niveles donde el propio motor lo declara: un proveedor local compatible cuyo `/props` se identifica como Basalt y admite esfuerzo ofrece `off`, `low` y `high` (en Qwen4 `medium` equivale a `high`), y el adaptador envía `reasoning_effort` (`off` como `none`). La detección ocurre al actualizar los modelos. OpenAI y Ollama no ofrecen niveles. En Anthropic no se envía `thinking` cuando la petición lleva herramientas: exigiría devolver los bloques de razonamiento, que CAS no guarda.
+
+**Garantías y límites.** CAS no envía parámetros incompatibles ni simula soporte: lo que el proveedor no declara, no se ofrece. La elección de razonamiento de un run en curso no se modifica; la del composer aplica a lo siguiente. La contabilidad de tokens de razonamiento sin duplicar queda registrada en el backlog (0.0.9), junto con la verificación pendiente de las formas de esfuerzo por adaptador que activaría el selector completo.
+
+## ADR-110 — Prefijo estable, métricas del motor y caché por proveedor (rendimiento)
+
+**Contexto.** Un servidor local reutiliza la caché KV solo mientras cada petición prolonga la anterior. Basalt, además, guarda por hueco tres puntos de reanudación (fin del sistema y las dos últimas peticiones): cualquier cambio anterior obliga a releer casi todo. CAS reescribía texto ya enviado.
+
+**Decisión.**
+
+1. **Lo ya enviado no se reescribe.** El registro de operaciones del host (al inicio de la conversación) se genera una vez por resumen y alcance; las operaciones posteriores se ven en los turnos. Se regenera si cambia lo que está sin resolver (resultado desconocido), el resumen o los permisos.
+2. **La nota de la aplicación se queda donde se envió.** Cada petición del usuario conserva su nota en las peticiones siguientes; nunca se le añade ni se le quita después. Un cambio de alcance la descarta.
+3. **Los adjuntos ocupan el lugar de su mensaje** en todas las peticiones de la ejecución (antes se duplicaban en la primera y desaparecían desde la segunda).
+4. **Anthropic pide caché** (`cache_control` en la última herramienta, en el sistema y al final de la conversación).
+5. **Contrato de uso único:** `inputTokens` es toda la entrada; `cachedInputTokens`, `cacheCreationInputTokens` y `reasoningOutputTokens` son partes de las cifras y solo aparecen si el proveedor las informa.
+6. **Métricas del motor**, solo números e identificadores, desactivadas salvo que alguien las pida (`CAS_PERF_LOG=<archivo>`, una línea JSON por petición y por compactación).
+7. **Lecturas sin pérdidas silenciosas:** `fs.read_file` corta en una línea e indica `startLine` para continuar.
+
+**Descartado.** Ejecutar herramientas en paralelo (las lecturas tardan milisegundos y el coste está en las peticiones al modelo; se pide agrupar llamadas en una respuesta). Devolver el razonamiento al historial (la plantilla lo admite, pero aumenta el contexto; con los puntos de reanudación de Basalt omitirlo solo cuesta reprocesar la última respuesta). Resumir con el prefijo de la conversación (ahorraría una lectura por compactación; cambia el contrato del resumidor).
+
+**Límites.** La nota y el registro fijados viven en memoria: tras reiniciar la aplicación se regeneran y la primera petición relee. La omisión de resultados antiguos y la compactación siguen invalidando la caché, a propósito y por lotes. Los adjuntos de peticiones anteriores se vuelven a enviar con los mismos bytes; ocupan contexto hasta que se compacta.
+
+**Preparación para equipos de agentes** (no implementados). Falta, antes de ellos: un planificador de peticiones por proveedor (límite de concurrencia; un servidor con un hueco no admite alternar conversaciones sin pagar la relectura), identificador de sesión hacia el proveedor para la afinidad de hueco, presupuesto de tokens por equipo, y reparto de resultados por referencia en lugar de copiar historiales. Las cachés por conversación del `ContextManager` (4 transcripciones, 32 estados) habrá que dimensionarlas por agentes activos.
+
+**Ampliación de ADR-110 (2026-12-13).** `fs.edit` admite `moreEdits` (hasta 7 cambios más del mismo archivo, todos o ninguno; una operación, un `operationDigest`). Las métricas opcionales cubren además herramientas, coste de los resúmenes y duración de cada ejecución; el archivo de `CAS_PERF_LOG` se limita a 10 MB más el anterior. Un lote solo se acepta si la aprobación muestra todos sus cambios enteros. Sobre la nota del plan hay tres excepciones al punto 2: las peticiones sin herramientas no la llevan; una petición nueva sin plan lo dice si antes se envió una nota; y al reanudar, la petición que fue sin nota o diciendo que no había plan toma la vigente.

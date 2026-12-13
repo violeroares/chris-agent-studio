@@ -14,6 +14,10 @@ import {
   nativeImage,
 } from 'electron';
 import { acceptable, AVATAR_MAX_BYTES, AVATAR_SIZE } from './avatar';
+import {
+  ATTACHMENT_DIALOG_FILTERS,
+  pickAttachmentFiles,
+} from './attachments';
 import { bridgeAttemptSchema, settingsValueSchemas } from '@cas/protocol';
 import {
   BRIDGE_ATTACH_CHANNEL,
@@ -29,6 +33,8 @@ import {
   CORE_HOST_PICK_FOLDER_TYPE,
   CORE_HOST_PICK_AVATAR_TYPE,
   CORE_HOST_AVATAR_PICKED_TYPE,
+  CORE_HOST_PICK_FILES_TYPE,
+  CORE_HOST_FILES_PICKED_TYPE,
   CORE_HOST_NAME,
   CORE_HOST_PING_TYPE,
   CORE_HOST_PONG_TYPE,
@@ -423,6 +429,22 @@ function startCoreHost(): void {
       void confirmPermissions(String(permission?.scope), name, changes).then((confirmed) => {
         if (coreHost === (forked as unknown as UtilityChild)) {
           coreHost.postMessage({ type: CORE_HOST_WRITE_CONFIRMED_TYPE, id: confirmId, confirmed });
+        }
+      });
+      return;
+    }
+    if (data?.type === CORE_HOST_PICK_FILES_TYPE && typeof data.id === 'number') {
+      const fileId = data.id;
+      void pickAttachmentFiles(() =>
+        mainWindow === null || mainWindow.isDestroyed()
+          ? Promise.resolve({ canceled: true, filePaths: [] })
+          : dialog.showOpenDialog(mainWindow, {
+              properties: ['openFile', 'multiSelections'],
+              filters: [...ATTACHMENT_DIALOG_FILTERS],
+            }),
+      ).then((files) => {
+        if (coreHost === (forked as unknown as UtilityChild)) {
+          coreHost.postMessage({ type: CORE_HOST_FILES_PICKED_TYPE, id: fileId, files });
         }
       });
       return;

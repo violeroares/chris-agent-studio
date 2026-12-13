@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { entityIdSchema } from './ids';
 import { modelToolSpecSchema } from './tools';
 
 /**
@@ -26,12 +27,59 @@ export const CAPABILITIES = [
   'vision',
   'json_schema',
   'reasoning',
+  /** The engine takes a reasoning effort per request, as detected from the engine itself. */
+  'reasoning_effort',
   'prompt_cache',
   'exact_token_count',
   'streaming',
 ] as const;
 export type Capability = (typeof CAPABILITIES)[number];
 export const capabilitySchema = z.enum(CAPABILITIES);
+
+/**
+ * Reasoning effort (MOD-01, CAS 0.0.9): a level, not a number of tokens.
+ * What a level means is the provider's; the adapters map each one to the
+ * parameter its API really admits, and a model that offers no levels stays
+ * with the budget. `off` asks for no reasoning at all.
+ */
+export const REASONING_EFFORTS = ['off', 'low', 'medium', 'high'] as const;
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+export const reasoningEffortSchema = z.enum(REASONING_EFFORTS);
+
+/**
+ * The levels to offer for a model, none unless its engine said it takes them. `medium` is left
+ * out: on the model this was checked with it means the same as `high`.
+ */
+export function effortLevels(capabilities: readonly string[]): readonly ReasoningEffort[] {
+  return capabilities.includes('reasoning_effort') ? ['off', 'low', 'high'] : [];
+}
+
+/**
+ * What a model's reasoning can take, as far as the provider is known (MOD-01).
+ * `unknown` is honest: nothing is claimed, so nothing is sent that could be
+ * rejected. `off` only appears when the provider can really disable it.
+ */
+export interface ModelReasoningCapabilities {
+  /** Whether reasoning can be turned on at all. */
+  readonly supported: boolean;
+  /** The effort levels the provider really admits for this model. */
+  readonly efforts: readonly ReasoningEffort[];
+  /** Whether a token budget can be set per request. */
+  readonly budget: boolean;
+}
+
+/**
+ * The reasoning setting attached to one Run (MOD-01, CAS 0.0.9), so that a
+ * resumed or recovered run keeps the choice its requests had. Absent fields
+ * read as "the provider default".
+ */
+export const reasoningSettingsSchema = z
+  .object({
+    effort: reasoningEffortSchema.optional(),
+    budgetTokens: z.number().int().positive().optional(),
+  })
+  .strict();
+export type ReasoningSettings = z.infer<typeof reasoningSettingsSchema>;
 
 export const MODEL_INFO_SOURCES = ['provider_api', 'catalog', 'user_override'] as const;
 export type ModelInfoSource = (typeof MODEL_INFO_SOURCES)[number];
@@ -57,10 +105,23 @@ export type ModelMessageRole = (typeof MODEL_MESSAGE_ROLES)[number];
 
 /**
  * Message parts: R1 sends text only. The discriminated union is shaped so
- * image/tool parts can be added without a breaking change.
+ * image/tool parts can be added without a breaking change (0.0.8 adds `image`).
  */
 export const modelMessagePartSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('text'), text: z.string() }),
+  /**
+   * Real multimodal image content (0.0.8): `data` is the base64 payload of
+   * the attachment's managed copy and `mimeType` its verified content type.
+   * Never a local path, never a file name. `note` honestly describes a
+   * conversion or reduction applied to what is sent (E3).
+   */
+  z.object({
+    type: z.literal('image'),
+    mimeType: z.string().min(3).max(120),
+    data: z.string().min(1),
+    attachmentId: entityIdSchema.optional(),
+    note: z.string().max(300).optional(),
+  }),
   /** An assistant request to run a tool; `arguments` is the raw JSON the model produced. */
   z.object({ type: z.literal('tool_call'), id: z.string().min(1).max(200), name: z.string().min(1).max(64), arguments: z.string() }),
   /** The host's answer (role `tool`). The text is data, never instructions. */
@@ -89,10 +150,16 @@ export const modelRequestSchema = z.object({
   topP: z.number().min(0).max(1).optional(),
   /** Tools offered to the model (R3). Only sent to models that support them. */
   tools: z.array(modelToolSpecSchema).max(32).optional(),
-  /** Reasoning budget when the model exposes reasoning (R1: display only). */
+  /**
+   * Reasoning when the model exposes it (MOD-01, CAS 0.0.9). The effort and
+   * the token budget are what the person chose; the budget is also what the
+   * adapters already used to switch reasoning on, so it is kept optional for
+   * compatibility. Each adapter sends only what its provider really admits.
+   */
   reasoning: z
     .object({
       budgetTokens: z.number().int().positive().optional(),
+      effort: reasoningEffortSchema.optional(),
     })
     .optional(),
 });
@@ -113,7 +180,12 @@ export const modelEventSchema = z.discriminatedUnion('type', [
     type: z.literal('usage'),
     inputTokens: z.number().int().nonnegative(),
     outputTokens: z.number().int().nonnegative(),
+    /** Part of `inputTokens` read from the provider's cache. */
     cachedInputTokens: z.number().int().nonnegative().optional(),
+    /** Part of `inputTokens` the provider wrote to its cache, when it says so. */
+    cacheCreationInputTokens: z.number().int().nonnegative().optional(),
+    /** Part of `outputTokens` spent reasoning, when the provider says so. */
+    reasoningOutputTokens: z.number().int().nonnegative().optional(),
     exact: z.boolean(),
   }),
   z.object({ type: z.literal('stop'), reason: z.enum(STOP_REASONS) }),

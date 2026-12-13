@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCleanups, say, setup, tempDir, useTool } from './tools-test-harness';
 
-/** CAS-004-05: a recognised sensitive file name in a command is always the user's call. */
+/** CAS-004-05: outside bypass, a recognised sensitive file name in a command is the user's call. */
 afterEach(runCleanups);
 
 async function run(mode: string, command: string, decision: 'deny' | 'allow_session', sends = 2) {
@@ -39,25 +39,29 @@ const SENSITIVE = [
 ];
 
 describe('CAS-004-05: sensitive references in the terminal', () => {
-  for (const mode of ['ask', 'develop', 'full']) {
-    it(`asks every time in ${mode} mode and offers no rule`, async () => {
+  for (const mode of ['manual', 'acceptEdits']) {
+    it(`asks every time in ${mode} mode`, async () => {
       const { asked } = await run(mode, 'type .env', 'deny');
       expect(asked).toHaveLength(2);
-      expect(asked.map((approval) => approval.rulePattern)).toEqual([null, null]);
     });
   }
 
+  it('asks nothing in bypass: it is not a hidden manual mode', async () => {
+    const { asked } = await run('bypass', 'type .env', 'deny');
+    expect(asked).toEqual([]);
+  });
+
   it('recognises the names the file tools treat as sensitive', async () => {
     for (const command of SENSITIVE) {
-      const { asked } = await run('full', command, 'deny');
+      const { asked } = await run('acceptEdits', command, 'deny');
       expect(asked.length, command).toBe(2);
       runCleanups();
     }
   }, 60_000);
 
-  it('adds no approval to ordinary commands', async () => {
-    for (const command of ['type notas.txt', 'findstr secret notas.txt', 'echo $env:NUMBER_OF_PROCESSORS', 'findstr process.env notas.txt']) {
-      const { asked } = await run('full', command, 'deny', 1);
+  it('adds no approval to ordinary queries', async () => {
+    for (const command of ['type notas.txt', 'findstr secret notas.txt', 'findstr process.env notas.txt']) {
+      const { asked } = await run('manual', command, 'deny', 1);
       expect(asked, command).toEqual([]);
       runCleanups();
     }

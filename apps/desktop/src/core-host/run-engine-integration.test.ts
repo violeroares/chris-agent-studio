@@ -193,7 +193,6 @@ describe('R3.1 E3: loops', () => {
 });
 
 describe('R3.1 E3: repeating operations with effects', () => {
-  const warnings = (approvals: ApprovalDTO[]): string[][] => approvals.map((approval) => approval.view.warnings.filter((w) => w.startsWith('repeat_')));
 
   async function ruled(script: Step[]) {
     const made = await workspace(script, 'write');
@@ -207,7 +206,7 @@ describe('R3.1 E3: repeating operations with effects', () => {
     dir = folder;
     expect((await ctx.runUntilSettled(thread.id, 'go')).status).toBe('completed');
     // The first write creates the rule, which covers the other two: each was checked against the file.
-    expect(warnings(approvals)).toEqual([[]]);
+    expect(approvals).toHaveLength(1);
   });
 
   it('does not ask extra for a new request after a completed one', async () => {
@@ -223,32 +222,25 @@ describe('R3.1 E3: repeating operations with effects', () => {
     expect(approvals).toHaveLength(1);
   });
 
-  it('asks when the same request is sent again', async () => {
-    const { ctx, thread, approvals } = await ruled([command(APPEND), () => say('done'), command(APPEND), () => say('done')]);
+  it('runs the same command again when the request is sent again, under the same rule', async () => {
+    const { ctx, folder, thread, approvals } = await ruled([command(APPEND), () => say('done'), command(APPEND), () => say('done')]);
     await ctx.runUntilSettled(thread.id, 'write X');
     await ctx.runUntilSettled(thread.id, 'write X');
-    expect(warnings(approvals)).toEqual([[], ['repeat_done']]);
+    expect(approvals).toHaveLength(1);
+    expect(readFileSync(join(folder, 'log.txt'), 'utf8').trim().split(/\r?\n/)).toHaveLength(2);
   });
 
-  it('asks about an uncertain operation of an earlier run, also after a restart, and a denial stays a denial', async () => {
-    const { ctx, thread } = await ruled([command(APPEND), () => say('done')]);
+  it('does not silently re-run an interrupted command: the model is told first, the user is not asked', async () => {
+    const { ctx, folder, thread } = await ruled([command(APPEND), () => say('done')]);
     await ctx.runUntilSettled(thread.id, 'first');
     ctx.driver.run("DELETE FROM operation_journal WHERE phase = 'outcome'");
     await ctx.restart();
     const approvals = ctx.answerApprovals('deny');
     ctx.script.push(command(APPEND), () => say('ok'));
     await ctx.runUntilSettled(thread.id, 'something else');
-    expect(warnings(approvals)).toEqual([['repeat_uncertain']]);
-    expect((await ctx.toolCalls(thread.id)).at(-1)).toMatchObject({ status: 'denied', errorCode: 'USER_DENIED' });
-  });
-
-  it('still knows after the history was compacted away', async () => {
-    const { ctx, thread, approvals } = await ruled([command(APPEND), () => say('done')]);
-    await ctx.runUntilSettled(thread.id, 'write X');
-    ctx.driver.run('DELETE FROM run_entries');
-    ctx.script.push(command(APPEND), () => say('done'));
-    await ctx.runUntilSettled(thread.id, 'write X');
-    expect(warnings(approvals)).toEqual([[], ['repeat_done']]);
+    expect(approvals).toEqual([]);
+    expect((await ctx.toolCalls(thread.id)).at(-1)).toMatchObject({ status: 'failed', errorCode: 'RESULT_UNCERTAIN' });
+    expect(readFileSync(join(folder, 'log.txt'), 'utf8').trim().split(/\r?\n/)).toHaveLength(1);
   });
 });
 
@@ -536,28 +528,7 @@ describe('R3.1 E3 closure: resuming after a storage failure', () => {
   });
 });
 
-describe('R3.1 E3 closure: the repetition confirmation is for that operation only', () => {
-  it('cannot be turned into a standing permission, and asks again next time', async () => {
-    const remove = command('Remove-Item -Path gone.txt -ErrorAction SilentlyContinue; Write-Output ok');
-    const { ctx, thread } = await workspace([remove, remove, remove, () => say('done')], 'write');
-    const asked: ApprovalDTO[] = [];
-    const refused: unknown[] = [];
-    ctx.services.bus.on('approval.requested', (event) => {
-      asked.push(event.payload);
-      void (async () => {
-        await wait(0);
-        if (event.payload.view.warnings.includes('repeat_done')) {
-          await ctx.call('approvals.decide', { approvalId: event.payload.id, decision: 'allow_always' }).catch((e: unknown) => refused.push(e));
-        }
-        await ctx.call('approvals.decide', { approvalId: event.payload.id, decision: 'allow_once' });
-      })();
-    });
-    expect((await ctx.runUntilSettled(thread.id, 'go')).status).toBe('completed');
-    expect(asked).toHaveLength(3);
-    expect(refused).toHaveLength(2);
-    expect(ctx.driver.get<{ n: number }>('SELECT COUNT(*) AS n FROM permission_rules')!.n).toBe(0);
-  });
-
+describe('R3.1 E3 closure: refusals', () => {
   it('leaves a policy refusal refused, without asking', async () => {
     const { ctx, thread } = await workspace([write('X'), () => say('done'), write('X', 'out.txt', 'X'), () => say('ok')], 'write');
     const approvals = ctx.answerApprovals('allow_once');

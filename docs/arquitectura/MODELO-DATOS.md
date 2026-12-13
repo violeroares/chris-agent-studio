@@ -78,7 +78,7 @@ Convenciones: `id TEXT PRIMARY KEY` (ULID con prefijo), `created_at`/`updated_at
 ### Herramientas, extensiones y permisos
 - `extensions(id, kind['mcp'|'plugin'|'skill'], name, version, source, manifest_json, enabled, installed_at)`
 - `tools(name, version, source, extension_id, schema_json, effects, enabled)`
-- `permission_rules(id, scope['global'|'project'|'agent'], scope_id, subject['tool'|'effect'|'path'|'command'|'host'], pattern, decision['allow'|'ask'|'deny'], expires_at, created_by)`
+- `permission_settings(scope['global'|'project'|'agent'], target_id, layer_json{mode?, rules{allow,ask,deny}, legacyFullAccess?}, updated_at)` (ADR-108; sustituye a `permission_rules`, eliminada en `0030`)
 
 ### Memoria y contexto
 - `memories(id, scope['global'|'project'], scope_id, title, content, source['user'|'agent'], status['active'|'suggested'], pinned, source_thread_id, created_at, updated_at)` + `memories_fts` (FTS5 de contenido externo, sincronizado por triggers). `scope_id` es el proyecto cuando `scope='project'` y `NULL` en el ámbito global. El ámbito `agent` es de R12 y **no existe en R2**. `status='suggested'` (siempre `source='agent'`) nunca llega al modelo hasta que el usuario lo aprueba. `source_thread_id` es la conversación que originó la sugerencia; no tiene clave foránea (sobrevive al borrado de la conversación).
@@ -148,3 +148,5 @@ Convenciones: `id TEXT PRIMARY KEY` (ULID con prefijo), `created_at`/`updated_at
 > **Estado R3**: `0011_r3_tools_permissions` agrega `agents.tool_policy_json` y crea `tool_calls` (una fila por llamada del modelo: estado, argumentos resumidos, vista de la operación, resultado ≤ 8.000 caracteres, digest y punto de control), `approvals` (solicitud, estado, decisión, `expires_at`), `operation_journal` (intención y resultado), `permission_rules` (reglas «siempre» por proyecto) y `checkpoints` (instantáneas previas a escribir). `approvals` y `operation_journal` no tienen claves foráneas a propósito: la auditoría sobrevive al borrado de la conversación o del proyecto. Las reglas de sesión no se persisten (viven en memoria por conversación). La migración es aditiva. La tabla `tool_calls` de §3 se materializa con este esquema (ver `packages/persistence/src/migrations.ts`).
 
 > **R3, verificación independiente**: `0012_r3_command_rule_identity` agrega `permission_rules.shell` y `timeout_seconds` (parte de la identidad de una regla `command`) y elimina las reglas `command` anteriores por ambiguas (ADR-055).
+>
+> **0.0.8 (ADR-108)**: `0030_permission_modes` traduce `permission_settings` a modos y reglas, agrega `tool_calls.authorized_by` y elimina `permission_rules`. `approvals.rule_pattern_json` pasa a guardar la regla como texto; las filas antiguas se conservan y se leen sin regla.

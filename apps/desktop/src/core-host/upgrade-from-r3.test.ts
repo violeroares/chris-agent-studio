@@ -8,7 +8,6 @@ import {
   CheckpointRepository,
   JournalRepository,
   MessageRepository,
-  PermissionRuleRepository,
   createSqlDriver,
   migrate,
   migrateWithBackup,
@@ -65,7 +64,6 @@ const READS: ReadonlyArray<readonly [string, unknown]> = [
   ['threads.list', {}],
   ['memory.list', {}],
   ['approvals.list', {}],
-  ['permissions.list', {}],
   ['checkpoints.list', {}],
 ];
 
@@ -142,7 +140,7 @@ describe('upgrade from R3', () => {
       view,
       operationDigest: 'a'.repeat(64),
       dataLeavesDevice: true,
-      rulePattern: null,
+      rule: null,
       expiresAt: Date.now() + 1_000,
     });
     const journal = new JournalRepository(old);
@@ -158,14 +156,7 @@ describe('upgrade from R3', () => {
       canonicalJson: '{}',
     });
     journal.appendOutcome(callId, 'succeeded');
-    new PermissionRuleRepository(old).create(project.id, {
-      kind: 'fs_write',
-      folder,
-      command: null,
-      cwd: null,
-      shell: null,
-      timeoutSeconds: null,
-    });
+    old.run(`INSERT INTO permission_rules (id, project_id, kind, folder, created_at) VALUES ('rul_01HF7YAT00FJTWARVS024XVPC2', ?, 'fs_write', ?, 1)`, [project.id, folder]);
     new CheckpointRepository(old).create({
       id: 'chk_01HF7YAT00FJTWARVS024XVPC2',
       projectId: project.id,

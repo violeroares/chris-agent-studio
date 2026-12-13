@@ -1,11 +1,14 @@
 import type {
   LoggerPort,
+  ModelReasoningCapabilitiesDTO,
   ProviderDefaults,
   ProviderRegistryPort,
   ResolvedProvider,
   SecretResolverPort,
 } from '@cas/core';
+import type { ReasoningSettings } from '@cas/protocol';
 import {
+  effortLevels,
   CREDENTIAL_TRANSPORT_MESSAGE,
   DomainError,
   isSecureEndpoint,
@@ -142,8 +145,55 @@ function withModelParameters(defaults: ProviderDefaults | null | undefined, stor
     ...(stored?.temperatureOverride != null ? { temperature: stored.temperatureOverride } : {}),
     ...(stored?.topPOverride != null ? { topP: stored.topPOverride } : {}),
     ...(stored?.maxOutputTokensOverride != null ? { maxOutputTokens: stored.maxOutputTokensOverride } : {}),
+    ...(stored?.reasoningEffortOverride != null ? { reasoningEffort: stored.reasoningEffortOverride } : {}),
   };
   return Object.keys(own).length === 0 ? (defaults ?? null) : { ...(defaults ?? {}), ...own };
+}
+
+/**
+ * What one model's reasoning can take (MOD-01, CAS 0.0.9). Each kind is
+ * described only by what its API really admits:
+ * - Anthropic: `thinking` with `budget_tokens` per request; no effort levels.
+ * - OpenAI (Responses API): summary mode only; no token budget, no levels.
+ * - OpenAI-compatible / local engines: reasoning arrives as content; whether
+ *   the endpoint accepts a request parameter cannot be assumed, so nothing is
+ *   claimed. `off` is never offered either.
+ * - Ollama and llamacpp: not wired in this build; nothing is claimed.
+ */
+export function modelReasoningCapabilities(kind: ProviderKind, stored: ProviderModel | null | undefined): ModelReasoningCapabilitiesDTO {
+  const reported = stored?.capabilities.includes('reasoning') === true;
+  switch (kind) {
+    case 'anthropic':
+      return { supported: reported, efforts: [], budget: reported };
+    case 'openai':
+      return { supported: reported, efforts: [], budget: false };
+    case 'openai-compatible': {
+      // Only what the engine itself said at discovery: a compatible endpoint is not assumed to take it.
+      const efforts = effortLevels(stored?.capabilities ?? []);
+      return { supported: efforts.length > 0, efforts, budget: false };
+    }
+    default:
+      return { supported: false, efforts: [], budget: false };
+  }
+}
+
+/**
+ * The reasoning setting kept for a run (MOD-01): only the part the provider
+ * really admits for its model is stored. An empty result means "the provider
+ * default", which is stored as nothing.
+ */
+export function keepReasoningSettings(
+  kind: ProviderKind | null | undefined,
+  stored: ProviderModel | null | undefined,
+  settings: ReasoningSettings | null | undefined,
+): ReasoningSettings | null {
+  if (settings === null || settings === undefined || kind === null || kind === undefined) return null;
+  const caps = modelReasoningCapabilities(kind, stored);
+  const effort =
+    caps.supported && settings.effort !== undefined && caps.efforts.includes(settings.effort) ? settings.effort : undefined;
+  const budget = caps.budget && settings.budgetTokens !== undefined ? settings.budgetTokens : undefined;
+  if (effort === undefined && budget === undefined) return null;
+  return { ...(effort !== undefined ? { effort } : {}), ...(budget !== undefined ? { budgetTokens: budget } : {}) };
 }
 
 export type ToolCallingSupport = 'supported' | 'unsupported' | 'unknown';
@@ -254,6 +304,7 @@ export function createProviderRegistry(deps: ProviderRegistryDeps): ProviderRegi
       modelInfo: buildModelInfo(stored),
       settings: withModelParameters(cached.resolved.settings, stored),
       supportsTools: toolCallingSupport(provider.kind, stored) === 'supported',
+      reasoning: modelReasoningCapabilities(provider.kind, stored),
     };
     deps.logger?.log('debug', 'provider resolved', { providerId: provider.id, modelId: modelRef.modelId });
     return resolved;

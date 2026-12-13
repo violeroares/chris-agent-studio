@@ -25,3 +25,6 @@ export * from './artifact-repository';
 export * from './conversation-inventory';
 export * from './conversation-purge';
 export * from './privacy-repository';
+export * from './attachment-repository';
+export * from './blob-store';
+export * from './attachment-content';

@@ -17,6 +17,7 @@ import {
   checkpointsRestoreResultSchema,
   journalListResultSchema,
   permissionsListResultSchema,
+  type PermissionRuleDTO,
   type ApprovalDTO,
   type CheckpointDTO,
   type CheckpointFile,
@@ -25,7 +26,7 @@ import {
 } from '@cas/protocol';
 import { Icon } from '../icons';
 import { SectionTabs } from '../SectionTabs';
-import { ApprovalCard, describePattern } from '../tools/ApprovalCard';
+import { ApprovalCard, describeRule } from '../tools/ApprovalCard';
 import { localizeView } from '../tools/localize-view';
 import { useApprovals, type ToolsClient } from '../tools/data';
 import { announceProjectsChanged, errorText, useAgents, useProjects, useRemote } from '../workspace/data';
@@ -132,11 +133,11 @@ function Rules({ client, projects }: { client: ToolsClient | null; projects: rea
   const rules = useRemote(client, PERMISSIONS_LIST_METHOD, NO_PARAMS, permissionsListResultSchema);
   const [failure, setFailure] = useState<string | null>(null);
   const list = rules.data?.rules ?? [];
-  const revoke = async (ruleId: string) => {
+  const revoke = async (rule: PermissionRuleDTO) => {
     if (client === null) return;
     setFailure(null);
     try {
-      await client.request(PERMISSIONS_REVOKE_METHOD, { ruleId });
+      await client.request(PERMISSIONS_REVOKE_METHOD, rule);
       rules.reload();
     } catch (cause) {
       setFailure(errorText(cause));
@@ -148,11 +149,12 @@ function Rules({ client, projects }: { client: ToolsClient | null; projects: rea
       {rules.data !== undefined && list.length === 0 && <p className="muted" data-testid="no-rules">{t('r3_noRules')}</p>}
       <div className="list" data-testid="rules-list">
         {list.map((rule) => {
-          const pattern = describePattern(t, rule.pattern);
+          const pattern = describeRule(t, rule.rule);
+          const key = `${rule.scope}:${rule.projectId}:${rule.rule}`;
           return (
-            <div className="li" key={rule.id} data-testid={`rule-${rule.id}`}>
+            <div className="li" key={key} data-testid={`rule-${rule.scope}`}>
               <span className="tile">
-                <Icon name={rule.pattern.kind === 'command' ? 'terminal' : 'folder'} />
+                <Icon name={rule.rule.startsWith('Terminal') ? 'terminal' : 'folder'} />
               </span>
               <span className="grow">
                 <span className="t mono">{pattern}</span>
@@ -161,7 +163,7 @@ function Rules({ client, projects }: { client: ToolsClient | null; projects: rea
                 </span>
               </span>
               <span className="tag dash">{t(rule.scope === 'session' ? 'r3_scopeSession' : 'r3_scopeAlways')}</span>
-              <button type="button" className="btn sec sm" aria-label={t('r3_revokeNamed', { pattern })} onClick={() => void revoke(rule.id)}>
+              <button type="button" className="btn sec sm" aria-label={t('r3_revokeNamed', { pattern })} onClick={() => void revoke(rule)}>
                 {t('r3_revoke')}
               </button>
             </div>

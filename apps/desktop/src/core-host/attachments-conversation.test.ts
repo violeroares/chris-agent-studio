@@ -1,0 +1,98 @@
+import { createSqlDriver, migrate } from '@cas/persistence';
+import type { ModelMessage, ModelProvider, ModelRequest } from '@cas/protocol';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createAttachmentService } from './attachments-service';
+import { createCoreHostServices } from './composition';
+import { runCleanups, tempDir } from './tools-test-harness';
+
+/** The whole path of an attachment, as the interface drives it: stage, send, and go on talking. */
+
+const open: (() => void)[] = [];
+afterEach(() => {
+  for (const close of open.splice(0)) close();
+  runCleanups();
+});
+
+const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex').toString('base64');
+const TEXT = Buffer.from('MARK-IN-DOCUMENT').toString('base64');
+
+async function app(capabilities: ('vision' | 'streaming')[]) {
+  const driver = await createSqlDriver({ path: ':memory:' });
+  migrate(driver);
+  const attachments = createAttachmentService({ driver, blobsDir: tempDir() });
+  const requests: ModelRequest[] = [];
+  const services = createCoreHostServices({
+    driver,
+    attachments,
+    secretChannel: { encrypt: async (v) => v, decrypt: async (v) => v, close: () => undefined },
+    providerFactory: (): ModelProvider => ({
+      id: 'scripted',
+      kind: 'openai',
+      location: 'cloud',
+      listModels: async () => [{ id: 'm', displayName: 'm', contextWindow: 100_000, maxOutputTokens: 1024, capabilities, source: 'provider_api' }],
+      healthCheck: async () => ({ ok: true }),
+      async *stream(request: ModelRequest) {
+        requests.push(request);
+        yield { type: 'text_delta', text: 'seen' } as const;
+        yield { type: 'stop', reason: 'end_turn' } as const;
+      },
+    }),
+  });
+  open.push(() => {
+    services.dispose();
+    driver.close();
+  });
+  const call = async <T>(method: string, params: unknown): Promise<T> => (await services.handlers[method]!(params)) as T;
+  const { provider } = await call<{ provider: { id: string } }>('providers.upsert', { kind: 'openai', name: 'c', location: 'cloud', baseUrl: 'https://api.example.test/v1' });
+  await call('models.refresh', { providerId: provider.id });
+  const { thread } = await call<{ thread: { id: string } }>('threads.create', {});
+  const stage = async (name: string, data: string): Promise<string> => {
+    const result = await call<{ staged: { id: string }[] }>('attachments.stage', { threadId: thread.id, files: [{ name, sizeBytes: Buffer.from(data, 'base64').length, data }] });
+    return result.staged.at(-1)!.id;
+  };
+  const send = async (text: string, attachmentIds?: string[]): Promise<ModelRequest> => {
+    const before = requests.length;
+    await call('chat.send', { threadId: thread.id, text, modelRef: { providerId: provider.id, modelId: 'm' }, ...(attachmentIds === undefined ? {} : { attachmentIds }) });
+    for (let i = 0; i < 500; i += 1) {
+      const { runs } = await call<{ runs: { status: string }[] }>('runs.list', { threadId: thread.id });
+      if (requests.length > before && runs.every((run) => !['queued', 'streaming'].includes(run.status))) return requests.at(-1)!;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error('the run did not settle');
+  };
+  return { stage, send };
+}
+
+const userMessages = (request: ModelRequest): ModelMessage[] => request.messages.filter((message) => message.role === 'user');
+
+describe('attachments across a conversation', () => {
+  it('sends them, and later requests carry the same message byte for byte, once', async () => {
+    const t = await app(['vision', 'streaming']);
+    const ids = [await t.stage('notes.txt', TEXT), await t.stage('shot.png', PNG)];
+    const first = await t.send('look at these', ids);
+    const sent = userMessages(first)[0]!;
+    expect(sent.parts.map((part) => part.type)).toEqual(['text', 'text', 'image']);
+    expect(JSON.stringify(sent)).toContain('MARK-IN-DOCUMENT');
+    const second = await t.send('and now?');
+    expect(userMessages(second)[0]).toEqual(sent);
+    expect(JSON.stringify(second.messages.slice(0, first.messages.length))).toBe(JSON.stringify(first.messages));
+    expect(JSON.stringify(second).split('MARK-IN-DOCUMENT')).toHaveLength(2);
+    expect(JSON.stringify(second).split(PNG)).toHaveLength(2);
+  });
+
+  it('accepts a message that is only attachments', async () => {
+    const t = await app(['vision', 'streaming']);
+    const request = await t.send('', [await t.stage('shot.png', PNG)]);
+    expect(userMessages(request)[0]!.parts.map((part) => part.type)).toEqual(['image']);
+  });
+
+  it('says an image was not sent to a model without vision, in every request', async () => {
+    const t = await app(['streaming']);
+    const first = await t.send('look', [await t.stage('shot.png', PNG)]);
+    const second = await t.send('again');
+    for (const request of [first, second]) {
+      expect(JSON.stringify(request)).not.toContain(PNG);
+      expect(JSON.stringify(userMessages(request)[0])).toContain('was not sent');
+    }
+  });
+});

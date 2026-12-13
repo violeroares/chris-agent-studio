@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { domainErrorDtoSchema } from './domain-errors';
 import { entityIdSchema } from './ids';
+import { reasoningSettingsSchema } from './models';
 import { modelRefSchema } from './threads';
 
 /**
@@ -71,6 +72,9 @@ export const runUsageSchema = z.object({
   cachedInputTokens: z.number().int().nonnegative().nullable(),
   exact: z.boolean(),
   estimatedInputTokens: z.number().int().nonnegative().nullable(),
+  /** Parts of the counts above, present only when the provider reports them. */
+  cacheCreationInputTokens: z.number().int().nonnegative().optional(),
+  reasoningOutputTokens: z.number().int().nonnegative().optional(),
   /** R3.1, present on runs with more than one inference: the counts above are their sum. */
   inferenceCount: z.number().int().positive().optional(),
   lastInputTokens: z.number().int().nonnegative().nullable().optional(),
@@ -100,16 +104,29 @@ export const runDtoSchema = z.object({
   /** Why an interrupted or failed run stopped, and what it was about. */
   stopReason: z.string().max(64).optional(),
   stopDetail: z.string().max(200).optional(),
+  /** The reasoning setting this run's requests use (MOD-01); absent = provider default. */
+  reasoningSettings: reasoningSettingsSchema.optional(),
 });
 export type RunDTO = z.infer<typeof runDtoSchema>;
 
+/**
+ * `text` may be empty when the message carries attachments the provider and
+ * format admit (0.0.8 E2); `attachmentIds` reference staged attachments of
+ * this thread, validated again by the Core Host against the stored metadata.
+ */
 export const chatSendParamsSchema = z
   .object({
     threadId: entityIdSchema,
-    text: z.string().min(1).max(20_000),
+    text: z.string().max(20_000),
     modelRef: modelRefSchema,
+    attachmentIds: z.array(entityIdSchema).max(8).optional(),
+    /** The reasoning setting this run's requests use (MOD-01); absent = provider default. */
+    reasoningSettings: reasoningSettingsSchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine((value) => value.text.trim() !== '' || (value.attachmentIds?.length ?? 0) > 0, {
+    message: 'a message needs text or attachments',
+  });
 
 export const chatSendResultSchema = z.object({
   threadId: entityIdSchema,
@@ -129,7 +146,14 @@ export const runCancelResultSchema = z.object({
 });
 
 /** `modelRef`: continue with another model, chosen by the user; absent: the one the run started with. */
-export const runResumeParamsSchema = z.object({ runId: entityIdSchema, modelRef: modelRefSchema.optional() }).strict();
+export const runResumeParamsSchema = z
+  .object({
+    runId: entityIdSchema,
+    modelRef: modelRefSchema.optional(),
+    /** Reasoning setting the resumed run keeps (MOD-01); absent = the run's own. */
+    reasoningSettings: reasoningSettingsSchema.optional(),
+  })
+  .strict();
 export const runResumeResultSchema = z.object({ runId: entityIdSchema, status: runStatusSchema });
 
 export const runDiscardParamsSchema = z.object({ runId: entityIdSchema }).strict();

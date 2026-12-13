@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCleanups, say, setup, tempDir, useTool, type Step } from './tools-test-harness';
 
-/** After the audit corrections: each mode asks for exactly what it asked before, sensitive commands apart. */
+/** After the audit corrections: each mode asks for exactly what it says (ADR-108). */
 afterEach(runCleanups);
 
 const OPERATIONS: Record<string, [string, unknown]> = {
@@ -18,9 +18,9 @@ const OPERATIONS: Record<string, [string, unknown]> = {
 };
 
 const ASKS: Record<string, string[]> = {
-  ask: ['fs.read', 'fs.write', 'confined command', 'writing command', 'sensitive read', 'sensitive command'],
-  develop: ['writing command', 'sensitive read', 'sensitive command'],
-  full: ['sensitive read', 'sensitive command'],
+  manual: ['fs.write', 'writing command', 'sensitive read', 'sensitive command'],
+  acceptEdits: ['writing command', 'sensitive read', 'sensitive command'],
+  bypass: [],
 };
 
 describe('permission matrix through the whole app', () => {

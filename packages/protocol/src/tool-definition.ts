@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { OperationView, RulePattern, ToolEffect, TrustLevel } from './tools';
+import type { OperationView, ToolEffect, TrustLevel } from './tools';
 
 /**
  * In-process tool contract (CONTRATOS-TECNICOS §6). A tool is split in two
@@ -30,30 +30,31 @@ export interface ToolContext {
   readonly agentId: string | null;
   readonly folders: readonly GrantedFolder[];
   readonly signal: AbortSignal;
+  /** Whether the permission settings deny reading a file, by its path relative to the folder. */
+  readonly hidden?: (relativePath: string) => boolean;
 }
 
 /** How the PolicyEngine and the checkpoint service see an operation. */
 export interface OperationClassification {
   readonly folderId: string | null;
   readonly folderRoot: string | null;
+  /** What permission rules name it: Read, Edit or Terminal. */
+  readonly access: 'read' | 'edit' | 'execute';
+  /** The path relative to its folder, or the command line: what rules are matched against. */
+  readonly subject: string;
+  /** Commands only: each command of the line, or null when the line cannot be followed. */
+  readonly parts: readonly string[] | null;
   /** The operation needs the folder to have write access. */
   readonly needsWrite: boolean;
-  /** Always asks, never covered by a rule (.env, hardlinks, overwrites of unread files...). */
-  readonly sensitive: boolean;
-  /** Pattern a `allow_session` / `allow_always` would create; null = allow once only. */
-  readonly rule: RulePattern | null;
+  /** A secret or repository-internal file: asks outside bypass and ignores standing allow rules. */
+  readonly protected: boolean;
+  /** Removes a drive, a profile or the whole working folder: asks in every mode. */
+  readonly critical: boolean;
+  /** Commands only: read-only and about its working folder, so it runs without asking. */
+  readonly confined: boolean;
   /** Files a checkpoint must capture before running (absolute, canonical). */
   readonly checkpoint: { readonly mode: 'none' } | { readonly mode: 'files'; readonly files: readonly string[] } | { readonly mode: 'folder' };
   readonly dataLeavesDevice: boolean;
-  /** Commands only: nothing in it reaches outside the working folder or names a sensitive file. */
-  readonly confined?: boolean;
-  /** Running it again after a known outcome duplicates nothing: a verification, or a write of what is already there. */
-  readonly repeatable?: boolean;
-  /**
-   * Checked against the current state of its target when prepared (an expected content hash), so it
-   * cannot apply a second time unnoticed: it is never asked about as a repetition.
-   */
-  readonly stateBound?: boolean;
   /** What it would add is already there; if it already succeeded once, running it again is a no-op. */
   readonly effectPresent?: boolean;
 }
@@ -63,6 +64,8 @@ export interface PreparedOperation {
   readonly canonical: { readonly [key: string]: JsonValue };
   readonly view: OperationView;
   readonly classification: OperationClassification;
+  /** The whole change, only when the view had to cut it. Shown to the person, never stored. */
+  readonly fullPreview?: string | undefined;
   /** Opaque to the host; handed back to `execute`. */
   readonly handle: unknown;
 }

@@ -24,7 +24,7 @@ function approval(over: Partial<ApprovalDTO> = {}): ApprovalDTO {
     view: { title: 'Escribir archivo', target: 'C:\\work\\a.txt', cwd: null, lines: [], preview: null, warnings: ['creates_file'] },
     operationDigest: 'a'.repeat(64),
     dataLeavesDevice: false,
-    rulePattern: { kind: 'fs_write', folder: 'C:\\work', command: null, cwd: null, shell: null, timeoutSeconds: null },
+    rule: 'Edit',
     status: 'pending',
     decision: null,
     createdAt: TS,
@@ -80,14 +80,14 @@ describe('ApprovalCard', () => {
   });
 
   it('offers no remembered choice for an operation without a rule pattern', () => {
-    wrap(<ApprovalCard client={{ request: vi.fn() } as unknown as ToolsClient} approval={approval({ rulePattern: null })} />);
+    wrap(<ApprovalCard client={{ request: vi.fn() } as unknown as ToolsClient} approval={approval({ rule: null })} />);
     expect(screen.queryByTestId('approval-allow-session')).toBeNull();
     expect(screen.queryByTestId('approval-allow-always')).toBeNull();
     expect(screen.getByTestId('approval-allow-once')).toBeTruthy();
   });
 
   it('labels a command as N2 and states it is not a sandbox', () => {
-    wrap(<ApprovalCard client={{ request: vi.fn() } as unknown as ToolsClient} approval={approval({ trustLevel: 'N2', toolName: 'terminal.run', rulePattern: null })} />);
+    wrap(<ApprovalCard client={{ request: vi.fn() } as unknown as ToolsClient} approval={approval({ trustLevel: 'N2', toolName: 'terminal.run', rule: null })} />);
     const section = screen.getByTestId(`approval-apr_${ID(1)}`);
     expect(section.getAttribute('data-trust')).toBe('N2');
     expect(section.textContent?.toLowerCase()).toContain('no es un sandbox');

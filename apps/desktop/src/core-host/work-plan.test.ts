@@ -28,8 +28,8 @@ describe('agent work plans (E11.1)', () => {
     const { thread } = await ctx.project(tempDir(), 'read');
     const approvals = ctx.answerApprovals('allow_once');
     await ctx.runUntilSettled(thread.id, 'planifica');
-    // Only the file listing asked: the plan tools never do.
-    expect(approvals.map((approval) => approval.toolName)).toEqual(['fs.list']);
+    // Nothing asked: neither the plan tools nor reading a granted folder.
+    expect(approvals).toEqual([]);
     await ctx.restart();
     const [plan] = await plans(ctx, thread.id);
     expect(plan).toMatchObject({

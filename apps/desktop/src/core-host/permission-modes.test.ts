@@ -28,9 +28,9 @@ describe('permission modes end to end', () => {
     expect(approvals).toHaveLength(1);
   });
 
-  it('development mode writes without asking, and still asks for a sensitive file', async () => {
+  it('acceptEdits mode writes without asking, and still asks for a sensitive file', async () => {
     const { ctx, folder, project, thread, approvals } = await scenario([write, useTool('c2', 'fs__read_file', { path: '.env' })]);
-    await set(ctx, project.id, { mode: 'develop' });
+    await set(ctx, project.id, { mode: 'acceptEdits' });
     await ctx.runUntilSettled(thread.id, 'go');
     expect(readFileSync(join(folder, 'new.txt'), 'utf8')).toBe('x');
     expect(approvals.map((approval) => approval.view.target)).toEqual([expect.stringContaining('.env')]);
@@ -38,9 +38,9 @@ describe('permission modes end to end', () => {
 
   it('stores nothing when the widening is not confirmed', async () => {
     const { ctx, project, folder, thread, approvals } = await scenario([write], false);
-    await expect(set(ctx, project.id, { mode: 'full' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    await expect(set(ctx, project.id, { mode: 'bypass' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
     const settings = await ctx.call<PermissionSettingsDTO>('permissions.getSettings', { projectId: project.id });
-    expect(settings.effective.mode).toBe('ask');
+    expect(settings.effective.mode).toBe('manual');
     await ctx.runUntilSettled(thread.id, 'go');
     expect(approvals).toHaveLength(1);
     expect(existsSync(join(folder, 'new.txt'))).toBe(false);
@@ -48,7 +48,7 @@ describe('permission modes end to end', () => {
 
   it('saves a restriction without asking anyone, and the engine denies', async () => {
     const { ctx, project, folder, thread, approvals } = await scenario([write], false);
-    await set(ctx, project.id, { overrides: { write: 'deny' } });
+    await set(ctx, project.id, { rules: { deny: ['Edit'] } });
     await ctx.runUntilSettled(thread.id, 'go');
     expect(approvals).toHaveLength(0);
     expect(existsSync(join(folder, 'new.txt'))).toBe(false);
@@ -57,9 +57,9 @@ describe('permission modes end to end', () => {
 
   it('keeps the settings across a restart', async () => {
     const { ctx, project } = await scenario([]);
-    await set(ctx, project.id, { mode: 'develop' });
+    await set(ctx, project.id, { mode: 'acceptEdits' });
     await ctx.restart();
     const settings = await ctx.call<PermissionSettingsDTO>('permissions.getSettings', { projectId: project.id });
-    expect(settings.effective.mode).toBe('develop');
+    expect(settings.effective.mode).toBe('acceptEdits');
   });
 });

@@ -1,4 +1,5 @@
-import { DomainError, isAborted, isAbortError, messageText } from '@cas/protocol';
+import { DomainError, isAborted, isAbortError } from '@cas/protocol';
+import { responsesContent } from './multimodal';
 import type {
   HealthResult,
   ModelEvent,
@@ -68,9 +69,10 @@ function toInput(request: ModelRequest): WireInput[] {
       }
       continue;
     }
-    const text = messageText(message);
-    if (text !== '' || message.role !== 'assistant') {
-      input.push({ role: message.role, content: text });
+    // Image parts (0.0.8, E5) travel as the multimodal input array.
+    const content = responsesContent(message.parts);
+    if (content !== undefined || message.role !== 'assistant') {
+      input.push({ role: message.role, content: content ?? '' });
     }
     for (const part of message.parts) {
       if (part.type === 'tool_call') {
@@ -530,6 +532,7 @@ function toUsageEvent(usage: unknown): ModelEvent | null {
     inputTokens: number;
     outputTokens: number;
     cachedInputTokens?: number;
+    reasoningOutputTokens?: number;
     exact: boolean;
   } = {
     type: 'usage',
@@ -542,6 +545,13 @@ function toUsageEvent(usage: unknown): ModelEvent | null {
     const cached = (details as Record<string, unknown>)['cached_tokens'];
     if (typeof cached === 'number') {
       event.cachedInputTokens = cached;
+    }
+  }
+  const spent = record['output_tokens_details'];
+  if (spent !== null && typeof spent === 'object') {
+    const reasoning = (spent as Record<string, unknown>)['reasoning_tokens'];
+    if (typeof reasoning === 'number') {
+      event.reasoningOutputTokens = reasoning;
     }
   }
   return event;

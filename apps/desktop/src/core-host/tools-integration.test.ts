@@ -65,6 +65,31 @@ describe('tools end to end', () => {
     expect(existsSync(join(folder, 'new.txt'))).toBe(false);
   });
 
+  it('does not apply a second time a change that was part of an earlier batch', async () => {
+    const folder = tempDir();
+    writeFileSync(join(folder, 'a.txt'), 'A\nB\n');
+    const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
+    const once = 'A\nxx\nB\nyy\n';
+    const insertX = { oldText: 'A\n', newText: 'A\nxx\n' };
+    const insertY = { oldText: 'B\n', newText: 'B\nyy\n' };
+    const ctx = await setup({
+      script: [
+        () => useTool('c1', 'fs__edit', { path: 'a.txt', ...insertX, expectedSha256: sha('A\nB\n'), moreEdits: [insertY] }),
+        () => useTool('c2', 'fs__edit', { path: 'a.txt', ...insertX, expectedSha256: sha(once) }),
+        () => useTool('c3', 'fs__edit', { path: 'a.txt', ...insertY, expectedSha256: sha(once), moreEdits: [{ oldText: 'xx', newText: 'zz' }] }),
+        () => say('done'),
+      ],
+    });
+    const { thread } = await ctx.project(folder, 'write');
+    ctx.answerApprovals('allow_once');
+    expect((await ctx.runUntilSettled(thread.id, 'edit')).status).toBe('completed');
+    expect(readFileSync(join(folder, 'a.txt'), 'utf8')).toBe(once);
+    const calls = await ctx.toolCalls(thread.id);
+    expect(calls.map((call) => call.status)).toEqual(['succeeded', 'succeeded', 'failed']);
+    expect(calls[1]!.resultText).toContain('already applied');
+    expect(calls[2]!.resultText).toContain('1 of these changes');
+  });
+
   it('a denial leaves the file untouched and tells the model', async () => {
     const folder = tempDir();
     const ctx = await setup({ script: [() => useTool('c1', 'fs__write_file', { path: 'x.txt', content: 'x' }), () => say('ok')] });
@@ -174,13 +199,13 @@ describe('tools end to end', () => {
     await ctx.runUntilSettled(thread.id, 'write');
     // a.txt asked and created the rule; b.txt ran under the rule; .env asked again and cannot create a rule.
     expect(seen.map((a) => a.view.target.split(/[\\/]/).pop())).toEqual(['a.txt', '.env']);
-    expect(seen[1]?.rulePattern).toBeNull();
+    expect(seen[1]?.rule).toBeNull();
     expect(readFileSync(join(folder, 'b.txt'), 'utf8')).toBe('2');
     const { rules } = await ctx.call<{ rules: PermissionRuleDTO[] }>('permissions.list', {});
     expect(rules).toHaveLength(1);
-    expect(rules[0]?.pattern.kind).toBe('fs_write');
+    expect(rules[0]).toMatchObject({ scope: 'always', rule: 'Edit' });
     // Revoking the rule makes the next write ask again.
-    await ctx.call('permissions.revoke', { ruleId: rules[0]!.id });
+    await ctx.call('permissions.revoke', rules[0]!);
     expect((await ctx.call<{ rules: PermissionRuleDTO[] }>('permissions.list', {})).rules).toHaveLength(0);
   });
 
@@ -282,22 +307,22 @@ describe('tools end to end', () => {
     expect(readFileSync(join(folder, 'a', 'later.txt'), 'utf8')).toBe('later');
   });
 
-  it('H1: a command that writes is only ever allowed once, even when the renderer asks for an always-rule', async () => {
+  it('an always answer to a command covers exactly that command, in the project settings', async () => {
     const folder = tempDir();
     const ctx = await setup({
       script: [
         () => useTool('c1', 'terminal__run', { command: 'node -e "1"' }),
         () => useTool('c2', 'terminal__run', { command: 'node -e "1"' }),
+        () => useTool('c3', 'terminal__run', { command: 'node -e "2"' }),
         () => say('done'),
       ],
     });
     const { project, thread } = await ctx.project(folder, 'write');
-    const seen = ctx.answerApprovals('allow_always'); // falls back to allow_once: no pattern is offered
-    await ctx.runUntilSettled(thread.id, 'run twice');
-    expect(seen).toHaveLength(2); // asked both times
-    expect(seen.every((approval) => approval.rulePattern === null)).toBe(true);
+    const seen = ctx.answerApprovals('allow_always');
+    await ctx.runUntilSettled(thread.id, 'run');
+    expect(seen.map((approval) => approval.view.target)).toEqual(['node -e "1"', 'node -e "2"']);
     const { rules } = await ctx.call<{ rules: PermissionRuleDTO[] }>('permissions.list', { projectId: project.id });
-    expect(rules).toEqual([]);
+    expect(rules.map((entry) => entry.rule)).toEqual(['Terminal(node -e "1")', 'Terminal(node -e "2")']);
   });
 
   it('H2: switching a tool group off while its request waits blocks the run even if the user approves afterwards', async () => {

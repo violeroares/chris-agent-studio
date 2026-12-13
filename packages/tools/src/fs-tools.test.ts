@@ -27,7 +27,7 @@ describe('fs.read_file', () => {
     const { prepared, output } = await run('fs.read_file', { path: 'src/a.ts' });
     expect(output.text).toContain(sha256Hex(readFileSync(file)));
     expect(output.text).toContain('line2');
-    expect(prepared.classification).toMatchObject({ needsWrite: false, sensitive: false, rule: { kind: 'fs_read' } });
+    expect(prepared.classification).toMatchObject({ needsWrite: false, protected: false, access: 'read' });
     expect(prepared.canonical['path']).toBe(file);
   });
 
@@ -39,6 +39,16 @@ describe('fs.read_file', () => {
     expect(output.truncated).toBe(true);
   });
 
+  it('cuts a large file at a line and says where to go on, so nothing is lost unsaid', async () => {
+    sb.write('large.txt', Array.from({ length: 1000 }, (_, i) => `l${i + 1} ${'x'.repeat(60)}`).join('\n'));
+    const first = (await run('fs.read_file', { path: 'large.txt' })).output;
+    expect(first.text.length).toBeLessThan(23_000);
+    const next = Number(/continue with startLine (\d+)/.exec(first.text)![1]);
+    expect(first.text).toContain(`\nl${next - 1} `);
+    const second = (await run('fs.read_file', { path: 'large.txt', startLine: next })).output;
+    expect(second.text).toContain(`\nl${next} `);
+  });
+
   it('refuses binary files and oversized files', async () => {
     writeFileSync(join(sb.root, 'b.bin'), Buffer.from([1, 2, 0, 3]));
     await expect(run('fs.read_file', { path: 'b.bin' })).rejects.toThrow(/binary/);
@@ -46,11 +56,10 @@ describe('fs.read_file', () => {
     await expect(run('fs.read_file', { path: 'big.txt' })).rejects.toThrow(/limit/);
   });
 
-  it('marks .env as sensitive: never covered by a rule', async () => {
+  it('marks .env as sensitive: never covered by a standing rule', async () => {
     sb.write('.env', 'TOKEN=abc');
     const prepared = await (tools['fs.read_file'] as ToolDefinition).prepare({ path: '.env' }, sb.context());
-    expect(prepared.classification.sensitive).toBe(true);
-    expect(prepared.classification.rule).toBeNull();
+    expect(prepared.classification.protected).toBe(true);
     expect(prepared.view.warnings).toContain('sensitive_file');
   });
 
@@ -145,7 +154,7 @@ describe('fs.write_file', () => {
     expect(readFileSync(join(sb.root, 'new.txt'), 'utf8')).toBe('hello');
     expect(output.effectHash).toBe(sha256Hex('hello'));
     expect(readdirSync(sb.root).filter((n) => n.includes('.tmp'))).toEqual([]);
-    expect(prepared.classification).toMatchObject({ needsWrite: true, rule: { kind: 'fs_write' }, checkpoint: { mode: 'files' } });
+    expect(prepared.classification).toMatchObject({ needsWrite: true, access: 'edit', checkpoint: { mode: 'files' } });
     expect(prepared.view.warnings).toContain('creates_file');
   });
 
@@ -220,7 +229,7 @@ describe('fs.write_file', () => {
     }
     const tool = tools['fs.write_file'] as ToolDefinition;
     const prepared = await tool.prepare({ path: 'hard.txt', content: 'x', expectedSha256: sha256Hex('shared') }, sb.context());
-    expect(prepared.classification.sensitive).toBe(true);
+    expect(prepared.classification.protected).toBe(true);
     expect(prepared.view.warnings).toContain('hardlink');
     await tool.execute(prepared, { ...sb.context(), checkpointId: null });
     expect(readFileSync(shared, 'utf8')).toBe('shared');
@@ -265,6 +274,60 @@ describe('fs.edit', () => {
     expect(readFileSync(join(sb.root, 'a.txt'), 'utf8')).toBe('z\nz\n');
   });
 
+  it('applies several changes of one file in one call, in order, all or none', async () => {
+    const original = 'one\ntwo\nthree\n';
+    const file = sb.write('m.txt', original);
+    const hash = sha256Hex(original);
+    const first = { path: 'm.txt', oldText: 'one', newText: 'uno', expectedSha256: hash };
+    await expect(run('fs.edit', { ...first, moreEdits: [{ oldText: 'missing', newText: 'x' }] })).rejects.toThrow(/edit 2 of 2 \(nothing was changed\)/);
+    expect(readFileSync(file, 'utf8')).toBe(original);
+    const { prepared } = await run('fs.edit', { ...first, moreEdits: [{ oldText: 'uno\ntwo', newText: 'uno\ndos' }, { oldText: 'three', newText: 'tres' }] });
+    expect(readFileSync(file, 'utf8')).toBe('uno\ndos\ntres\n');
+    expect(prepared.view.preview).toContain('+ uno');
+    expect(prepared.view.preview).toContain('+ tres');
+    expect(prepared.canonical['replacements']).toBe(3);
+  });
+
+  it('shows both sides of a single change whole when they fit', async () => {
+    sb.write('long.txt', 'a');
+    const { prepared } = await run('fs.edit', { path: 'long.txt', oldText: 'a', newText: 'n\n'.repeat(19) + 'end', expectedSha256: sha256Hex('a') });
+    expect(prepared.view.preview).toContain('+ end');
+    expect(prepared.view.preview).not.toContain('cut here');
+  });
+
+  it('keeps both sides in view and says what it cuts', async () => {
+    const old = 'o'.repeat(20_000);
+    sb.write('wide.txt', old);
+    const added = `THE_NEW_TEXT\n${'n\n'.repeat(10_000)}`;
+    const { prepared } = await run('fs.edit', { path: 'wide.txt', oldText: old, newText: added, expectedSha256: sha256Hex(old) });
+    const preview = prepared.view.preview!;
+    expect(preview).toContain('+ THE_NEW_TEXT');
+    expect(preview).toMatch(/- \[cut here: \d+ more characters in 1 line not shown\]/);
+    expect(preview).toMatch(/\+ \[cut here: \d+ more characters in \d+ lines not shown\]/);
+    expect(preview.length).toBeLessThanOrEqual(8_000);
+  });
+
+  it('takes a batch only if the approval can show every change whole', async () => {
+    const original = 'a\nb\n';
+    const file = sb.write('big.txt', original);
+    const hidden = `${'x'.repeat(100)}\n`.repeat(20) + 'LAST_LINE';
+    const edit = { path: 'big.txt', oldText: 'a', newText: hidden, expectedSha256: sha256Hex(original) };
+    const { prepared } = await run('fs.edit', { ...edit, moreEdits: [{ oldText: 'b', newText: 'B' }] });
+    expect(prepared.view.preview).toContain('LAST_LINE');
+    sb.write('big.txt', original);
+    await expect(run('fs.edit', { ...edit, newText: 'y'.repeat(9_000), moreEdits: [{ oldText: 'b', newText: 'B' }] })).rejects.toThrow(/do not fit in one approval/);
+    expect(readFileSync(file, 'utf8')).toBe(original);
+  });
+
+  it('tells apart two batches that differ only in a later change', async () => {
+    const original = 'a b c';
+    sb.write('i.txt', original);
+    const tool = tools['fs.edit'] as ToolDefinition;
+    const intent = async (last: string): Promise<unknown> =>
+      (await tool.prepare({ path: 'i.txt', oldText: 'a', newText: 'A', expectedSha256: sha256Hex(original), moreEdits: [{ oldText: 'b', newText: last }] }, sb.context())).canonical['intentSha256'];
+    expect(await intent('B')).not.toBe(await intent('BB'));
+  });
+
   it('matches CRLF files when the model wrote LF', async () => {
     const original = 'a\r\nb\r\n';
     const file = sb.write('crlf.txt', original);
@@ -305,5 +368,25 @@ describe('isolation', () => {
       other.cleanup();
     }
     mkdirSync(join(sb.root, 'keep'), { recursive: true });
+  });
+});
+
+describe('the whole change behind a cut approval', () => {
+  it('is there for an edit and a write that do not fit, and only then', async () => {
+    const tool = (name: string) => tools[name] as ToolDefinition;
+    const old = 'o'.repeat(20_000);
+    sb.write('w.txt', old);
+    const edit = await tool('fs.edit').prepare({ path: 'w.txt', oldText: old, newText: `n\nEND-OF-EDIT`, expectedSha256: sha256Hex(old) }, sb.context());
+    expect(edit.view.previewTruncated).toBe(true);
+    expect(edit.fullPreview).toContain(old);
+    expect(edit.fullPreview).toContain('+ END-OF-EDIT');
+    const content = `${'line\n'.repeat(60)}END-OF-FILE`;
+    const write = await tool('fs.write_file').prepare({ path: 'n.txt', content }, sb.context());
+    expect(write.view.previewTruncated).toBe(true);
+    expect(write.view.preview).not.toContain('END-OF-FILE');
+    expect(write.fullPreview).toBe(content);
+    const small = await tool('fs.write_file').prepare({ path: 's.txt', content: 'x' }, sb.context());
+    expect(small.fullPreview).toBeUndefined();
+    expect(small.view.previewTruncated).toBeUndefined();
   });
 });

@@ -1,80 +1,55 @@
-import type {
-  EffectivePermissions,
-  PermissionLayer,
-  PermissionLayers,
-  PermissionMode} from '@cas/protocol';
 import {
-  PERMISSION_CAPABILITIES,
-  type PermissionCapability,
-  type PermissionValue,
+  PERMISSION_MODES,
+  type EffectivePermissions,
+  type PermissionLayer,
+  type PermissionLayers,
+  type PermissionMode,
 } from '@cas/protocol';
 
-const MODE_ORDER: readonly PermissionMode[] = ['ask', 'develop', 'full'];
-const STRICTNESS: Record<PermissionValue, number> = { allow: 0, ask: 1, deny: 2 };
-
-/** What each mode does with what no layer says anything about. */
-const MODE_DEFAULTS: Record<PermissionMode, Record<PermissionCapability, PermissionValue>> = {
-  ask: { read: 'ask', write: 'ask', command_read: 'ask', command: 'ask' },
-  develop: { read: 'allow', write: 'allow', command_read: 'allow', command: 'ask' },
-  full: { read: 'allow', write: 'allow', command_read: 'allow', command: 'allow' },
-};
-
-/** The project's mode, or else the global one; an agent can only make it stricter. */
-function effectiveMode(layers: PermissionLayers): PermissionMode {
-  const base = layers.project?.mode ?? layers.global?.mode ?? 'ask';
-  const agent = layers.agent?.mode;
-  return agent !== undefined && MODE_ORDER.indexOf(agent) < MODE_ORDER.indexOf(base) ? agent : base;
-}
-
-function override(layer: PermissionLayer | undefined, capability: PermissionCapability): PermissionValue | undefined {
-  return layer?.overrides?.[capability];
-}
+const rank = (mode: PermissionMode): number => PERMISSION_MODES.indexOf(mode);
+const unique = (lists: (readonly string[] | undefined)[]): string[] => [...new Set(lists.flatMap((list) => list ?? []))];
 
 /**
- * A deny anywhere wins. Otherwise the stricter of what the project and the agent say, then the
- * global value, then the default of the mode. So nothing configured for an agent can widen, without
- * the user seeing it, what a project restricts.
+ * The project's mode, or else the global one. The agent, and anything else passed as a restriction
+ * (whoever delegated the work), can only lower the mode and add deny or ask rules: their allow
+ * rules count for nothing, so delegating never widens.
  */
-function effectiveValue(layers: PermissionLayers, mode: PermissionMode, capability: PermissionCapability): PermissionValue {
-  const global = override(layers.global, capability);
-  const specific = [override(layers.project, capability), override(layers.agent, capability)].filter(
-    (value) => value !== undefined,
-  );
-  if (global === 'deny' || specific.includes('deny')) return 'deny';
-  const stricter = specific.sort((a, b) => STRICTNESS[b] - STRICTNESS[a])[0];
-  return stricter ?? global ?? MODE_DEFAULTS[mode][capability];
-}
-
-export function effectivePermissions(layers: PermissionLayers): EffectivePermissions {
-  const mode = effectiveMode(layers);
+export function effectivePermissions(layers: PermissionLayers, ...restrictions: PermissionLayer[]): EffectivePermissions {
+  const restricting = [...(layers.agent === undefined ? [] : [layers.agent]), ...restrictions];
+  let mode = layers.project?.mode ?? layers.global?.mode ?? 'manual';
+  for (const layer of restricting) {
+    if (layer.mode !== undefined && rank(layer.mode) < rank(mode)) mode = layer.mode;
+  }
+  const granting = [layers.global, layers.project];
+  const all = [...granting, ...restricting];
   return {
     mode,
-    read: effectiveValue(layers, mode, 'read'),
-    write: effectiveValue(layers, mode, 'write'),
-    command_read: effectiveValue(layers, mode, 'command_read'),
-    command: effectiveValue(layers, mode, 'command'),
+    rules: {
+      allow: unique(granting.map((layer) => layer?.rules?.allow)),
+      ask: unique(all.map((layer) => layer?.rules?.ask)),
+      deny: unique(all.map((layer) => layer?.rules?.deny)),
+    },
   };
 }
 
 /**
  * What in a new layer could let something run that did not before. Anything listed needs the
- * user's confirmation in a privileged dialog; a change that only restricts does not. Removing a
- * value counts, because what is then inherited may be wider.
+ * user's confirmation in a privileged dialog; a change that only restricts does not.
  */
 export function wideningChanges(before: PermissionLayer, after: PermissionLayer): string[] {
   const changes: string[] = [];
   if (after.mode !== before.mode) {
     const narrows =
-      after.mode === 'ask' ||
-      (after.mode !== undefined && before.mode !== undefined && MODE_ORDER.indexOf(after.mode) < MODE_ORDER.indexOf(before.mode));
+      after.mode === 'manual' || (after.mode !== undefined && before.mode !== undefined && rank(after.mode) < rank(before.mode));
     if (!narrows) changes.push(`mode:${after.mode ?? 'inherit'}`);
   }
-  for (const capability of PERMISSION_CAPABILITIES) {
-    const was = override(before, capability);
-    const is = override(after, capability);
-    if (was === is) continue;
-    const narrows = is !== undefined && (was === undefined ? is !== 'allow' : STRICTNESS[is] > STRICTNESS[was]);
-    if (!narrows) changes.push(`${capability}:${is ?? 'inherit'}`);
+  for (const rule of after.rules?.allow ?? []) {
+    if (!(before.rules?.allow ?? []).includes(rule)) changes.push(`allow:${rule}`);
+  }
+  for (const effect of ['ask', 'deny'] as const) {
+    for (const rule of before.rules?.[effect] ?? []) {
+      if (!(after.rules?.[effect] ?? []).includes(rule)) changes.push(`${effect}-removed:${rule}`);
+    }
   }
   return changes;
 }

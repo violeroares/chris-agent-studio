@@ -13,7 +13,7 @@ import type { SecretResolverPort } from '@cas/core';
 import { DomainError, type ModelInfo, type ModelProvider, type ProviderDTO } from '@cas/protocol';
 import { AnthropicProvider, OpenAICompatibleProvider, OpenAIProvider } from '@cas/providers';
 import { FakeProvider, type FakeProviderOptions } from '@cas/testing';
-import { createProviderRegistry, type ProviderFactoryOptions } from './provider-registry';
+import { createProviderRegistry, keepReasoningSettings, type ProviderFactoryOptions } from './provider-registry';
 
 interface Ctx {
   driver: SqlDriver;
@@ -480,4 +480,61 @@ it.each(['resolve', 'adapter'] as const)('rejects %s when a credential is revoke
   } finally {
     env.driver.close();
   }
+});
+
+describe('reasoning capabilities (MOD-01)', () => {
+  it('describes each kind only by what its API admits', async () => {
+    const env = await setup();
+    try {
+      const anthropic = env.providers.create({ kind: 'anthropic', name: 'A', location: 'cloud', baseUrl: 'https://api.anthropic.com' });
+      const openai = env.providers.create({ kind: 'openai', name: 'O', location: 'cloud', baseUrl: 'https://api.openai.com/v1' });
+      env.models.upsert({ providerId: anthropic.id, model: modelInfo('m1', { capabilities: ['streaming', 'reasoning'] }) });
+      env.models.upsert({ providerId: openai.id, model: modelInfo('m1', { capabilities: ['streaming', 'reasoning'] }) });
+      const local = localProvider(env);
+      env.models.upsert({ providerId: local.id, model: modelInfo('m1', { capabilities: ['streaming', 'reasoning'] }) });
+      const registry = createProviderRegistry({ providers: env.providers, models: env.models, resolveSecret: fakeResolver() });
+
+      const anthropicResolved = await registry.resolve({ providerId: anthropic.id, modelId: 'm1' });
+      // Anthropic: thinking with a token budget per request; no effort levels.
+      expect(anthropicResolved.reasoning).toEqual({ supported: true, efforts: [], budget: true });
+
+      const openaiResolved = await registry.resolve({ providerId: openai.id, modelId: 'm1' });
+      // OpenAI Responses: summary mode only; no token budget.
+      expect(openaiResolved.reasoning).toEqual({ supported: true, efforts: [], budget: false });
+
+      const localResolved = await registry.resolve({ providerId: local.id, modelId: 'm1' });
+      // OpenAI-compatible/local: no request parameter is claimed.
+      expect(localResolved.reasoning).toEqual({ supported: false, efforts: [], budget: false });
+    } finally {
+      env.driver.close();
+    }
+  });
+
+  it('claims nothing for a model without the reasoning capability', async () => {
+    const env = await setup();
+    try {
+      const provider = localProvider(env);
+      env.models.upsert({ providerId: provider.id, model: modelInfo('m1') });
+      const registry = createProviderRegistry({ providers: env.providers, models: env.models, resolveSecret: fakeResolver() });
+      const resolved = await registry.resolve({ providerId: provider.id, modelId: 'm1' });
+      expect(resolved.reasoning).toEqual({ supported: false, efforts: [], budget: false });
+    } finally {
+      env.driver.close();
+    }
+  });
+
+  it('keeps a run reasoning setting only within what the provider admits', () => {
+    const reasoningModel = {
+      ...modelInfo('m1', { capabilities: ['reasoning'] }),
+      providerId: 'prv_test',
+      contextWindowOverride: null,
+      maxOutputTokensOverride: null,
+      toolCallingOverride: null,
+    };
+    expect(keepReasoningSettings('anthropic', null, { effort: 'high' })).toBeNull();
+    expect(keepReasoningSettings('anthropic', reasoningModel, { effort: 'high' })).toBeNull();
+    expect(keepReasoningSettings('anthropic', reasoningModel, { budgetTokens: 512 })).toEqual({ budgetTokens: 512 });
+    expect(keepReasoningSettings(null, null, { effort: 'high' })).toBeNull();
+    expect(keepReasoningSettings('openai', null, null)).toBeNull();
+  });
 });

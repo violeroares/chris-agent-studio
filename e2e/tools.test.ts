@@ -237,9 +237,13 @@ test.describe('R3 tools, permissions and approvals (isolated profile)', () => {
 
   test('a path outside the granted folder is denied without any request to the user', async () => {
     await page.getByTestId(`thread-${threadId}`).click();
+    // The thread already holds a reply with these words: the run is over when there is one more.
+    const replies = page.locator('.msg-assistant', { hasText: 'Listo, todo registrado.' });
+    await expect(replies).not.toHaveCount(0);
+    const before = await replies.count();
     await page.getByTestId('cmp-input').fill('escapa de la carpeta');
     await page.getByTestId('cmp-send').click();
-    await expect(page.locator('.msg-assistant').last()).toContainText('Listo, todo registrado.');
+    await expect(replies).toHaveCount(before + 1);
     await expect(page.locator('[data-testid^="approval-apr_"]')).toHaveCount(0);
     const calls = await call<{ toolCalls: { status: string; errorCode: string | null; resultText: string | null }[] }>(page, 'toolCalls.list', { threadId });
     const denied = calls.toolCalls.at(-1);

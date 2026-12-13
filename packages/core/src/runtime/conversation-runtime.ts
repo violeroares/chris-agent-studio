@@ -9,6 +9,7 @@ import type {
   MessageDTO,
   ModelRef,
   ProviderLocation,
+  ReasoningSettings,
   RunDTO,
   RunPlacement,
   RunResumeBlock,
@@ -44,9 +45,13 @@ import type { ToolHost } from '../tools/tool-host';
 
 import { PERSISTENCE_ERROR_REASON } from '../persistence-failure';
 import { LoopGuard } from './loop-guard';
+import type { MetricsSink } from './inference-meter';
 import { deriveTitle } from './thread-title';
 import { contextInput, RunEngine, type ActiveRunRecord, type RetryOptions } from './run-engine';
 import { publicRunError, stopReasonFor } from './run-errors';
+import { toModelParts } from '../context/attachments';
+import type { AttachmentContentPort } from '../ports';
+import type { ModelMessagePart } from '@cas/protocol';
 
 /** Default thread title when the caller does not provide one (data, not UI chrome; the renderer passes localized titles). */
 export const DEFAULT_THREAD_TITLE = 'New conversation';
@@ -66,6 +71,18 @@ export interface SendChatParams {
   readonly threadId: string;
   readonly text: string;
   readonly modelRef: ModelRef;
+  /**
+   * Staged attachments of this send (0.0.8). The runtime never reads their
+   * content: the host turns them into parts before the run starts and the
+   * confirmation against the persisted message happens right after.
+   */
+  readonly attachmentIds?: readonly string[];
+  /**
+   * The reasoning setting the person chose for this send (MOD-01, CAS
+   * 0.0.9): stored on the run and resolved through the provider capabilities,
+   * so a resumed run keeps it. Absent = the provider default.
+   */
+  readonly reasoningSettings?: ReasoningSettings | null;
 }
 
 export interface ConversationRuntimeOptions {
@@ -78,9 +95,18 @@ export interface ConversationRuntimeOptions {
   readonly bus: StudioEventBus;
   readonly logger?: LoggerPort;
   readonly clock?: ClockPort;
+  /**
+   * Attachment content for a send (0.0.8, ADR-107): the host resolves the
+   * staged ids into parts (images as real multimodal content, documents as
+   * extracted text framed as untrusted data). Absent = attachments are not
+   * sent; the message goes as text only.
+   */
+  readonly attachments?: AttachmentContentPort;
   /** Aborting it cancels every in-flight run (app shutdown). */
   readonly shutdownSignal?: AbortSignal;
   readonly partialFlushMs?: number;
+  /** Receives the engine's measurements (numbers only). */
+  readonly metrics?: MetricsSink;
   readonly cancelGraceMs?: number;
   /** How often a cancellation that could not be saved is tried again. */
   readonly cancelRetryMs?: number;
@@ -146,6 +172,14 @@ function buildPlacement(resolved: ResolvedProvider, modelRef: ModelRef): RunPlac
   };
 }
 
+/** Textual content of model parts: what the context counts and the title derives from. */
+function partsText(parts: readonly ModelMessagePart[]): string {
+  return parts
+    .filter((part): part is Extract<ModelMessagePart, { type: 'text' }> => part.type === 'text')
+    .map((part) => part.text)
+    .join('\n');
+}
+
 /**
  * Final usage for persistence/events: provider-exact when reported, otherwise
  * the runtime estimate clearly marked `exact: false` (R1-D10: never mixed).
@@ -198,6 +232,7 @@ export class ConversationRuntime {
   private readonly clock: ClockPort;
   private readonly shutdownSignal: AbortSignal | undefined;
   private readonly partialFlushMs: number;
+  private readonly attachments: AttachmentContentPort | undefined;
   private readonly context: ContextManager;
   private readonly tools: ToolHost | null;
   private readonly transcripts: TranscriptPort;
@@ -226,6 +261,7 @@ export class ConversationRuntime {
     this.clock = options.clock ?? SYSTEM_CLOCK;
     this.shutdownSignal = options.shutdownSignal;
     this.partialFlushMs = options.partialFlushMs ?? DEFAULT_PARTIAL_FLUSH_MS;
+    this.attachments = options.attachments;
     this.tools = options.tools ?? null;
     this.cancelGraceMs = options.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS;
     this.cancelRetryMs = options.cancelRetryMs ?? 1_000;
@@ -238,6 +274,9 @@ export class ConversationRuntime {
       bus: options.bus,
       logger: this.logger,
       transcripts: this.transcripts,
+      ...(options.attachments?.partsOfMessage === undefined
+        ? {}
+        : { attachments: (messageId, modelRef) => options.attachments!.partsOfMessage!(messageId, modelRef) }),
       scope: (threadId) => this.scopeOf(threadId),
       operations: (threadId) =>
         this.tools === null ? [] : this.transcripts.operations(threadId, this.tools.writeToolNames()),
@@ -252,6 +291,7 @@ export class ConversationRuntime {
       logger: this.logger,
       clock: this.clock,
       partialFlushMs: this.partialFlushMs,
+      metrics: options.metrics,
       maxTranscriptChars: options.maxTranscriptChars,
       retry: options.retry,
     });
@@ -439,7 +479,24 @@ export class ConversationRuntime {
     const resolved = await this.providers.resolve(params.modelRef);
     const offered = this.engine.offerFor(params.threadId, resolved);
     const input = contextInput(params.threadId, params.modelRef, resolved, offered);
-    const preview = this.context.plan({ ...input, pendingText: params.text });
+    // 0.0.8 attachments: the host resolves the staged ids into parts. Images
+    // travel only when the model can receive them; documents travel as
+    // extracted text framed as untrusted data. An empty text is allowed when
+    // there is at least one attachment (E2).
+    const attachmentIds = params.attachmentIds ?? [];
+    const attachmentParts =
+      this.attachments !== undefined && attachmentIds.length > 0
+        ? await this.attachments.partsFor(params.threadId, attachmentIds, params.modelRef)
+        : [];
+    // The schema already rejects both empty; this guards direct callers.
+    if (params.text.trim() === '' && attachmentParts.length === 0) {
+      throw new DomainError('VALIDATION', 'a message needs text or attachments');
+    }
+    // The context sees the attachments as the request carries them: images as
+    // multimodal parts, documents as their extracted text.
+    const pendingParts = attachmentParts.length > 0 ? toModelParts(params.text, attachmentParts) : undefined;
+    const pendingText = pendingParts === undefined ? params.text : partsText(pendingParts);
+    const preview = this.context.plan({ ...input, pendingText, pendingParts });
     // Rejected before persisting only when no compaction could make room.
     if (!preview.fits && (preview.fixedOverflow || !this.context.canCompact(params.threadId, params.text))) {
       throw this.context.overflowError(preview, params.modelRef.modelId);
@@ -476,11 +533,15 @@ export class ConversationRuntime {
         role: 'user',
         text: params.text,
       });
+      // MOD-01 (CAS 0.0.9): the person's reasoning choice travels with the run
+      // and is kept only within what the provider really admits.
+      const reasoningSettings = params.reasoningSettings ?? null;
       const run = this.runs.create({
         threadId: params.threadId,
         triggerMessageId: userMessage.id,
         modelRef: params.modelRef,
         placement,
+        reasoningSettings,
       });
       this.transcripts.start({
         runId: run.id,
@@ -502,6 +563,8 @@ export class ConversationRuntime {
       threadId: params.threadId,
       modelRef: params.modelRef,
       resolved,
+      // MOD-01 (CAS 0.0.9): the person's reasoning choice travels with the run.
+      reasoningSettings: params.reasoningSettings ?? null,
       estimatedInputTokens: preview.dto.estimatedInputTokens,
       controller: new AbortController(),
       startedAt,
@@ -532,6 +595,7 @@ export class ConversationRuntime {
       stored: 0,
       executing: false,
       cancelTimer: null,
+      ...(pendingParts === undefined ? {} : { pendingParts, triggerMessageId: persisted.userMessage.id }),
     };
     this.attachShutdown(record);
     this.activeRuns.set(record.runId, record);
@@ -1151,7 +1215,7 @@ export class ConversationRuntime {
    * triggering user message is already persisted, so no duplication occurs;
    * only `interrupted` runs can resume and the thread gate still applies.
    */
-  async resumeRun(runId: string, chosen?: ModelRef): Promise<RunDTO> {
+  async resumeRun(runId: string, chosen?: ModelRef, reasoningSettings?: ReasoningSettings | null): Promise<RunDTO> {
     this.assertUsable();
     const run = this.runs.get(runId);
     if (run === null) {
@@ -1197,16 +1261,27 @@ export class ConversationRuntime {
         details: { reason: 'model_incompatible' },
       });
     }
+    this.context.resumed(run.threadId, run.triggerMessageId);
     const preview = this.context.plan(contextInput(run.threadId, modelRef, resolved, offered));
     if (!preview.fits && (preview.fixedOverflow || !this.context.canCompact(run.threadId))) {
       throw this.context.overflowError(preview, modelRef.modelId);
     }
-    const startedAt = this.clock.now();
+    // The counter and the run's duration measure the time it was at work: what it had done is
+    // carried over and the pause is left out. After a restart its end is not known, so nothing is.
+    const worked = run.stopReason === 'app_restart' ? 0 : (run.durationMs ?? 0);
+    const startedAt = this.clock.now() - worked;
+    // MOD-01 (CAS 0.0.9): a resumed run keeps the reasoning setting it had; a
+    // new choice replaces it and is stored, so recovery keeps it too.
+    if (reasoningSettings !== undefined && reasoningSettings !== null) {
+      this.runs.setReasoningSettings(runId, reasoningSettings);
+    }
+    const reasoningSettingsChosen = reasoningSettings ?? run.reasoningSettings ?? null;
     const record: ActiveRunRecord = {
       runId,
       threadId: run.threadId,
       modelRef,
       resolved,
+      reasoningSettings: reasoningSettingsChosen,
       estimatedInputTokens: preview.dto.estimatedInputTokens,
       controller: new AbortController(),
       startedAt,
@@ -1217,7 +1292,7 @@ export class ConversationRuntime {
       reasoning: '',
       usage: null,
       stopReason: null,
-      lastFlushAt: startedAt,
+      lastFlushAt: startedAt + worked,
       detachShutdown: null,
       offered,
       pendingCalls: [],

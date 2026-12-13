@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { entityIdSchema } from './ids';
+import { attachmentDtoSchema } from './attachments';
 
 /**
  * Conversation data contracts (MODELO-DATOS.md §3 "Conversaciones", R1
@@ -82,6 +83,11 @@ export const messageDtoSchema = z.object({
   tokenCountKind: tokenCountKindSchema.nullable(),
   status: messageStatusSchema,
   createdAt: z.string().datetime(),
+  /**
+   * Attachments the person contributed to this message (0.0.8). Absent or
+   * empty for messages without any: older conversations stay compatible.
+   */
+  attachments: z.array(attachmentDtoSchema).optional(),
 });
 export type MessageDTO = z.infer<typeof messageDtoSchema>;
 

@@ -280,13 +280,12 @@ describe('R3.1 E4b: after a restart', () => {
   it('continues an interrupted run with what it had read, under the same permissions', async () => {
     const { ctx, thread } = await workspace([read('a.txt'), write('b.txt', 'x'), () => say('done')], {}, { 'a.txt': 'KEPT-CONTENT' });
     let asked = 0;
-    // The read is allowed; the write is left waiting, and the app closes there.
-    ctx.services.bus.on('approval.requested', (event) => {
+    // The read runs on its own; the write is left waiting, and the app closes there.
+    ctx.services.bus.on('approval.requested', () => {
       asked += 1;
-      if (asked === 1) queueMicrotask(() => void ctx.call('approvals.decide', { approvalId: event.payload.id, decision: 'allow_once' }));
     });
     const { runId } = await ctx.call<{ runId: string }>('chat.send', { threadId: thread.id, text: 'go', modelRef: ctx.modelRef });
-    for (let i = 0; i < 500 && asked < 2; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    for (let i = 0; i < 500 && asked < 1; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
     await ctx.restart();
     await ctx.call('run.resume', { runId });
     for (let i = 0; i < 500 && ctx.requests.length < 3; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));

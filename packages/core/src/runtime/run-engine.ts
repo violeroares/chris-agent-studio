@@ -1,4 +1,4 @@
-import { DomainError, fromWireToolName, type ModelEvent, type ModelRef, type ModelRequest, type RunActivity, type RunStepPayload, type RunUsage, type StopReason, type TranscriptAccess, type TranscriptPart } from '@cas/protocol';
+import { DomainError, fromWireToolName, type ModelEvent, type ModelRef, type ModelRequest, type ReasoningSettings, type RunActivity, type RunStepPayload, type RunUsage, type StopReason, type TranscriptAccess, type TranscriptPart } from '@cas/protocol';
 import type { StudioEventBus } from '../event-bus';
 import type { ClockPort, LoggerPort, ResolvedProvider, RunStepStorePort, UnitOfWorkPort } from '../ports';
 import type { ContextManager, ContextPlan, ContextPlanInput } from '../context/context-manager';
@@ -10,8 +10,10 @@ import { mergeWithin, withinOf } from '../context/history';
 import { scopeFingerprint, type InvokeResult, type OfferedTools, type ToolHost } from '../tools/tool-host';
 import type { LoopGuard } from './loop-guard';
 import { transportFailure } from '../transport-failure';
+import { InferenceMeter, type Measurement, type MetricsSink } from './inference-meter';
 import { decideRetry, MAX_RETRIES, type RetryCount } from './retry-policy';
 import { during, duringSync, writing } from './run-errors';
+import type { ModelMessagePart } from '@cas/protocol';
 
 /**
  * The model ↔ tool loop of one run (R3.1-DISENO §1). It reports how the run ended; the
@@ -33,6 +35,9 @@ export const MAX_TRANSCRIPT_CHARS = 64 * 1024 * 1024;
 /** Replies in a row that may be cut off by the output limit and still be continued. */
 export const MAX_CONTINUATIONS = 2;
 
+/** Partial output rewritten per millisecond of waiting between writes, at most. */
+const PARTIAL_CHARS_PER_MS = 2_000;
+
 /** Calls honored per model turn; the rest are recorded as not executed. */
 export const MAX_TOOL_CALLS_PER_ROUND = 8;
 
@@ -48,6 +53,8 @@ export interface ActiveRunRecord {
   readonly threadId: string;
   readonly modelRef: ModelRef;
   readonly resolved: ResolvedProvider;
+  /** The reasoning setting this run's requests use (MOD-01); absent = resolved settings. */
+  readonly reasoningSettings?: ReasoningSettings | null;
   estimatedInputTokens: number;
   /** The plan note of this run; undefined until taken. */
   planNote?: string | null | undefined;
@@ -100,10 +107,22 @@ export interface ActiveRunRecord {
   executing: boolean;
   /** Set while cancellation waits for that tool. */
   cancelTimer: ReturnType<typeof setTimeout> | null;
+  /**
+   * Attachments of the trigger message as model parts (0.0.8): they join the
+   * first request of the run and stay with it on retries, so the person's
+   * content is never dropped silently. Absent for runs without attachments.
+   */
+  readonly pendingParts?: readonly ModelMessagePart[];
+  /** The message those parts belong to. */
+  readonly triggerMessageId?: string;
 }
 
 function sum(a: number | null, b: number | null): number | null {
   return a === null ? b : b === null ? a : a + b;
+}
+
+function optionalSum(a: number | undefined, b: number | undefined): number | undefined {
+  return a === undefined ? b : b === undefined ? a : a + b;
 }
 
 /**
@@ -114,7 +133,11 @@ function addUsage(total: RunUsage | null, turn: RunUsage | null, count: number):
   if (count === 1) return turn;
   if (turn === null) return total === null ? null : { ...total, inferenceCount: count, complete: false };
   if (total === null) return { ...turn, inferenceCount: count, lastInputTokens: turn.inputTokens, complete: false };
+  const written = optionalSum(total.cacheCreationInputTokens, turn.cacheCreationInputTokens);
+  const reasoned = optionalSum(total.reasoningOutputTokens, turn.reasoningOutputTokens);
   return {
+    ...(written === undefined ? {} : { cacheCreationInputTokens: written }),
+    ...(reasoned === undefined ? {} : { reasoningOutputTokens: reasoned }),
     inputTokens: sum(total.inputTokens, turn.inputTokens),
     outputTokens: sum(total.outputTokens, turn.outputTokens),
     cachedInputTokens: sum(total.cachedInputTokens, turn.cachedInputTokens),
@@ -131,17 +154,31 @@ export function contextInput(
   modelRef: ModelRef,
   resolved: ResolvedProvider,
   offered: OfferedTools | null = null,
+  pendingParts?: readonly ModelMessagePart[],
 ): ContextPlanInput {
   return {
     threadId,
     model: { modelRef, provider: resolved.provider, modelInfo: resolved.modelInfo },
     userMaxOutput: resolved.settings?.maxOutputTokens,
     ...(offered !== null ? { tools: { preamble: offered.preamble, specTokens: offered.specTokens, note: offered.note } } : {}),
+    ...(pendingParts === undefined || pendingParts.length === 0 ? {} : { pendingParts }),
   };
 }
 
 function buildRequest(record: ActiveRunRecord, plan: ContextPlan): ModelRequest {
   const settings = record.resolved.settings;
+  // MOD-01 (CAS 0.0.9): reasoning is sent only when the host resolved what the
+  // model really admits, and only in the forms its provider accepts. Nothing
+  // is invented for a model without configurable reasoning.
+  const reasoning = record.resolved.reasoning;
+  // The person's choice for this run (MOD-01) over the resolved defaults.
+  const chosenEffort = record.reasoningSettings?.effort ?? settings?.reasoningEffort;
+  const chosenBudget = record.reasoningSettings?.budgetTokens ?? settings?.reasoningBudgetTokens;
+  // Only an effort the provider really admits for the model is sent; an
+  // unsupported choice (or none) leaves reasoning to the provider default.
+  const effort =
+    reasoning?.supported === true && chosenEffort !== undefined && reasoning.efforts.includes(chosenEffort) ? chosenEffort : undefined;
+  const budget = reasoning?.budget === true && chosenBudget !== undefined ? chosenBudget : undefined;
   return {
     model: record.modelRef.modelId,
     messages: plan.messages,
@@ -149,9 +186,7 @@ function buildRequest(record: ActiveRunRecord, plan: ContextPlan): ModelRequest 
     ...(plan.maxOutputTokens !== undefined ? { maxOutputTokens: plan.maxOutputTokens } : {}),
     ...(settings?.temperature !== undefined ? { temperature: settings.temperature } : {}),
     ...(settings?.topP !== undefined ? { topP: settings.topP } : {}),
-    ...(settings?.reasoningBudgetTokens !== undefined
-      ? { reasoning: { budgetTokens: settings.reasoningBudgetTokens } }
-      : {}),
+    ...(effort !== undefined || budget !== undefined ? { reasoning: { ...(effort !== undefined ? { effort } : {}), ...(budget !== undefined ? { budgetTokens: budget } : {}) } } : {}),
   };
 }
 
@@ -173,6 +208,8 @@ export interface RunEngineOptions {
   readonly retry?: RetryOptions | undefined;
   /** Tests lower it; production keeps the default. */
   readonly maxTranscriptChars?: number | undefined;
+  /** Receives the engine's measurements (numbers only). */
+  readonly metrics?: MetricsSink | undefined;
 }
 
 export interface RetryOptions {
@@ -254,6 +291,7 @@ export class RunEngine {
   private readonly maxTranscriptChars: number;
   private readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>;
   private readonly random: () => number;
+  private readonly meter: InferenceMeter | null;
 
   constructor(options: RunEngineOptions) {
     this.context = options.context;
@@ -268,6 +306,7 @@ export class RunEngine {
     this.maxTranscriptChars = options.maxTranscriptChars ?? MAX_TRANSCRIPT_CHARS;
     this.sleep = options.retry?.sleep ?? wait;
     this.random = options.retry?.random ?? Math.random;
+    this.meter = options.metrics === undefined ? null : new InferenceMeter(options.metrics, options.clock);
   }
 
   settleTools(threadId: string, runId: string): void {
@@ -281,6 +320,21 @@ export class RunEngine {
   }
 
   async execute(record: ActiveRunRecord): Promise<RunOutcome> {
+    if (this.meter === null) return this.drive(record);
+    const startedAt = this.clock.now();
+    let outcome: RunOutcome['kind'] | 'failed' = 'failed';
+    try {
+      const ended = await this.drive(record);
+      outcome = ended.kind;
+      return ended;
+    } finally {
+      // A run cancelled by the user can end by throwing.
+      if (record.cancelRequested) outcome = 'cancelled';
+      this.meter.emit({ kind: 'run', runId: record.runId, durationMs: this.clock.now() - startedAt, requests: record.spent, outcome });
+    }
+  }
+
+  private async drive(record: ActiveRunRecord): Promise<RunOutcome> {
     const signal = record.controller.signal;
     const step = writing(() =>
       this.runSteps.append({ runId: record.runId, kind: 'model_call', payload: { text: '', reasoning: '' } }),
@@ -371,10 +425,15 @@ export class RunEngine {
       record.turnUsage = null;
       record.stopReason = null;
       let requested = false;
+      let measurement: Measurement | undefined;
+      const preparing = this.clock.now();
+      let compacting = 0;
       try {
         let plan = duringSync('context', () => this.currentPlan(record));
         if (!compacted && !plan.fixedOverflow && (plan.needsCompaction || !plan.fits)) {
+          const before = this.clock.now();
           await during('context', () => this.compactBeforeRequest(record, plan));
+          compacting = this.clock.now() - before;
           if (stopped()) return { kind: 'cancelled' };
           // Scope may have changed while waiting. Do not reuse the preview.
           plan = duringSync('context', () => this.currentPlan(record));
@@ -391,11 +450,21 @@ export class RunEngine {
         if (record.spent >= INFERENCE_FUSE) return FUSE;
         requested = true;
         this.progress(record);
-        await this.streamInto(record, request);
+        measurement = this.meter?.start({
+          runId: record.runId,
+          threadId: record.threadId,
+          turn: record.turn,
+          request,
+          prepareMs: this.clock.now() - preparing - compacting,
+          estimatedInputTokens: record.estimatedInputTokens,
+        });
+        await this.streamInto(record, request, measurement);
+        measurement?.end(record.turnUsage, true);
         delete record.activity;
         this.closeInference(record);
         return null;
       } catch (failure) {
+        measurement?.end(record.turnUsage, false);
         if (stopped()) throw failure;
         if (failure instanceof FuseReached) return FUSE;
         let error = failure;
@@ -515,7 +584,7 @@ export class RunEngine {
     record.floorInputTokens = undefined;
   }
 
-  private async streamInto(record: ActiveRunRecord, request: ModelRequest): Promise<void> {
+  private async streamInto(record: ActiveRunRecord, request: ModelRequest, measurement?: Measurement): Promise<void> {
     const signal = record.controller.signal;
     if (record.cancelRequested || signal.aborted) {
       return;
@@ -527,6 +596,7 @@ export class RunEngine {
           if (record.cancelRequested || signal.aborted) {
             break;
           }
+          measurement?.event();
           this.applyEvent(record, event);
         }
       } catch (error) {
@@ -560,7 +630,12 @@ export class RunEngine {
       record.noteScope = noteScope;
     }
     record.offered = offered === null ? null : { ...offered, note: record.planNote };
-    return contextInput(record.threadId, record.modelRef, record.resolved, record.offered);
+    // 0.0.8: the attachments of the trigger message take its place on every
+    // request of the run (E6: never dropped silently, and the prefix holds).
+    return {
+      ...contextInput(record.threadId, record.modelRef, record.resolved, record.offered, record.pendingParts),
+      ...(record.triggerMessageId === undefined ? {} : { pendingMessageId: record.triggerMessageId }),
+    };
   }
 
   private currentPlan(record: ActiveRunRecord, lastResort = false): ContextPlan {
@@ -572,13 +647,49 @@ export class RunEngine {
     });
   }
 
-  private async compactBeforeRequest(record: ActiveRunRecord, plan: ContextPlan): Promise<void> {
+  /** A compaction, measured. */
+  private async compact(record: ActiveRunRecord, force: boolean): ReturnType<ContextManager['compact']> {
+    const startedAt = this.clock.now();
+    const spent = record.spent;
+    let inputTokens: number | null = null;
+    let cachedInputTokens: number | null = null;
+    let outputTokens: number | null = null;
+    // Measured also when it fails: what it spent was spent.
+    let compaction: Awaited<ReturnType<ContextManager['compact']>> = null;
     try {
-      const compacted = await this.context.compact({
+      compaction = await this.context.compact({
         ...this.currentInput(record),
         ...this.compactionCall(record),
-        force: !plan.fits,
+        force,
+        ...(this.meter === null
+          ? {}
+          : {
+              onUsage: (usage) => {
+                inputTokens = sum(inputTokens, usage.inputTokens);
+                cachedInputTokens = sum(cachedInputTokens, usage.cachedInputTokens);
+                outputTokens = sum(outputTokens, usage.outputTokens);
+              },
+            }),
       });
+      return compaction;
+    } finally {
+      this.meter?.emit({
+        kind: 'compaction',
+        runId: record.runId,
+        durationMs: this.clock.now() - startedAt,
+        requests: record.spent - spent,
+        tokensBefore: compaction?.tokensBefore ?? null,
+        tokensAfter: compaction?.tokensAfter ?? null,
+        inputTokens,
+        cachedInputTokens,
+        outputTokens,
+      });
+    }
+  }
+
+  private async compactBeforeRequest(record: ActiveRunRecord, plan: ContextPlan): Promise<void> {
+    try {
+      const compacted = await this.compact(record, !plan.fits);
       if (compacted !== null) {
         record.planNote = undefined;
         record.loops.forget();
@@ -606,8 +717,7 @@ export class RunEngine {
     ) {
       return false;
     }
-    const input = this.currentInput(record);
-    const compaction = await this.context.compact({ ...input, ...this.compactionCall(record), force: true });
+    const compaction = await this.compact(record, true);
     if (compaction !== null) {
       record.loops.forget();
       record.planNote = undefined;
@@ -752,6 +862,8 @@ export class RunEngine {
       } else if (index >= MAX_TOOL_CALLS_PER_ROUND) {
         result = host.skip(toolCallId, call.name, 'too_many', onRecord);
       } else {
+        const calledAt = this.meter === null ? 0 : this.clock.now();
+        let ranAt: number | null = null;
         try {
           result = await host.invoke({
             ...identity,
@@ -764,6 +876,7 @@ export class RunEngine {
             onExecute: (access) => {
               persisting(() => attribute(access));
               record.executing = true;
+              if (this.meter !== null) ranAt = this.clock.now();
             },
             annotate: (outcome) => {
               const verdict = record.loops.observe(outcome);
@@ -773,6 +886,19 @@ export class RunEngine {
           });
         } finally {
           record.executing = false;
+        }
+        if (this.meter !== null) {
+          const endedAt = this.clock.now();
+          const name = fromWireToolName(call.name);
+          this.meter.emit({
+            kind: 'tool',
+            runId: record.runId,
+            turn,
+            tool: record.offered?.grant.names.includes(name) === true ? name : null,
+            totalMs: endedAt - calledAt,
+            executionMs: ranAt === null ? null : endedAt - ranAt,
+            isError: result.isError,
+          });
         }
       }
       added += estimateTokens(result.text);
@@ -824,17 +950,14 @@ export class RunEngine {
           cachedInputTokens: event.cachedInputTokens ?? null,
           exact: event.exact,
           estimatedInputTokens: event.exact ? null : record.estimatedInputTokens,
+          ...(event.cacheCreationInputTokens === undefined ? {} : { cacheCreationInputTokens: event.cacheCreationInputTokens }),
+          ...(event.reasoningOutputTokens === undefined ? {} : { reasoningOutputTokens: event.reasoningOutputTokens }),
         };
         record.turnUsage = usage;
         if (usage.exact && usage.inputTokens !== null) {
           const { provider, modelInfo } = record.resolved;
-          // Anthropic reports what came from its cache apart from the rest of the input.
-          const cached = provider.kind === 'anthropic' ? (usage.cachedInputTokens ?? 0) : 0;
-          this.context.calibrate(
-            { modelRef: record.modelRef, provider, modelInfo },
-            record.rawInputTokens,
-            usage.inputTokens + cached,
-          );
+          // The input is all of it, cached or not (ModelEvent contract).
+          this.context.calibrate({ modelRef: record.modelRef, provider, modelInfo }, record.rawInputTokens, usage.inputTokens);
         }
         record.usage = addUsage(record.totals, usage, record.inferences + 1);
         this.bus.emit('run.usage', { runId: record.runId, usage: record.usage ?? usage });
@@ -874,7 +997,9 @@ export class RunEngine {
   /** Throttled partial-output write (R1-D6): at most one per partialFlushMs. */
   private maybeFlushPartial(record: ActiveRunRecord): void {
     const now = this.clock.now();
-    if (now - record.lastFlushAt < this.partialFlushMs) {
+    // The whole output is rewritten each time: the longer it gets, the less often.
+    const interval = Math.max(this.partialFlushMs, Math.floor((record.text.length + record.reasoning.length) / PARTIAL_CHARS_PER_MS));
+    if (now - record.lastFlushAt < interval) {
       return;
     }
     record.lastFlushAt = now;

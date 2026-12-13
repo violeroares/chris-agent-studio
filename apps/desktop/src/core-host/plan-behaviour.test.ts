@@ -28,7 +28,7 @@ describe('plan behaviour of the agent (E11.1c)', () => {
     expect(system(ctx.requests[0]!)).toContain('Never mark as completed what you did not do');
     expect(system(ctx.requests[0]!)).not.toContain('Granted folders');
     expect(await plans(ctx, threadId)).toMatchObject([{ state: 'active' }]);
-    expect(ctx.driver.all('SELECT 1 FROM permission_rules')).toEqual([]);
+    expect(ctx.driver.all('SELECT 1 FROM permission_settings')).toEqual([]);
   });
 
   it('puts keys and states, never texts, in front of a later run, and keeps the instructions fixed', async () => {

@@ -2156,6 +2156,23 @@ button.art-it:disabled {
   border-radius: 2px;
 }
 
+.perm-rules {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 0;
+  border: 0;
+}
+
+.perm-rules label {
+  display: grid;
+  gap: 4px;
+}
+
+.perm-rules textarea {
+  resize: vertical;
+}
+
 .perm-targets {
   gap: var(--s6);
   margin-bottom: var(--s3);
@@ -2595,6 +2612,17 @@ img.av {
 .budget .big { font: 400 13px var(--f-ui); }
 .budget .big small, .ctx-tokens small { font: inherit; }
 .ctx-tokens { font: 400 13px var(--f-ui); color: var(--ink2); }
+/* UX-03 (0.0.9): the head is one line — share in use left, figures right,
+   without marks or legends. */
+.ctx-head { flex-wrap: nowrap; }
+.ctx-head .big { font: 500 13px var(--f-ui); }
+.ctx-tokens { white-space: nowrap; }
+.ctx-sep { color: var(--ink3); }
+.ctx-estimate { margin-top: 2px; }
+.ctx-estimate > summary { display: inline-flex; list-style: none; cursor: pointer; font-size: 12px; color: var(--ink3); }
+.ctx-estimate > summary::-webkit-details-marker { display: none; }
+.ctx-estimate > summary:hover { color: var(--ink2); text-decoration: underline; }
+.ctx-estimate[open] > summary { margin-bottom: 2px; }
 .ctxbar { margin: 6px 0 8px; }
 .ctx-rows th, .ctx-rows td { padding-top: 1px; padding-bottom: 1px; line-height: 20px; }
 .ctx-fold { margin-top: 0; padding: 4px 0; border-top: 0; }

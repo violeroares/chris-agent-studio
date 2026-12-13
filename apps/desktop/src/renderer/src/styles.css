@@ -196,6 +196,19 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
   flex-wrap: wrap;
 }
 
+/* Something to decide before going on. */
+.note.warn {
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  padding: 6px 10px;
+  margin-bottom: var(--s2);
+  color: var(--ink);
+}
+.note.warn > .grow {
+  flex: 1;
+  min-width: 220px;
+}
+
 /* §3.7 error-soft note (home «no usable models»). */
 .note.err {
   background: var(--err-soft);
@@ -565,12 +578,25 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
   background: var(--acc);
 }
 
-/* Claude Code Desktop edges (ADR-106): while the context panel
-   occupies its edge, the header draws a 1 px `--line` bottom separator that
-   meets the panel resizer, itself 1 px of `--line`. With the panel closed,
-   maximized away or fullscreen the header draws none. */
+/* Claude Code Desktop edges (ADR-106, UX-04 in 0.0.9): while the context
+   panel occupies its edge, the header draws a 1 px `--line` bottom separator
+   that reaches the right edge of the window — across the zone of the native
+   controls, which sit on top of it — and meets the panel resizer, itself 1 px
+   of `--line`. The resizer owns that edge while the panel is open, so the
+   panel draws no border of its own (no duplicated line, no shadow). With the
+   panel closed, maximized away or fullscreen the header draws none. */
 .tb.edge {
   border-bottom: 1px solid var(--line);
+}
+.tb.edge::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: var(--line);
+  pointer-events: none;
 }
 
 /* Bottom-panel resizer (V2.4 `.rz-h`): same hit-area/hover/drag pattern. */
@@ -1200,10 +1226,11 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
  * views arrive in B.6. Ported from claude-v2.4.html base rules 93-104 and
  * the maximizable-panel rules. */
 
+/* UX-04 (0.0.9): the panel's left edge is the resizer (1 px `--line`), drawn
+   once; the panel draws no border of its own, so the line never looks doubled. */
 .rp {
   width: var(--rpw);
   flex: none;
-  border-left: 1px solid var(--line);
   background: var(--bg);
   display: flex;
   flex-direction: column;
@@ -2648,8 +2675,12 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
   --chatw: 960px;
 }
 
+/* The only vertical scroll of the conversation. Positioned, so that what is placed absolutely
+   inside a message (screen-reader texts, the plan bar) scrolls with it instead of escaping to
+   `.main` and giving the window a second scroll. */
 .chat-scroll {
   flex: 1;
+  position: relative;
   overflow-y: auto;
   min-height: 0;
   display: flex;
@@ -3343,6 +3374,196 @@ html[data-motion='reduced'] .cursor::after {
   display: none;
 }
 
+/* Attachment chips (CAS 0.0.8 E2/E3; prototype claude-v2.5 .cmp-atts/.file-chip
+ * 242-256, 494): one row above the composer bar, wrapping inside the dock.
+ * Images show a square thumbnail; documents an icon plus name and size. */
+.cmp-atts {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 10px 12px 0;
+}
+
+.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg);
+  font-size: 12.5px;
+  max-width: 240px;
+}
+
+.t-dark .file-chip {
+  background: var(--raise);
+}
+
+.file-chip .fi,
+.file-chip .fc-thumb {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: var(--press);
+  display: grid;
+  place-items: center;
+  color: var(--ink2);
+  flex: none;
+  overflow: hidden;
+}
+
+.file-chip .fc-thumb {
+  border: 0;
+  padding: 0;
+  cursor: zoom-in;
+}
+
+.file-chip .fc-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.file-chip .fc-name {
+  min-width: 0;
+}
+
+.file-chip b {
+  font-weight: 500;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-chip small {
+  color: var(--ink2);
+  font-size: 11px;
+  display: block;
+}
+
+.file-chip .fc-remove {
+  margin-left: 2px;
+}
+
+.cmp-atts-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px 0;
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink2);
+}
+
+.cmp-atts-error .grow {
+  flex: 1;
+}
+
+/* Drag & drop over the composer (E2): a subtle outline on the shell, never a modal. */
+.cmp[data-dragging='true'] {
+  outline: 2px dashed color-mix(in srgb, var(--ink3) 45%, var(--line));
+  outline-offset: 3px;
+}
+
+/* Images a sent message carries (E3): above the text inside the bubble,
+ * right-aligned like the user column. */
+.u-atts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+  margin-bottom: 6px;
+  max-width: 100%;
+}
+
+.u-atts .att-img {
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  padding: 0;
+  background: var(--press);
+  cursor: zoom-in;
+  max-width: 220px;
+  max-height: 160px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+
+.u-atts .att-img img {
+  max-width: 220px;
+  max-height: 160px;
+  object-fit: contain;
+  display: block;
+}
+
+.u-atts .att-img-fallback {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  font-size: 12px;
+  color: var(--ink2);
+}
+
+/* Enlarged image (E3): full-window backdrop, Escape or backdrop click closes. */
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(12, 12, 10, 0.72);
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.lightbox-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  max-width: min(92vw, 1200px);
+  max-height: 92vh;
+}
+
+.lightbox-body img {
+  max-width: 100%;
+  max-height: calc(92vh - 64px);
+  object-fit: contain;
+  border-radius: var(--r-md);
+  background:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.08) 0% 25%, transparent 0% 50%) 0 0 / 20px 20px,
+    #14140f;
+}
+
+.lightbox-name {
+  margin: 0;
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.85);
+  text-align: center;
+}
+
+.lightbox-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 13px;
+}
+
+.lightbox-close {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  background: rgba(20, 20, 16, 0.8);
+  color: #fff;
+  border-radius: 50%;
+}
+
 /* Unusable-model status dot inside the pill (prototype 981-983). */
 .pv-st {
   display: inline-flex;
@@ -3916,7 +4137,6 @@ html[data-motion='reduced'] .dot.run {
   inset: 0;
   width: 100%;
   z-index: 20;
-  border-left: 0;
 }
 
 /* E8: the task list, as in Claude Code Desktop — compact, one mark per state, details on demand. */
@@ -3926,7 +4146,8 @@ html[data-motion='reduced'] .dot.run {
 .plan-card .plan-count, .plan-card .plan-chip { flex: none; color: var(--ink2s); font-size: var(--fs-meta); }
 .plan-card .plan-head .ic { margin-left: auto; color: var(--ink2); }
 .plan-card .plan-bar { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.plan-card ul { margin: 4px 0 0; padding: 0; list-style: none; max-height: 320px; overflow: auto; }
+/* UX-01 (0.0.9): the list grows with its tasks and scrolls with the conversation, not on its own. */
+.plan-card ul { margin: 4px 0 0; padding: 0; list-style: none; }
 .plan-card .plan-task { display: block; margin: 0; padding: 0; border: 0; color: var(--ink2s); }
 .plan-card .plan-task.sub { padding-left: 22px; }
 .plan-card .task-row { display: flex; align-items: center; gap: 8px; min-height: 26px; padding: 1px 8px; list-style: none; }
@@ -3983,9 +4204,17 @@ html[data-motion='reduced'] .dot.run {
 .task-mark { transition: background-color var(--t-med), border-color var(--t-med); }
 .plan-mini[data-mood='running'] .ic:first-child { animation: cas-breathe 1.6s ease-in-out infinite; }
 .plan-mini[data-mood='awaiting'] { border-color: var(--warn); }
+/* UX-05: the discreet option to bring back a plan that ended complete. */
+.plan-ended-row { margin: 4px 0 8px; }
 @media (prefers-reduced-motion: reduce) { .plan-mini .ic { animation: none !important; } }
 
 /* E10: optional next steps, quiet until wanted. */
 .suggestions { display: flex; flex-wrap: wrap; gap: 6px; }
 .suggestion { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; height: 28px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--surface); color: var(--ink2); font-size: var(--fs-meta); }
 .suggestion:hover { background: var(--hover); color: var(--ink); }
+
+/* The whole change of an approval: its own scroll, so the decision stays at hand. */
+.tool-full-text {
+  max-height: 50vh;
+  overflow: auto;
+}

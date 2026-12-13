@@ -124,7 +124,7 @@ test('composer scale and the five states (Claude parity)', async () => {
     // A known window, so the context ring has something to show.
     await call(page, 'models.setParameters', {
       providerId: provider.id, modelId: 'slow-model',
-      contextWindow: 32_768, maxOutputTokens: null, temperature: null, topP: null, keepAliveSeconds: null,
+      contextWindow: 32_768, maxOutputTokens: null, temperature: null, topP: null, keepAliveSeconds: null, reasoningEffort: null,
     });
     await call(page, 'projects.create', { name: 'Chris Agent Studio' });
     await call(page, 'agents.create', { name: 'CAS Developer', instructions: '' });

@@ -125,7 +125,7 @@ function Context({ client, modelRef }: { client: WorkspaceClient | null; modelRe
           {outcome.text}
         </p>
       )}
-      <BudgetCard plan={context.data?.plan} updatedAt={context.updatedAt} />
+      <BudgetCard plan={context.data?.plan} />
       <Note text="r2_reservesLater" />
       <SelectRow name="projectedResponseReserve" description="v24_responseReserveHelp" />
       <SelectRow name="projectedReasoningReserve" description="v24_reasoningReserveHelp" />

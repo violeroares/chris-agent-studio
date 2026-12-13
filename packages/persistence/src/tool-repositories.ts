@@ -5,8 +5,6 @@ import {
   journalEntryDtoSchema,
   newEntityId,
   operationViewSchema,
-  permissionRuleDtoSchema,
-  rulePatternSchema,
   toolCallDtoSchema,
   toolEffectSchema,
   CasError,
@@ -16,8 +14,6 @@ import {
   type CheckpointDTO,
   type JournalEntryDTO,
   type OperationView,
-  type PermissionRuleDTO,
-  type RulePattern,
   type ToolCallDTO,
   type ToolCallStatus,
   type ToolEffect,
@@ -148,6 +144,7 @@ export interface ToolCallUpdate {
   readonly resultTruncated?: boolean;
   readonly errorCode?: ToolErrorCode | null;
   readonly approvalId?: string | null;
+  readonly authorizedBy?: string;
   readonly operationDigest?: string | null;
   readonly checkpointId?: string | null;
   readonly endedAt?: number | null;
@@ -200,6 +197,7 @@ export class ToolCallRepository {
     if (update.resultTruncated !== undefined) set('result_truncated', update.resultTruncated ? 1 : 0);
     if (update.errorCode !== undefined) set('error_code', update.errorCode);
     if (update.approvalId !== undefined) set('approval_id', update.approvalId);
+    if (update.authorizedBy !== undefined) set('authorized_by', update.authorizedBy);
     if (update.operationDigest !== undefined) set('operation_digest', update.operationDigest);
     if (update.checkpointId !== undefined) set('checkpoint_id', update.checkpointId);
     if (update.planId !== undefined) set('plan_id', update.planId);
@@ -285,7 +283,8 @@ function toApproval(row: ApprovalRow): ApprovalDTO {
       view: parseJsonColumn(operationViewSchema, row.view_json, 'approvals.view_json'),
       operationDigest: row.operation_digest,
       dataLeavesDevice: row.data_leaves_device === 1,
-      rulePattern: parseNullableJsonColumn(rulePatternSchema, row.rule_pattern_json, 'approvals.rule_pattern_json'),
+      // Approvals of earlier versions stored a pattern object, which no longer creates anything.
+      rule: parseNullableJsonColumn(z.unknown().transform((value) => (typeof value === 'string' ? value : null)), row.rule_pattern_json, 'approvals.rule_pattern_json') ?? null,
       status: row.status,
       decision: row.decision,
       createdAt: toIso(row.created_at),
@@ -308,7 +307,7 @@ export interface ApprovalCreateInput {
   readonly view: OperationView;
   readonly operationDigest: string;
   readonly dataLeavesDevice: boolean;
-  readonly rulePattern: RulePattern | null;
+  readonly rule: string | null;
   readonly expiresAt: number;
 }
 
@@ -340,7 +339,7 @@ export class ApprovalRepository {
         viewJson(input.view, 'approval view'),
         input.operationDigest,
         input.dataLeavesDevice ? 1 : 0,
-        input.rulePattern === null ? null : JSON.stringify(input.rulePattern),
+        input.rule === null ? null : JSON.stringify(input.rule),
         now,
         input.expiresAt,
       ],
@@ -632,75 +631,6 @@ export class JournalRepository {
 }
 
 // ---------------------------------------------------------- permission rules
-
-interface RuleRow {
-  readonly id: string;
-  readonly project_id: string;
-  readonly kind: string;
-  readonly folder: string;
-  readonly command: string | null;
-  readonly cwd: string | null;
-  readonly shell: string | null;
-  readonly timeout_seconds: number | null;
-  readonly created_at: number;
-}
-
-function toRule(row: RuleRow): PermissionRuleDTO {
-  return validate(
-    permissionRuleDtoSchema,
-    {
-      id: row.id,
-      scope: 'always',
-      projectId: row.project_id,
-      pattern: { kind: row.kind, folder: row.folder, command: row.command, cwd: row.cwd, shell: row.shell, timeoutSeconds: row.timeout_seconds },
-      createdAt: toIso(row.created_at),
-    },
-    'permission rule',
-  );
-}
-
-/** `allow_always` rules. Session rules live in memory (see the PolicyEngine). */
-export class PermissionRuleRepository {
-  constructor(private readonly driver: SqlDriver) {}
-
-  create(projectId: string, pattern: RulePattern, now: number = Date.now()): PermissionRuleDTO {
-    const existing = this.find(projectId, pattern);
-    if (existing !== null) return existing;
-    const id = newEntityId('rul', now);
-    this.driver.run(
-      `INSERT INTO permission_rules (id, project_id, kind, folder, command, cwd, shell, timeout_seconds, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, projectId, pattern.kind, pattern.folder, pattern.command, pattern.cwd, pattern.shell, pattern.timeoutSeconds, now],
-    );
-    const created = this.get(id);
-    if (created === null) throw new CasError('E_INTERNAL', 'rule not found after insert');
-    return created;
-  }
-
-  find(projectId: string, pattern: RulePattern): PermissionRuleDTO | null {
-    const row = this.driver.get<RuleRow>(
-      `SELECT * FROM permission_rules WHERE project_id = ? AND kind = ? AND folder = ? AND COALESCE(command, '') = ? AND COALESCE(cwd, '') = ? AND COALESCE(shell, '') = ? AND COALESCE(timeout_seconds, 0) = ?`,
-      [projectId, pattern.kind, pattern.folder, pattern.command ?? '', pattern.cwd ?? '', pattern.shell ?? '', pattern.timeoutSeconds ?? 0],
-    );
-    return row === undefined ? null : toRule(row);
-  }
-
-  get(id: string): PermissionRuleDTO | null {
-    const row = this.driver.get<RuleRow>('SELECT * FROM permission_rules WHERE id = ?', [id]);
-    return row === undefined ? null : toRule(row);
-  }
-
-  list(projectId?: string): PermissionRuleDTO[] {
-    const rows =
-      projectId === undefined
-        ? this.driver.all<RuleRow>('SELECT * FROM permission_rules ORDER BY created_at DESC')
-        : this.driver.all<RuleRow>('SELECT * FROM permission_rules WHERE project_id = ? ORDER BY created_at DESC', [projectId]);
-    return rows.map(toRule);
-  }
-
-  delete(id: string): void {
-    this.driver.run('DELETE FROM permission_rules WHERE id = ?', [id]);
-  }
-}
 
 // ---------------------------------------------------------------- checkpoints
 

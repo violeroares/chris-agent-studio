@@ -1,4 +1,5 @@
 import { DomainError, isAborted, isAbortError, messageText } from '@cas/protocol';
+import { anthropicBlocks } from './multimodal';
 import type {
   HealthResult,
   ModelEvent,
@@ -95,11 +96,14 @@ function toMessages(request: ModelRequest): { system: string | undefined; messag
       messages.push({ role: 'user', content: blocks });
       continue;
     }
-    if (message.parts.some((part) => part.type === 'tool_call')) {
-      const blocks: WireBlock[] = [];
-      const text = messageText(message);
-      if (text !== '') {
-        blocks.push({ type: 'text', text });
+    const hasImages = message.parts.some((part) => part.type === 'image');
+    if (message.parts.some((part) => part.type === 'tool_call') || hasImages) {
+      const blocks: WireBlock[] = hasImages ? anthropicBlocks(message.parts) : [];
+      if (!hasImages) {
+        const text = messageText(message);
+        if (text !== '') {
+          blocks.push({ type: 'text', text });
+        }
       }
       for (const part of message.parts) {
         if (part.type === 'tool_call') {
@@ -127,10 +131,25 @@ function cancelled(message: string): DomainError {
   return new DomainError('CANCELLED', message, { retryable: false });
 }
 
+const CACHE_CONTROL = { type: 'ephemeral' } as const;
+
+/** Puts a cache breakpoint on the last block of the conversation. */
+function markEnd(messages: { role: string; content: unknown }[]): void {
+  const last = messages.at(-1);
+  if (last === undefined) return;
+  const blocks = typeof last.content === 'string' ? [{ type: 'text', text: last.content }] : [...(last.content as object[])];
+  const end = blocks.at(-1) as { type?: string; text?: string } | undefined;
+  // An empty text block cannot be marked.
+  if (end === undefined || (end.type === 'text' && end.text === '')) return;
+  blocks[blocks.length - 1] = { ...end, cache_control: CACHE_CONTROL };
+  messages[messages.length - 1] = { ...last, content: blocks };
+}
+
 interface StreamUsage {
   inputTokens: number | null;
   outputTokens: number | null;
   cachedInputTokens: number | null;
+  cacheCreationInputTokens: number | null;
 }
 
 /**
@@ -281,17 +300,24 @@ export class AnthropicProvider implements ModelProvider {
       messages,
       stream: true,
     };
+    // The API caches nothing unless asked. Breakpoints go after the tools, after the instructions
+    // and at the end of the conversation, so each request reads what the previous one wrote.
     if (system !== undefined) {
-      body['system'] = system;
+      body['system'] = [{ type: 'text', text: system, cache_control: CACHE_CONTROL }];
     }
     if (request.tools !== undefined && request.tools.length > 0) {
-      body['tools'] = request.tools.map((tool) => ({
+      body['tools'] = request.tools.map((tool, index) => ({
         name: tool.name,
         description: tool.description,
         input_schema: tool.inputSchema,
+        ...(index === request.tools!.length - 1 ? { cache_control: CACHE_CONTROL } : {}),
       }));
     }
-    if (request.reasoning?.budgetTokens !== undefined) {
+    // Only a conversation is sent again: a one-off request would pay to write a cache nobody reads.
+    if (body['tools'] !== undefined || messages.length > 1) markEnd(messages);
+    // With tools the API requires the thinking blocks back on the next turn, and CAS does not
+    // keep them: asking for thinking there would fail the second request.
+    if (request.reasoning?.budgetTokens !== undefined && (request.tools?.length ?? 0) === 0) {
       // Extended thinking: budget_tokens requires temperature 1, so a custom
       // temperature is not forwarded when thinking is enabled (R1 decision).
       body['thinking'] = { type: 'enabled', budget_tokens: request.reasoning.budgetTokens };
@@ -341,6 +367,7 @@ export class AnthropicProvider implements ModelProvider {
         inputTokens: null,
         outputTokens: null,
         cachedInputTokens: null,
+        cacheCreationInputTokens: null,
       };
       const state: StreamState = {
         sawMessageStart: false,
@@ -388,15 +415,20 @@ export class AnthropicProvider implements ModelProvider {
           inputTokens: number;
           outputTokens: number;
           cachedInputTokens?: number;
+          cacheCreationInputTokens?: number;
           exact: boolean;
         } = {
           type: 'usage',
-          inputTokens: usage.inputTokens,
+          // The API counts apart what its cache read or wrote: the input is all of it.
+          inputTokens: usage.inputTokens + (usage.cachedInputTokens ?? 0) + (usage.cacheCreationInputTokens ?? 0),
           outputTokens: usage.outputTokens,
           exact: true,
         };
         if (usage.cachedInputTokens !== null) {
           event.cachedInputTokens = usage.cachedInputTokens;
+        }
+        if (usage.cacheCreationInputTokens !== null) {
+          event.cacheCreationInputTokens = usage.cacheCreationInputTokens;
         }
         yield event;
       }
@@ -446,7 +478,12 @@ export class AnthropicProvider implements ModelProvider {
       type?: unknown;
       error?: { type?: unknown };
       content?: readonly { type?: unknown; text?: unknown }[];
-      usage?: { input_tokens?: unknown; output_tokens?: unknown };
+      usage?: {
+        input_tokens?: unknown;
+        output_tokens?: unknown;
+        cache_read_input_tokens?: unknown;
+        cache_creation_input_tokens?: unknown;
+      };
       stop_reason?: unknown;
     };
     if (message.type === 'error' || message.error != null) {
@@ -473,7 +510,16 @@ export class AnthropicProvider implements ModelProvider {
       typeof usage.input_tokens === 'number' &&
       typeof usage.output_tokens === 'number'
     ) {
-      yield { type: 'usage', inputTokens: usage.input_tokens, outputTokens: usage.output_tokens, exact: true };
+      const read = typeof usage.cache_read_input_tokens === 'number' ? usage.cache_read_input_tokens : undefined;
+      const written = typeof usage.cache_creation_input_tokens === 'number' ? usage.cache_creation_input_tokens : undefined;
+      yield {
+        type: 'usage',
+        inputTokens: usage.input_tokens + (read ?? 0) + (written ?? 0),
+        outputTokens: usage.output_tokens,
+        ...(read === undefined ? {} : { cachedInputTokens: read }),
+        ...(written === undefined ? {} : { cacheCreationInputTokens: written }),
+        exact: true,
+      };
     }
     const stopReason =
       typeof message.stop_reason === 'string' ? mapStopReason(message.stop_reason) : 'end_turn';
@@ -546,6 +592,9 @@ function* decodeChunk(message: SseMessage, usage: StreamUsage, state: StreamStat
       }
       if (typeof messageUsage['cache_read_input_tokens'] === 'number') {
         usage.cachedInputTokens = messageUsage['cache_read_input_tokens'];
+      }
+      if (typeof messageUsage['cache_creation_input_tokens'] === 'number') {
+        usage.cacheCreationInputTokens = messageUsage['cache_creation_input_tokens'];
       }
     }
     return;
