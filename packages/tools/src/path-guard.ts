@@ -64,6 +64,11 @@ const SYSTEM_ROOTS_ENV = ['SystemRoot', 'ProgramFiles', 'ProgramFiles(x86)', 'Pr
 const SENSITIVE_FILE =
   /^(?:\.env(?:\..*)?|\.npmrc|\.pypirc|\.netrc|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|credentials(?:\..*)?|secrets?\.[a-z0-9]+|.*\.(?:pem|key|pfx|p12|kdbx|ppk))$/i;
 
+/** Whether a base name is one whose content must not be read or changed without the user being asked. */
+export function isSensitiveFileName(name: string): boolean {
+  return SENSITIVE_FILE.test(name);
+}
+
 export interface PathGuardOptions {
   /** The app's own data (database, secrets, checkpoints): never reachable. */
   readonly protectedRoots?: readonly string[];
@@ -333,7 +338,7 @@ export class PathGuard {
     const gitInternal = rest.some((segment) => segment.toLowerCase() === '.git');
     const nlink = targetStats !== null && targetStats.isFile() ? Number(targetStats.nlink) : null;
     const sensitive =
-      SENSITIVE_FILE.test(baseName) || (nlink !== null && nlink > 1) || (gitInternal && baseName.toLowerCase() === 'config');
+      isSensitiveFileName(baseName) || (nlink !== null && nlink > 1) || (gitInternal && baseName.toLowerCase() === 'config');
     return {
       folder: owner.folder,
       root: owner.root,

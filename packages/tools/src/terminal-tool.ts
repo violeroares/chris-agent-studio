@@ -6,7 +6,7 @@ import {
   type ToolDefinition,
   type ToolOutput,
 } from '@cas/protocol';
-import { isConfinedCommand, isReadOnlyCommand, looksDestructive } from './command-classifier';
+import { isConfinedCommand, isReadOnlyCommand, looksDestructive, referencesSensitiveFile } from './command-classifier';
 import { PathGuard, type ResolvedPath } from './path-guard';
 import type { ProcessSupervisor } from './process-supervisor';
 import { clip } from './util';
@@ -125,10 +125,13 @@ export function createTerminalTool(options: TerminalToolOptions): ToolDefinition
       const cwd: ResolvedPath = await guard.resolve(args.cwd ?? '.', { expect: 'dir' });
       const readOnly = isReadOnlyCommand(args.command);
       const destructive = looksDestructive(args.command);
+      // ADR-055: a sensitive file is asked for one by one, in every mode, and never becomes a rule.
+      const sensitiveFile = referencesSensitiveFile(args.command);
       const timeoutSeconds = args.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
       const warnings: OperationWarning[] = ['n2_full_permissions', 'network_not_controlled'];
       if (!readOnly) warnings.push('command_not_read_only');
       if (destructive) warnings.push('destructive_command');
+      if (sensitiveFile) warnings.push('sensitive_file');
       return {
         canonical: { shell, command: args.command, cwd: cwd.absolute, timeoutSeconds, envAdded: {} },
         view: {
@@ -147,11 +150,11 @@ export function createTerminalTool(options: TerminalToolOptions): ToolDefinition
           folderRoot: cwd.root,
           // A command can write anywhere, so a read-only grant only covers commands that provably do not.
           needsWrite: !readOnly,
-          sensitive: destructive,
+          sensitive: destructive || sensitiveFile,
           // ADR-055: only commands that provably do not write may become a reusable rule.
           // Anything that writes or looks destructive needs an individual approval every time.
           rule:
-            destructive || !readOnly
+            destructive || sensitiveFile || !readOnly
               ? null
               : { kind: 'command', folder: cwd.root, command: args.command, cwd: cwd.absolute, shell, timeoutSeconds },
           checkpoint: readOnly ? { mode: 'none' } : { mode: 'folder' },

@@ -11,6 +11,7 @@
  * Neither ever approves anything: terminal.run always asks unless the user
  * created an exact-match rule.
  */
+import { isSensitiveFileName } from './path-guard';
 
 const SHELL_META = /[&|;<>`$(){}\n\r%^"'*?]/;
 const READ_ONLY_COMMANDS = new Set([
@@ -56,6 +57,21 @@ export function looksDestructive(command: string): boolean {
 const REACHES_OUTSIDE = /(^|[\s=:])([\\/]|~|[a-z]:)|\.\./i;
 /** Names of files whose content must not be read without the user being asked. */
 const SENSITIVE_NAME = /\.env\b|\.pem\b|\.pfx\b|\.key\b|id_rsa|id_ed25519|credential|secret|\.npmrc|\.netrc/i;
+
+/** What separates a name from the rest of a command line, in either shell. */
+const WORD_BREAK = /[\s"'`=:,;|<>(){}&@]+/;
+
+/**
+ * Whether a command names a file the file tools would treat as sensitive. It only reads names as
+ * they are written: a command can still reach one without naming it (N2 is not a sandbox).
+ */
+export function referencesSensitiveFile(command: string): boolean {
+  return command.split(WORD_BREAK).some((word) => {
+    const name = word.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) ?? '';
+    // A wildcard stands for something: `*.pem` and `.env*` name what `.pem` and `.env` do.
+    return name !== '' && [name.replace(/[*?]/g, ''), name.replace(/[*?]/g, 'x')].some((candidate) => isSensitiveFileName(candidate));
+  });
+}
 
 /**
  * A read-only command that provably stays in its working folder. Only such a command may run on a
