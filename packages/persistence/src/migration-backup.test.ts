@@ -184,4 +184,17 @@ describe.each(['better-sqlite3', 'node-sqlite'] as const)('migrateWithBackup (%s
       driver.close();
     }
   });
+
+  it('copies before any later migration, without it being listed anywhere', async () => {
+    const driver = await createSqlDriver({ path, backend });
+    const future = [...CORE_MIGRATIONS, { id: '0900_future', sql: 'CREATE TABLE future (id TEXT)' }];
+    try {
+      migrate(driver);
+      const result = await migrateWithBackup(driver, path, backend, future);
+      expect(result).toEqual({ applied: ['0900_future'], backupPath: `${path}.pre-0900` });
+      expect(await migrateWithBackup(driver, path, backend, future)).toEqual({ applied: [], backupPath: null });
+    } finally {
+      driver.close();
+    }
+  });
 });

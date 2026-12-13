@@ -1,14 +1,8 @@
 import { existsSync, renameSync, rmSync } from 'node:fs';
 import type { SqlDriver } from './driver';
 import { createSqlDriver } from './factory';
-import { CORE_MIGRATIONS } from './migrations';
+import { CORE_MIGRATIONS, type SqlMigration } from './migrations';
 import { migrate } from './migrator';
-
-/**
- * Migrations that must not run without a verified copy of the profile. The copy is named after the
- * first one pending: `.pre-0013` from R3, `.pre-0014` from a profile left in the middle of R3.1.
- */
-const BACKUP_BEFORE = ['0013_r3_1_run_continuity', '0014_r3_1_call_access', '0015_r3_1_provenance'] as const;
 
 export interface BackedUpMigrationResult {
   readonly applied: readonly string[];
@@ -78,21 +72,24 @@ async function copyDatabase(
 }
 
 /**
- * Migrates an on-disk profile. An existing installation is copied first and, if the copy cannot be
- * made and verified, nothing is migrated (MODELO-DATOS §4, R3.1-DISENO §0 bis D). A new profile
- * has nothing to lose and gets no copy. Recovery is manual: close the app and put the copy back in
- * place of the database, which discards everything written afterwards.
+ * Migrates an on-disk profile. An existing installation with anything pending is copied first and,
+ * if the copy cannot be made and verified, nothing is migrated. No list of migrations to keep: every
+ * later one is covered by being pending. A new profile has nothing to lose and gets no copy, and
+ * neither does a start with nothing to apply. The copy is named after the first one pending and
+ * holds the database only. Recovery is manual: close the app and put the copy back in place of the
+ * database, which discards everything written afterwards.
  */
 export async function migrateWithBackup(
   driver: SqlDriver,
   path: string,
   backend: SqlDriver['backend'] = driver.backend,
+  migrations: readonly SqlMigration[] = CORE_MIGRATIONS,
 ): Promise<BackedUpMigrationResult> {
   const applied = appliedMigrations(driver);
-  const pending = BACKUP_BEFORE.find((id) => !applied.has(id) && CORE_MIGRATIONS.some((migration) => migration.id === id));
+  const pending = migrations.find((migration) => !applied.has(migration.id));
   const backupPath =
     applied.size > 0 && pending !== undefined
-      ? await copyDatabase(driver, path, `.pre-${pending.slice(0, 4)}`, backend)
+      ? await copyDatabase(driver, path, `.pre-${pending.id.slice(0, 4)}`, backend)
       : null;
-  return { applied: migrate(driver).applied, backupPath };
+  return { applied: migrate(driver, migrations).applied, backupPath };
 }
