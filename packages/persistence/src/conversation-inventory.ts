@@ -35,8 +35,7 @@ export const CONVERSATION_INVENTORY: Readonly<Record<string, InventoryEntry>> = 
   tool_calls: entry(
     'empty-columns',
     'input_summary view_json result_text provider_call_id',
-    'id run_id thread_id tool_name tool_version trust_level effects_json status error_code approval_id operation_digest checkpoint_id call_key access_json',
-  ),
+    'id run_id thread_id tool_name tool_version trust_level effects_json status error_code approval_id operation_digest checkpoint_id call_key access_json plan_id plan_task'),
   approvals: entry(
     'empty-columns',
     'view_json rule_pattern_json',
@@ -46,6 +45,8 @@ export const CONVERSATION_INVENTORY: Readonly<Record<string, InventoryEntry>> = 
   run_entries: entry('delete-rows', 'content_json', 'id run_id thread_id kind tool_call_id'),
   compactions: entry('delete-rows', 'summary_json', 'id thread_id covers_from_message_id covers_to_message_id model_ref_json superseded_by covers_run_id scope_json'),
   thread_plans: entry('delete-rows', 'tasks', 'thread_id updated_at origins_json'),
+  plans: entry('delete-rows', '', 'id thread_id state anchor_run_id last_run_id origin_plan_id'),
+  plan_events: entry('delete-rows', 'change_json', 'plan_id thread_id run_id tool_call_id origin_json'),
   // Saved on purpose: kept as an independent item, without its link to the conversation.
   artifacts: entry('by-choice', '', 'id thread_id project_id title kind content created_at updated_at'),
   // The user chooses; the files are copies of theirs.

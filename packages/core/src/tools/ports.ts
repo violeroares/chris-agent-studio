@@ -50,6 +50,9 @@ export interface ToolCallStorePort {
       readonly resultTruncated?: boolean;
       readonly errorCode?: ToolErrorCode | null;
       readonly approvalId?: string | null;
+      /** The plan task in progress when the operation started. */
+      readonly planId?: string;
+      readonly planTask?: string;
       readonly operationDigest?: string | null;
       readonly checkpointId?: string | null;
       readonly endedAt?: number | null;

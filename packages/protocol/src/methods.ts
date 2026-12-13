@@ -75,7 +75,7 @@ import {
   artifactsPinParamsSchema,
   artifactsSaveParamsSchema,
 } from './artifacts';
-import { PLAN_GET_METHOD, planGetParamsSchema } from './plan';
+import { PLAN_LIST_METHOD, planListParamsSchema } from './plan';
 import {
   PROFILE_GET_METHOD,
   PROFILE_PICK_AVATAR_METHOD,
@@ -431,7 +431,7 @@ export {
 };
 
 export const METHOD_PARAMS_SCHEMAS = {
-  [PLAN_GET_METHOD]: planGetParamsSchema,
+  [PLAN_LIST_METHOD]: planListParamsSchema,
   [ARTIFACTS_LIST_METHOD]: artifactsListParamsSchema,
   [ARTIFACTS_GET_METHOD]: artifactIdParamsSchema,
   [ARTIFACTS_SAVE_METHOD]: artifactsSaveParamsSchema,

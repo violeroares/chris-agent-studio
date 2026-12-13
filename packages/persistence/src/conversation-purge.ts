@@ -45,7 +45,7 @@ export const SCRUBBED_TABLES = [
 ] as const;
 
 /** Tables whose rows are only content: they go. */
-export const DELETED_TABLES = ['run_entries', 'compactions', 'thread_plans'] as const;
+export const DELETED_TABLES = ['run_entries', 'compactions', 'thread_plans', 'plan_events', 'plans'] as const;
 
 export interface PurgeChoices {
   /** Memory the user approved from this conversation. What was only suggested always goes. */

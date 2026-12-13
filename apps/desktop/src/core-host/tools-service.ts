@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { rm } from 'node:fs/promises';
-import { ToolHost, effectivePermissions, wideningChanges, type CheckpointPort, type ToolScope, type ToolScopePort, type LoggerPort, type ClockPort, type StudioEventBus } from '@cas/core';
+import { PlanService, ToolHost, effectivePermissions, wideningChanges, type CheckpointPort, type ToolScope, type ToolScopePort, type LoggerPort, type ClockPort, type StudioEventBus } from '@cas/core';
 import {
   APPROVALS_DECIDE_METHOD,
   APPROVALS_LIST_METHOD,
@@ -21,7 +21,7 @@ import {
   type PermissionScope,
   PERMISSIONS_REVOKE_METHOD,
   PROJECTS_SET_FOLDER_ACCESS_METHOD,
-  PLAN_GET_METHOD,
+  PLAN_LIST_METHOD,
   ARTIFACTS_GET_METHOD,
   ARTIFACTS_LIST_METHOD,
   ARTIFACTS_PIN_METHOD,
@@ -30,7 +30,7 @@ import {
   artifactIdParamsSchema,
   artifactsPinParamsSchema,
   artifactsSaveParamsSchema,
-  planGetParamsSchema,
+  planListParamsSchema,
   TOOLS_LIST_METHOD,
   TOOLS_STATUS_METHOD,
   TOOL_CALLS_LIST_METHOD,
@@ -110,7 +110,7 @@ export function createToolsService(options: ToolsServiceOptions) {
   const toolCalls = new ToolCallRepository(driver);
   const approvals = new ApprovalRepository(driver);
   const journal = new JournalRepository(driver);
-  const plans = new PlanRepository(driver);
+  const plans = new PlanService(new PlanRepository(driver), { now: () => Date.now() }, () => newEntityId('pln'));
   const artifacts = new ArtifactRepository(driver);
   const found = (id: string) => {
     const entry = artifacts.get(id);
@@ -300,10 +300,8 @@ export function createToolsService(options: ToolsServiceOptions) {
 
   function handlers(): Record<string, RequestHandler> {
     return {
-      // The user sees the whole plan: they already saw it. Its provenance stays in the host.
-      [PLAN_GET_METHOD]: (params) => ({
-        tasks: plans.get(planGetParamsSchema.parse(params).threadId).map(({ title, status }) => ({ title, status })),
-      }),
+      // The user sees every plan whole; where each text was written stays in the host.
+      [PLAN_LIST_METHOD]: (params) => ({ plans: plans.list(planListParamsSchema.parse(params).threadId) }),
       [ARTIFACTS_LIST_METHOD]: () => ({ artifacts: artifacts.list() }),
       [ARTIFACTS_GET_METHOD]: (params) => found(artifactIdParamsSchema.parse(params).id),
       [ARTIFACTS_SAVE_METHOD]: (params) => {

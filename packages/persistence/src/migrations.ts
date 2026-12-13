@@ -8,7 +8,7 @@ export interface SqlMigration {
  * Triggers for 0023. Rows that stay are emptied as they are written (recursive triggers are off, so
  * emptying does not fire them again); rows that are only content are not taken at all.
  */
-function deletedConversationGuard(): string {
+function deletedConversationGuard(deletedTables: readonly string[]): string {
   const deleted = (thread: string) => `EXISTS (SELECT 1 FROM threads WHERE id = ${thread} AND deleted_at IS NOT NULL)`;
   const scrubbed = SCRUBBED_TABLES.flatMap(({ table, columns, set, owner }) =>
     ['INSERT', `UPDATE OF ${columns.join(', ')}`].map(
@@ -16,7 +16,7 @@ function deletedConversationGuard(): string {
 WHEN ${deleted(owner('NEW.'))} BEGIN UPDATE ${table} SET ${set} WHERE rowid = NEW.rowid; END;`,
     ),
   );
-  const refused = DELETED_TABLES.map(
+  const refused = deletedTables.map(
     (table) => `CREATE TRIGGER guard_${table} BEFORE INSERT ON ${table}
 WHEN ${deleted('NEW.thread_id')} BEGIN SELECT RAISE(IGNORE); END;`,
   );
@@ -25,6 +25,78 @@ WHEN NEW.deleted_at IS NOT NULL BEGIN UPDATE threads SET title = '', objective =
   const checkpoints = `CREATE TRIGGER guard_checkpoints AFTER INSERT ON checkpoints
 WHEN ${deleted('NEW.thread_id')} BEGIN UPDATE checkpoints SET thread_id = NULL, run_id = NULL WHERE rowid = NEW.rowid; END;`;
   return [...scrubbed, ...refused, title, checkpoints].join('\n');
+}
+
+function workPlans(): string {
+  const deleted = `EXISTS (SELECT 1 FROM threads WHERE id = NEW.thread_id AND deleted_at IS NOT NULL)`;
+  const guards = ['plans', 'plan_events']
+    .map((table) => `CREATE TRIGGER guard_${table} BEFORE INSERT ON ${table}\nWHEN ${deleted} BEGIN SELECT RAISE(IGNORE); END;`)
+    .join('\n');
+  // One row per task of a list that can be read; `n` is its position and `total` how many there are.
+  const tasks = `FROM plans p JOIN thread_plans old ON old.thread_id = p.thread_id, json_each(old.tasks) task`;
+  const total = `json_array_length(old.tasks)`;
+  const origin = (index: string) => `CASE WHEN json_valid(old.origins_json) THEN old.origins_json ->> ('$[' || ${index} || ']') END`;
+  const status = (row: string) => `json_extract(${row}.value, '$.status')`;
+  const lastCall = (column: string) => `(SELECT ${column} FROM tool_calls c WHERE c.thread_id = old.thread_id
+    AND c.tool_name = 'plan.update' AND c.status = 'succeeded' ORDER BY c.started_at DESC, c.seq DESC LIMIT 1)`;
+  const event = (seq: string, change: string, from: string, index: string, where = '') => `INSERT INTO plan_events (plan_id, thread_id, seq, run_id, tool_call_id, change_json, origin_json, at)
+SELECT p.id, p.thread_id, ${seq}, p.anchor_run_id, NULL, ${change}, ${origin(index)}, p.updated_at
+${from}${where};`;
+  const header = `FROM plans p JOIN thread_plans old ON old.thread_id = p.thread_id`;
+  return `CREATE TABLE plans (
+  id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL,
+  number INTEGER NOT NULL,
+  state TEXT NOT NULL,
+  anchor_run_id TEXT NULL,
+  anchor_offset INTEGER NULL,
+  last_run_id TEXT NULL,
+  origin_plan_id TEXT NULL,
+  version INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE (thread_id, number)
+);
+CREATE UNIQUE INDEX idx_plans_active ON plans (thread_id) WHERE state = 'active';
+CREATE TABLE plan_events (
+  plan_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  run_id TEXT NULL,
+  tool_call_id TEXT NULL,
+  change_json TEXT NOT NULL,
+  origin_json TEXT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (plan_id, seq)
+);
+CREATE INDEX idx_plan_events_thread ON plan_events (thread_id);
+ALTER TABLE tool_calls ADD COLUMN plan_id TEXT NULL;
+ALTER TABLE tool_calls ADD COLUMN plan_task TEXT NULL;
+CREATE INDEX idx_tool_calls_plan ON tool_calls (plan_id) WHERE plan_id IS NOT NULL;
+INSERT INTO plans (id, thread_id, number, state, anchor_run_id, anchor_offset, last_run_id, origin_plan_id, version, created_at, updated_at)
+SELECT 'pln_' || substr(hex(randomblob(16)), 1, 26), old.thread_id, 1,
+  CASE WHEN EXISTS (SELECT 1 FROM json_each(old.tasks) task WHERE ${status('task')} <> 'completed') THEN 'active' ELSE 'closed' END,
+  ${lastCall('c.run_id')}, ${lastCall('c.text_offset')}, ${lastCall('c.run_id')}, NULL, 1,
+  coalesce(CAST(strftime('%s', old.updated_at) AS INTEGER), 0) * 1000, coalesce(CAST(strftime('%s', old.updated_at) AS INTEGER), 0) * 1000
+FROM thread_plans old JOIN threads t ON t.id = old.thread_id AND t.deleted_at IS NULL
+WHERE CASE WHEN json_valid(old.tasks) THEN json_array_length(old.tasks) > 0 ELSE 0 END;
+${event('1', `json_object('kind', 'created', 'title', '')`, header, '0')}
+${event('2 + task.key', `json_object('kind', 'task_added', 'task', 't' || (task.key + 1), 'parent', NULL, 'title', json_extract(task.value, '$.title'), 'before', NULL)`, tasks, 'task.key')}
+${event(
+    `1 + ${total} + (SELECT count(*) FROM json_each(old.tasks) earlier WHERE earlier.key <= task.key AND ${status('earlier')} <> 'pending')`,
+    `json_object('kind', 'status', 'task', 't' || (task.key + 1), 'from', 'pending', 'to', ${status('task')})`,
+    tasks,
+    'task.key',
+    ` WHERE ${status('task')} <> 'pending'`,
+  )}
+${event(
+    `2 + ${total} + (SELECT count(*) FROM json_each(old.tasks) other WHERE ${status('other')} <> 'pending')`,
+    `json_object('kind', 'state', 'state', 'closed')`,
+    header,
+    '0',
+    ` WHERE p.state = 'closed'`,
+  )}
+${guards}`;
 }
 
 /**
@@ -516,7 +588,8 @@ CREATE INDEX idx_artifacts_thread ON artifacts (thread_id);`,
   {
     // E11.1a (H-03): whoever writes afterwards, a deleted conversation takes no content.
     id: '0023_deleted_conversation_guard',
-    sql: deletedConversationGuard(),
+    // The tables that existed then; later ones bring their own trigger.
+    sql: deletedConversationGuard(DELETED_TABLES.filter((table) => table !== 'plans' && table !== 'plan_events')),
   },
   {
     // E11.1a: a saved artifact keeps its project on its own, and a rejection remembers where it came
@@ -541,5 +614,11 @@ WHEN NEW.source = 'agent' AND EXISTS (SELECT 1 FROM threads WHERE id = NEW.sourc
     id: '0026_purged_conversations',
     sql: `ALTER TABLE threads ADD COLUMN purged_at INTEGER NULL;
 CREATE TABLE profile_keys (name TEXT PRIMARY KEY, value TEXT NOT NULL);`,
+  },
+  {
+    // E11.1b (ADR-092): work plans as a header and the events that make them. The lists of 0020 are
+    // copied over (not those of deleted conversations) and their table is kept.
+    id: '0027_work_plans',
+    sql: workPlans(),
   },
 ];

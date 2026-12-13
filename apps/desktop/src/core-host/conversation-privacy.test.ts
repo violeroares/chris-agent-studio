@@ -1,3 +1,4 @@
+import type { PlanDTO } from '@cas/protocol';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -25,7 +26,7 @@ async function deletedConversation() {
   const ctx = await setup({
     script: [
       () => useTool('c1', 'fs__read_file', { path: 'secreto.txt' }),
-      () => useTool('c2', 'plan__update', { tasks: [{ title: 'MARK_PLAN', status: 'in_progress' }] }),
+      () => useTool('c2', 'plan__create', { replaces: 0, title: 'MARK_PLAN', tasks: [{ title: 'MARK_PLAN' }] }),
       () => say('MARK_ANSWER'),
     ],
   });
@@ -69,6 +70,8 @@ describe('after a conversation is deleted (E11.1a)', () => {
     q("UPDATE runs SET attempts_json = 'MARK_LATE', error_json = '{\"code\":\"INTERNAL\",\"message\":\"MARK_LATE\"}' WHERE id = ?", run);
     q("INSERT INTO run_entries (id, run_id, thread_id, seq, kind, turn, content_json, created_at) VALUES ('ent_late', ?, ?, 99, 'assistant', 9, 'MARK_LATE', 1)", run, thread.id);
     q("INSERT INTO thread_plans (thread_id, tasks, updated_at) VALUES (?, 'MARK_LATE', 'x')", thread.id);
+    q("INSERT INTO plans (id, thread_id, number, state, version, created_at, updated_at) VALUES ('pln_late', ?, 9, 'active', 1, 1, 1)", thread.id);
+    q("INSERT INTO plan_events (plan_id, thread_id, seq, change_json, at) VALUES ('pln_late', ?, 1, 'MARK_LATE', 1)", thread.id);
     q("INSERT INTO operation_journal (id, run_id, tool_call_id, tool_name, summary, operation_digest, phase, idempotent, trust_level, canonical_json, at) VALUES ('jrn_01ARZ3NDEKTSV4RRFFQ69G5FAV', ?, 'tcl_01ARZ3NDEKTSV4RRFFQ69G5FAV', 'fs.write_file', 'MARK_LATE', ?, 'intent', 0, 'N1', 'MARK_LATE', 1)", run, 'a'.repeat(64));
     expect(placesHolding(ctx, 'MARK_LATE')).toEqual([]);
     // An operation nobody can vouch for stays in view (R3.1), without what described it (D12).
@@ -153,32 +156,15 @@ describe('what was saved or learned from a deleted conversation (E11.1a)', () =>
 });
 
 describe('the work plan and the scope of a conversation (E11.1a)', () => {
-  it('does not give a title written in one project to the model in another', async () => {
-    const ctx = await setup({
-      script: [
-        () => useTool('c1', 'plan__update', { tasks: [{ title: 'MARK_PLAN', status: 'in_progress' }] }),
-        () => say('ok'),
-        () => useTool('c2', 'plan__update', {}),
-        () => say('ok'),
-      ],
-    });
-    const { thread } = await ctx.project(tempDir(), 'read');
-    await ctx.runUntilSettled(thread.id, 'planifica');
-    const other = await ctx.project(tempDir(), 'read');
-    await ctx.call('threads.assign', { threadId: thread.id, projectId: other.project.id });
-    await ctx.runUntilSettled(thread.id, 'sigue');
-    expect(JSON.stringify(ctx.requests.slice(2))).not.toContain('MARK_PLAN');
-  });
+  const create = (id: string, title: string, replaces = 0) => () =>
+    useTool(id, 'plan__create', { replaces, title, tasks: [{ title: `${title} tarea` }] });
+  const update = (id: string) => () => useTool(id, 'plan__update', { plan: 1, v: 1, changes: [{ task: 't1', status: 'completed' }] });
+  const read = (id: string) => () => useTool(id, 'plan__get', {});
+  const ui = async (ctx: Ctx, threadId: string) => (await ctx.call<{ plans: PlanDTO[] }>('plan.list', { threadId })).plans;
+  const results = (ctx: Ctx) => JSON.stringify(ctx.requests.at(-1)!.messages.filter((message) => message.role === 'tool').at(-1));
 
-  const writePlan = (id: string, tasks: { title: string; status: string }[]) => () => useTool(id, 'plan__update', { tasks });
-  const readPlan = (id: string) => () => useTool(id, 'plan__update', {});
-  const ui = async (ctx: Ctx, threadId: string) => (await ctx.call<{ tasks: unknown[] }>('plan.get', { threadId })).tasks;
-  const last = (ctx: Ctx) => JSON.stringify(ctx.requests.at(-1));
-
-  async function movedAway(after: ReturnType<typeof writePlan>[]) {
-    const ctx = await setup({
-      script: [writePlan('c1', [{ title: 'MARK_PLAN', status: 'in_progress' }]), () => say('ok'), ...after, () => say('ok')],
-    });
+  async function movedAway(after: ReturnType<typeof create>[]) {
+    const ctx = await setup({ script: [create('c1', 'MARK_PLAN'), () => say('ok'), ...after, () => say('ok')] });
     const home = await ctx.project(tempDir(), 'read');
     await ctx.runUntilSettled(home.thread.id, 'planifica');
     const other = await ctx.project(tempDir(), 'read');
@@ -186,63 +172,71 @@ describe('the work plan and the scope of a conversation (E11.1a)', () => {
     return { ctx, home, other, threadId: home.thread.id };
   }
 
-  it('refuses to change a plan it may not show, and keeps it for the user', async () => {
-    const { ctx, threadId } = await movedAway([writePlan('c2', [{ title: 'otro', status: 'pending' }])]);
+  it('does not give a plan written in one project to the model in another', async () => {
+    const { ctx, threadId } = await movedAway([read('c2')]);
     await ctx.runUntilSettled(threadId, 'sigue');
-    expect((await ctx.toolCalls(threadId)).at(-1)).toMatchObject({ status: 'failed', errorCode: 'ACCESS_NOT_GRANTED' });
-    expect(await ui(ctx, threadId)).toEqual([{ title: 'MARK_PLAN', status: 'in_progress' }]);
-    expect(last(ctx)).not.toContain('MARK_PLAN');
-    // Nothing about its size either.
-    expect(last(ctx)).not.toContain('unfinished task');
+    expect(results(ctx)).toContain('There is no plan here.');
+    expect(JSON.stringify(ctx.requests.slice(2))).not.toContain('MARK_PLAN');
+  });
+
+  it('refuses to change a plan it may not show, and keeps it for the user', async () => {
+    const { ctx, threadId } = await movedAway([update('c2')]);
+    await ctx.runUntilSettled(threadId, 'sigue');
+    expect((await ctx.toolCalls(threadId)).at(-1)).toMatchObject({ status: 'failed' });
+    // Nothing about its texts, keys or size.
+    expect(results(ctx)).toContain('There is no plan 1 here.');
+    expect(await ui(ctx, threadId)).toMatchObject([{ version: 1, state: 'active', tasks: [{ title: 'MARK_PLAN tarea', status: 'pending' }] }]);
+  });
+
+  it('lets the new scope start its own plan, keeping the earlier one as history', async () => {
+    const { ctx, threadId } = await movedAway([create('c2', 'nuevo')]);
+    await ctx.runUntilSettled(threadId, 'sigue');
+    expect(await ui(ctx, threadId)).toMatchObject([{ state: 'superseded', title: 'MARK_PLAN' }, { number: 2, state: 'active', title: 'nuevo' }]);
   });
 
   it('gives the plan back where it was written', async () => {
-    const { ctx, home, threadId } = await movedAway([readPlan('c2')]);
+    const { ctx, home, threadId } = await movedAway([read('c2')]);
     await ctx.call('threads.assign', { threadId, projectId: home.project.id });
     await ctx.runUntilSettled(threadId, 'sigue');
-    expect(last(ctx)).toContain('MARK_PLAN');
+    expect(results(ctx)).toContain('MARK_PLAN tarea');
   });
 
   it('withholds it once one of the folders it was written with is revoked', async () => {
-    const ctx = await setup({
-      script: [writePlan('c1', [{ title: 'MARK_PLAN', status: 'pending' }]), () => say('ok'), readPlan('c2'), () => say('ok')],
-    });
+    const ctx = await setup({ script: [create('c1', 'MARK_PLAN'), () => say('ok'), read('c2'), () => say('ok')] });
     const home = await ctx.project(tempDir(), 'read');
     const withBoth = await ctx.addFolder(home.project.id, tempDir());
     await ctx.runUntilSettled(home.thread.id, 'planifica');
     await ctx.call('projects.removeFolder', { projectId: home.project.id, folderId: withBoth.folders[1]!.id });
     await ctx.runUntilSettled(home.thread.id, 'sigue');
-    expect(last(ctx)).not.toContain('MARK_PLAN');
-    expect((await ctx.toolCalls(home.thread.id)).at(-1)?.errorCode).toBe('ACCESS_NOT_GRANTED');
+    expect(results(ctx)).not.toContain('MARK_PLAN');
+    expect(results(ctx)).toContain('There is no plan here.');
   });
 
   it('treats a plan with no record of where it was written as not granted', async () => {
-    const ctx = await setup({ script: [readPlan('c1'), () => say('ok')] });
+    const ctx = await setup({ script: [read('c1'), () => say('ok')] });
     const { thread } = await ctx.project(tempDir(), 'read');
-    ctx.driver.run('INSERT INTO thread_plans (thread_id, tasks, updated_at) VALUES (?, ?, ?)', [
+    ctx.driver.run(
+      "INSERT INTO plans (id, thread_id, number, state, version, created_at, updated_at) VALUES ('pln_01ARZ3NDEKTSV4RRFFQ69G5FAV', ?, 1, 'active', 1, 1, 1)",
+      [thread.id],
+    );
+    ctx.driver.run("INSERT INTO plan_events (plan_id, thread_id, seq, change_json, at) VALUES ('pln_01ARZ3NDEKTSV4RRFFQ69G5FAV', ?, 1, ?, 1)", [
       thread.id,
-      JSON.stringify([{ title: 'MARK_PLAN', status: 'pending' }]),
-      '2026-01-01T00:00:00.000Z',
+      JSON.stringify({ kind: 'created', title: 'MARK_PLAN' }),
     ]);
     await ctx.runUntilSettled(thread.id, 'sigue');
     expect(JSON.stringify(ctx.requests)).not.toContain('MARK_PLAN');
   });
 
   it('keeps where a title was written when only its status changes', async () => {
-    const ctx = await setup({
-      script: [
-        writePlan('c1', [{ title: 'MARK_PLAN', status: 'pending' }]),
-        () => say('ok'),
-        writePlan('c2', [{ title: 'MARK_PLAN', status: 'completed' }]),
-        () => say('ok'),
-      ],
-    });
+    const ctx = await setup({ script: [create('c1', 'MARK_PLAN'), () => say('ok'), update('c2'), () => say('ok')] });
     const home = await ctx.project(tempDir(), 'read');
-    const folders = () => ctx.driver.get<{ origins_json: string }>('SELECT origins_json FROM thread_plans')!.origins_json;
+    const written = () =>
+      ctx.driver.all<{ origin_json: string }>("SELECT origin_json FROM plan_events WHERE change_json LIKE '%MARK_PLAN tarea%'");
     await ctx.runUntilSettled(home.thread.id, 'planifica');
-    const first = folders();
+    const first = written();
     await ctx.addFolder(home.project.id, tempDir());
     await ctx.runUntilSettled(home.thread.id, 'termina');
-    expect(folders()).toBe(first);
+    expect(written()).toEqual(first);
+    expect((await ui(ctx, home.thread.id))[0]).toMatchObject({ version: 2, tasks: [{ status: 'completed' }] });
   });
 });

@@ -1,13 +1,9 @@
 import {
   ARTIFACT_TOOL,
   artifactToolInputSchema,
-  PLAN_TOOL,
-  planToolInputSchema,
   type ArtifactInput,
-  type PlanTask,
   type TranscriptScope,
 } from '@cas/protocol';
-import { scopeAllows } from '../context/history';
 import {
   DomainError,
   fromWireToolName,
@@ -40,6 +36,8 @@ import type {
   ToolScope,
   ToolScopePort,
 } from './ports';
+import type { PlanService } from '../plan/plan-service';
+import { PLAN_TOOL_LIST, invalidArguments, type PlanTool } from './plan-tools';
 import { buildToolsPreamble, frameToolResult, newBoundaryToken } from './result-framing';
 
 export const APPROVAL_TTL_MS = 10 * 60 * 1000;
@@ -61,8 +59,8 @@ export interface ToolHostOptions {
   readonly logger?: LoggerPort;
   readonly clock?: ClockPort;
   readonly approvalTtlMs?: number;
-  /** Where the agent's work plan lives; without it the plan tool is not offered. */
-  readonly plans?: PlanStorePort;
+  /** The agent's work plans; without it the plan tools are not offered. */
+  readonly plans?: PlanService;
   /** Where saved results go; without it the artifact tool is not offered. */
   readonly artifacts?: ArtifactSinkPort;
   /** Makes an outcome, its audit row and its transcript entry commit together. */
@@ -114,6 +112,7 @@ interface Extra {
   readonly access?: { readonly folderIds: readonly string[]; readonly toolGroups: readonly string[] };
   readonly view?: ToolCallDTO['view'];
   readonly checkpointId?: string | null;
+  readonly replayable?: boolean;
   /** Journal outcome recorded together with the call's final state. */
   readonly journal?: 'succeeded' | 'failed' | 'unknown';
 }
@@ -170,19 +169,6 @@ function toInfo(tool: ToolDefinition): ToolInfo {
   };
 }
 
-/** A task and the scope its title was written under; null when that was never recorded. */
-export interface StoredPlanTask extends PlanTask {
-  readonly origin: TranscriptScope | null;
-}
-
-export interface PlanStorePort {
-  get(threadId: string): StoredPlanTask[];
-  set(threadId: string, tasks: readonly StoredPlanTask[]): void;
-}
-
-const PLAN_WITHHELD =
-  'The work plan of this conversation was written under a different scope: it cannot be read or changed here.';
-
 function transcriptScope(scope: ToolScope): TranscriptScope {
   return {
     projectId: scope.projectId,
@@ -192,29 +178,12 @@ function transcriptScope(scope: ToolScope): TranscriptScope {
   };
 }
 
-/** All or nothing: one list cannot be shown in part and then rewritten whole. */
-function planAllowed(tasks: readonly StoredPlanTask[], scope: ToolScope): boolean {
-  const current = transcriptScope(scope);
-  return tasks.every((task) => task.origin !== null && scopeAllows(task.origin, current));
-}
-
-/** Everything the given plan texts depend on, for whatever later repeats them. */
-function planAccess(tasks: readonly StoredPlanTask[]): { folderIds: string[]; toolGroups: string[] } {
-  return {
-    folderIds: [...new Set(tasks.flatMap((task) => task.origin?.folderIds ?? []))],
-    toolGroups: [...new Set(tasks.flatMap((task) => task.origin?.toolGroups ?? []))],
-  };
-}
-
 export interface ArtifactSinkPort {
   save(threadId: string, input: ArtifactInput): void;
 }
 
 const ARTIFACT_DESCRIPTION =
   'Save a finished result the user asked to keep (a report, a script, a dataset) to their artifacts library. It does not write any file. Saving again with the same title replaces it.';
-
-const PLAN_DESCRIPTION =
-  'Keep the work plan of this conversation for tasks with several steps. Send the whole list each time; with no arguments it returns the current one. Mark a task completed only once it is done, and blocked when you cannot continue it.';
 
 /**
  * The tool host: the single path a model's request takes to become a real
@@ -242,7 +211,7 @@ export class ToolHost {
   private readonly clock: ClockPort;
   private readonly ttlMs: number;
   private readonly uow: UnitOfWorkPort;
-  private readonly plans: PlanStorePort | null;
+  private readonly plans: PlanService | null;
   private readonly artifacts: ArtifactSinkPort | null;
   private readonly waiters = new Map<string, Waiter>();
   readonly rules: PermissionRules;
@@ -277,7 +246,7 @@ export class ToolHost {
   }
 
   /** The specs and system preamble for a thread, from its current scope. */
-  offer(scope: ToolScope, threadId?: string): OfferedTools | null {
+  offer(scope: ToolScope): OfferedTools | null {
     if (scope.folders.length === 0) {
       return null;
     }
@@ -291,14 +260,11 @@ export class ToolHost {
     if (specs.length === 0) {
       return null;
     }
-    let preamble = buildToolsPreamble(scope.folders, scope.policy);
+    const preamble = buildToolsPreamble(scope.folders, scope.policy);
     if (this.plans !== null) {
-      specs.push({ name: toWireToolName(PLAN_TOOL), description: PLAN_DESCRIPTION, inputSchema: toolJsonSchema(planToolInputSchema) });
-      const stored = threadId === undefined ? [] : this.plans.get(threadId);
-      // Not even how many there are when the plan belongs to another scope.
-      const open = planAllowed(stored, scope) ? stored.filter((task) => task.status !== 'completed').length : 0;
-      // Only a count: the titles are the model's own words and do not belong in the instructions.
-      if (open > 0) preamble += `\nA work plan with ${String(open)} unfinished task(s) exists; call ${toWireToolName(PLAN_TOOL)} with no arguments to read it.`;
+      specs.push(
+        ...PLAN_TOOL_LIST.map((tool) => ({ name: toWireToolName(tool.name), description: tool.description, inputSchema: toolJsonSchema(tool.inputSchema) })),
+      );
     }
     if (this.artifacts !== null) {
       specs.push({ name: toWireToolName(ARTIFACT_TOOL), description: ARTIFACT_DESCRIPTION, inputSchema: toolJsonSchema(artifactToolInputSchema) });
@@ -418,7 +384,7 @@ export class ToolHost {
         ...(several.length === 0 ? {} : { folderIds: several }),
         ...(extra.access === undefined ? {} : { folderIds: extra.access.folderIds, toolGroups: extra.access.toolGroups }),
         ...((folder === undefined && from === undefined) || group === undefined ? {} : { toolGroup: group }),
-        ...(status === 'succeeded' && from?.read === true ? { replayable: true } : {}),
+        ...((status === 'succeeded' && from?.read === true) || extra.replayable === true ? { replayable: true } : {}),
       };
       const row = persisting(() =>
         this.uow.transaction(() => {
@@ -439,6 +405,44 @@ export class ToolHost {
       this.publish(row);
       return result;
     };
+  }
+
+  /** An operation run while one task is in progress is what the app saw done for it. */
+  private attributeToTask(threadId: string, toolCallId: string): void {
+    const active = this.plans?.activeTask(threadId) ?? null;
+    if (active !== null) this.update(toolCallId, { planId: active.planId, planTask: active.task });
+  }
+
+  private invokePlan(tool: PlanTool, params: InvokeParams, row: ToolCallDTO, parseError: string | null, raw: unknown, finish: Finish): InvokeResult {
+    if (parseError !== null) return finish('failed', 'INVALID_ARGUMENTS', `Invalid arguments: ${parseError}.`, true);
+    const input = tool.inputSchema.safeParse(raw);
+    if (!input.success) return finish('failed', 'INVALID_ARGUMENTS', invalidArguments(input.error), true);
+    const current = transcriptScope(this.scopes.resolve(params.threadId));
+    const result = persisting(() =>
+      tool.run(
+        this.plans!,
+        {
+          threadId: params.threadId,
+          runId: params.runId,
+          toolCallId: row.id,
+          textOffset: row.textOffset ?? null,
+          scope: current,
+          // What the request held, not only what is granted now: a text may repeat any of it.
+          written: {
+            ...current,
+            folderIds: [...(params.access?.folderIds ?? current.folderIds)],
+            toolGroups: [...(params.access?.toolGroups ?? current.toolGroups ?? [])],
+          },
+        },
+        input.data,
+      ),
+    );
+    const outcome = finish(result.ok ? 'succeeded' : 'failed', result.ok ? null : 'INVALID_ARGUMENTS', result.text, !result.ok, {
+      ...(result.access === undefined ? {} : { access: result.access }),
+      replayable: tool.read && result.ok,
+    });
+    for (const plan of result.changed ?? []) this.bus.emit('plan.updated', { threadId: params.threadId, plan });
+    return outcome;
   }
 
   async invoke(params: InvokeParams): Promise<InvokeResult> {
@@ -476,37 +480,10 @@ export class ToolHost {
           }),
     );
 
-    // The plan touches only the app's own state: no folder, no permission to ask.
-    if (name === PLAN_TOOL && this.plans !== null) {
-      const input = parseError === null ? planToolInputSchema.safeParse(raw) : null;
-      if (input === null || !input.success) {
-        return finish('failed', 'INVALID_ARGUMENTS', 'Invalid arguments: send tasks as a list of {title, status}.', true);
-      }
-      const scope = this.scopes.resolve(params.threadId);
-      const before = this.plans.get(params.threadId);
-      if (!planAllowed(before, scope)) return finish('failed', 'ACCESS_NOT_GRANTED', PLAN_WITHHELD, true);
-      if (input.data.tasks !== undefined) {
-        const current = transcriptScope(scope);
-        // What the request held, not only what is granted now: the title may repeat any of it.
-        const written: TranscriptScope = {
-          ...current,
-          folderIds: [...(params.access?.folderIds ?? current.folderIds)],
-          toolGroups: [...(params.access?.toolGroups ?? current.toolGroups ?? [])],
-        };
-        this.plans.set(
-          params.threadId,
-          input.data.tasks.map((task) => ({
-            ...task,
-            // A title that stays keeps where it was written: changing a status does not move it.
-            origin: before.find((known) => known.title === task.title)?.origin ?? written,
-          })),
-        );
-      }
-      const after = this.plans.get(params.threadId);
-      return finish('succeeded', null, JSON.stringify(after.map(({ title, status }) => ({ title, status }))), false, {
-        access: planAccess(after),
-      });
-    }
+    // Plans touch only the app's own state: no folder, no permission to ask.
+    const planTool = this.plans === null ? undefined : PLAN_TOOL_LIST.find((candidate) => candidate.name === name);
+    if (planTool !== undefined) return this.invokePlan(planTool, params, row, parseError, raw, finish);
+    this.attributeToTask(params.threadId, row.id);
     if (name === ARTIFACT_TOOL && this.artifacts !== null) {
       const input = parseError === null ? artifactToolInputSchema.safeParse(raw) : null;
       if (input === null || !input.success) {

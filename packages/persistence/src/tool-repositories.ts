@@ -125,6 +125,9 @@ export interface ToolCallCreateInput {
 }
 
 export interface ToolCallUpdate {
+  /** The plan task in progress when the operation started. */
+  readonly planId?: string;
+  readonly planTask?: string;
   readonly status?: ToolCallStatus;
   readonly view?: OperationView | null;
   readonly resultText?: string | null;
@@ -185,6 +188,8 @@ export class ToolCallRepository {
     if (update.approvalId !== undefined) set('approval_id', update.approvalId);
     if (update.operationDigest !== undefined) set('operation_digest', update.operationDigest);
     if (update.checkpointId !== undefined) set('checkpoint_id', update.checkpointId);
+    if (update.planId !== undefined) set('plan_id', update.planId);
+    if (update.planTask !== undefined) set('plan_task', update.planTask);
     if (update.endedAt !== undefined) set('ended_at', update.endedAt);
     if (sets.length > 0) {
       this.driver.run(`UPDATE tool_calls SET ${sets.join(', ')} WHERE id = ?`, [...params, id]);

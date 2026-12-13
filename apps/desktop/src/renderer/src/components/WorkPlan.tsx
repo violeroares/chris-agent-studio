@@ -1,26 +1,28 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { PLAN_GET_METHOD, planGetResultSchema, type PlanTask } from '@cas/protocol';
+import { PLAN_LIST_METHOD, planListResultSchema, type PlanTaskDTO, type TaskStatus } from '@cas/protocol';
 import type { WorkspaceClient } from './workspace/data';
 import { Icon, type IconName } from './icons';
 
-const ICONS: Record<PlanTask['status'], IconName> = {
+const ICONS: Record<TaskStatus, IconName> = {
   pending: 'clock',
   in_progress: 'pulse',
   completed: 'check',
   blocked: 'shield',
+  failed: 'shield',
+  skipped: 'clock',
 };
 
 /** The agent's work plan as the host holds it: nothing here marks a task done. */
 export function WorkPlan({ client, threadId, version }: { client: WorkspaceClient; threadId: string; version: number }) {
   const { t } = useTranslation();
-  const [state, setState] = useState<{ threadId: string; tasks: PlanTask[] }>({ threadId, tasks: [] });
+  const [state, setState] = useState<{ threadId: string; tasks: PlanTaskDTO[] }>({ threadId, tasks: [] });
   useEffect(() => {
     let current = true;
-    void client.request(PLAN_GET_METHOD, { threadId }).then(
+    void client.request(PLAN_LIST_METHOD, { threadId }).then(
       (raw) => {
-        const parsed = planGetResultSchema.safeParse(raw);
-        if (current && parsed.success) setState({ threadId, tasks: parsed.data.tasks });
+        const parsed = planListResultSchema.safeParse(raw);
+        if (current && parsed.success) setState({ threadId, tasks: parsed.data.plans.find((plan) => plan.state === 'active')?.tasks ?? [] });
       },
       () => undefined,
     );
