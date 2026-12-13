@@ -1,6 +1,11 @@
 /** Texts of tools, permissions and approvals (R3). */
 
 export const TOOLS_ES = {
+  plan_title: 'Tareas {{done}}/{{total}}',
+  plan_pending: 'Pendiente',
+  plan_in_progress: 'En curso',
+  plan_completed: 'Completada',
+  plan_blocked: 'Bloqueada',
   queue_title: 'Mensajes en cola',
   queue_send: 'Enviar ahora',
   queue_edit: 'Editar',
@@ -316,6 +321,11 @@ export const TOOLS_ES = {
 } as const;
 
 export const TOOLS_EN = {
+  plan_title: 'Tasks {{done}}/{{total}}',
+  plan_pending: 'Pending',
+  plan_in_progress: 'In progress',
+  plan_completed: 'Completed',
+  plan_blocked: 'Blocked',
   queue_title: 'Queued messages',
   queue_send: 'Send now',
   queue_edit: 'Edit',

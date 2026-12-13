@@ -460,4 +460,13 @@ CREATE INDEX idx_summarizer_usage_thread ON summarizer_usage (thread_id);`,
 ALTER TABLE threads ADD COLUMN archived_at INTEGER NULL;
 ALTER TABLE threads ADD COLUMN auto_title INTEGER NOT NULL DEFAULT 0;`,
   },
+  {
+    // V2.5 E11: the agent's work plan of each conversation. Additive.
+    id: '0020_thread_plans',
+    sql: `CREATE TABLE thread_plans (
+  thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+  tasks TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);`,
+  },
 ];

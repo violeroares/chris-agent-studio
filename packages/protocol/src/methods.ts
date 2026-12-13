@@ -52,6 +52,7 @@ import {
   threadSummarySchema,
 } from './threads';
 import { healthResultSchema } from './models';
+import { PLAN_GET_METHOD, planGetParamsSchema } from './plan';
 import {
   PROFILE_GET_METHOD,
   PROFILE_PICK_AVATAR_METHOD,
@@ -403,6 +404,7 @@ export {
 };
 
 export const METHOD_PARAMS_SCHEMAS = {
+  [PLAN_GET_METHOD]: planGetParamsSchema,
   [PROFILE_GET_METHOD]: profileGetParamsSchema,
   [PROFILE_SET_METHOD]: profileSetParamsSchema,
   [PROFILE_PICK_AVATAR_METHOD]: profileGetParamsSchema,

@@ -518,7 +518,7 @@ export class RunEngine {
     if (this.tools === null || resolved.supportsTools !== true) {
       return null;
     }
-    return this.tools.offer(this.tools.scopeFor(threadId));
+    return this.tools.offer(this.tools.scopeFor(threadId), threadId);
   }
 
   private currentInput(record: ActiveRunRecord): ContextPlanInput {

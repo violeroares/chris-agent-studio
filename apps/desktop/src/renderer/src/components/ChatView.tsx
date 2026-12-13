@@ -48,6 +48,7 @@ import { ToolCallGroup } from './tools/ToolCallGroup';
 import { timeline } from './tools/timeline';
 import { runStatusLine } from '../run-activity';
 import { RunStatus } from './RunStatus';
+import { WorkPlan } from './WorkPlan';
 import { MessageQueue, useMessageQueue, type QueuedMessage } from './message-queue';
 import { ConversationTools, type ConversationToolsProps } from './WorkspaceControls';
 import { AssignmentPills } from './workspace/composer';
@@ -1651,6 +1652,14 @@ export function ChatView({
                 <span>{t('openProviderSettings')}</span>
               </button>
             </div>
+          )}
+          {client !== null && thread !== null && (
+            <WorkPlan
+              client={client}
+              threadId={thread.id}
+              // Read again whenever an operation appears or ends.
+              version={[...callsByRun.values()].flat().filter((call) => call.status === 'succeeded').length}
+            />
           )}
           <MessageQueue
             items={queuedMessages}

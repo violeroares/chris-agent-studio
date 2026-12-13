@@ -551,3 +551,11 @@ Cada llamada guarda `textOffset`: la longitud de la respuesta cuando el modelo l
 **Decisión.** Contratos `profile.*`; los nombres se guardan en `settings` (`userProfile`). El avatar se elige en un diálogo nativo abierto por `main`, que comprueba tamaño del archivo (≤ 10 MB), firma PNG/JPEG y dimensiones leídas de la cabecera antes de decodificar, recorta al centro y reduce a 256 px; el Core Host guarda solo esa miniatura en `profile/avatar.png` junto a la base, con escritura atómica. El renderer la recibe como data URL. Sin nombre, la interfaz es neutra.
 
 **Consecuencias.** Las instalaciones existentes dejan de saludar como «Chris» hasta que se configure el nombre. No hay WebP (el decodificador de Electron no lo admite) ni onboarding. El perfil no se envía a ningún modelo.
+
+## ADR-089 — Plan de trabajo del agente y cola de mensajes
+
+**Contexto.** E11: tareas visibles que sobrevivan a pausas, reinicios y compactación sin progreso inventado; y mensajes escritos mientras el agente trabaja.
+
+**Decisión.** Herramienta `plan.update` (lista completa; sin argumentos, lee), ofrecida junto a las demás herramientas y sin permiso porque solo escribe estado de la app; tabla `thread_plans` (migración 0020). Solo el agente cambia estados. Las instrucciones de sistema llevan únicamente el número de tareas abiertas, nunca sus títulos (texto del modelo). La cola vive por conversación en el almacenamiento local del renderer (máx. 10). Enter y Ctrl+Enter encolan durante una ejecución; no hay «interrumpir y enviar». Solo una ejecución terminada con éxito y vista en pantalla libera el siguiente mensaje: tras detener, pausar, fallar, reiniciar o mover la conversación de proyecto, se queda hasta que la persona lo envíe.
+
+**Consecuencias.** El plan no existe en conversaciones sin herramientas (modelo sin soporte o proyecto sin carpetas). La cola no se envía sola si la conversación no está abierta.

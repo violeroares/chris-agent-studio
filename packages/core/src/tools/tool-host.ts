@@ -1,3 +1,4 @@
+import { PLAN_TOOL, planToolInputSchema, type PlanTask } from '@cas/protocol';
 import {
   DomainError,
   fromWireToolName,
@@ -51,6 +52,8 @@ export interface ToolHostOptions {
   readonly logger?: LoggerPort;
   readonly clock?: ClockPort;
   readonly approvalTtlMs?: number;
+  /** Where the agent's work plan lives; without it the plan tool is not offered. */
+  readonly plans?: PlanStorePort;
   /** Makes an outcome, its audit row and its transcript entry commit together. */
   readonly uow?: UnitOfWorkPort;
 }
@@ -150,6 +153,14 @@ function toInfo(tool: ToolDefinition): ToolInfo {
   };
 }
 
+export interface PlanStorePort {
+  get(threadId: string): PlanTask[];
+  set(threadId: string, tasks: readonly PlanTask[]): void;
+}
+
+const PLAN_DESCRIPTION =
+  'Keep the work plan of this conversation for tasks with several steps. Send the whole list each time; with no arguments it returns the current one. Mark a task completed only once it is done, and blocked when you cannot continue it.';
+
 /**
  * The tool host: the single path a model's request takes to become a real
  * operation (CONTRATOS §6, SEGURIDAD §5–§10). For each call:
@@ -176,6 +187,7 @@ export class ToolHost {
   private readonly clock: ClockPort;
   private readonly ttlMs: number;
   private readonly uow: UnitOfWorkPort;
+  private readonly plans: PlanStorePort | null;
   private readonly waiters = new Map<string, Waiter>();
   readonly rules: PermissionRules;
 
@@ -195,6 +207,7 @@ export class ToolHost {
     this.ttlMs = options.approvalTtlMs ?? APPROVAL_TTL_MS;
     this.uow = options.uow ?? { transaction: <T>(work: () => T): T => work() };
     this.rules = new PermissionRules(options.ruleStore, this.clock);
+    this.plans = options.plans ?? null;
   }
 
   list(): ToolInfo[] {
@@ -207,7 +220,7 @@ export class ToolHost {
   }
 
   /** The specs and system preamble for a thread, from its current scope. */
-  offer(scope: ToolScope): OfferedTools | null {
+  offer(scope: ToolScope, threadId?: string): OfferedTools | null {
     if (scope.folders.length === 0) {
       return null;
     }
@@ -221,9 +234,16 @@ export class ToolHost {
     if (specs.length === 0) {
       return null;
     }
+    let preamble = buildToolsPreamble(scope.folders, scope.policy);
+    if (this.plans !== null) {
+      specs.push({ name: toWireToolName(PLAN_TOOL), description: PLAN_DESCRIPTION, inputSchema: toolJsonSchema(planToolInputSchema) });
+      const open = threadId === undefined ? 0 : this.plans.get(threadId).filter((task) => task.status !== 'completed').length;
+      // Only a count: the titles are the model's own words and do not belong in the instructions.
+      if (open > 0) preamble += `\nA work plan with ${String(open)} unfinished task(s) exists; call ${toWireToolName(PLAN_TOOL)} with no arguments to read it.`;
+    }
     return {
       specs,
-      preamble: buildToolsPreamble(scope.folders, scope.policy),
+      preamble,
       specTokens: Math.ceil(JSON.stringify(specs).length / 4),
     };
   }
@@ -393,6 +413,15 @@ export class ToolHost {
           }),
     );
 
+    // The plan touches only the app's own state: no folder, no permission to ask.
+    if (name === PLAN_TOOL && this.plans !== null) {
+      const input = parseError === null ? planToolInputSchema.safeParse(raw) : null;
+      if (input === null || !input.success) {
+        return finish('failed', 'INVALID_ARGUMENTS', 'Invalid arguments: send tasks as a list of {title, status}.', true);
+      }
+      if (input.data.tasks !== undefined) this.plans.set(params.threadId, input.data.tasks);
+      return finish('succeeded', null, JSON.stringify(this.plans.get(params.threadId)), false);
+    }
     if (tool === undefined) {
       return finish('failed', 'UNKNOWN_TOOL', `Unknown tool "${name.slice(0, 64)}".`, true);
     }

@@ -19,6 +19,8 @@ import {
   type PermissionScope,
   PERMISSIONS_REVOKE_METHOD,
   PROJECTS_SET_FOLDER_ACCESS_METHOD,
+  PLAN_GET_METHOD,
+  planGetParamsSchema,
   TOOLS_LIST_METHOD,
   TOOLS_STATUS_METHOD,
   TOOL_CALLS_LIST_METHOD,
@@ -47,6 +49,7 @@ import {
   JournalRepository,
   PermissionRuleRepository,
   PermissionSettingsRepository,
+  PlanRepository,
   ProjectRepository,
   ThreadRepository,
   ToolCallRepository,
@@ -94,6 +97,7 @@ export function createToolsService(options: ToolsServiceOptions) {
   const toolCalls = new ToolCallRepository(driver);
   const approvals = new ApprovalRepository(driver);
   const journal = new JournalRepository(driver);
+  const plans = new PlanRepository(driver);
   const ruleRepo = new PermissionRuleRepository(driver);
   const settings = new PermissionSettingsRepository(driver);
   const layersFor = (projectId: string | null, agentId: string | null) => ({
@@ -176,6 +180,7 @@ export function createToolsService(options: ToolsServiceOptions) {
     approvals,
     journal,
     ruleStore: ruleRepo,
+    plans,
     checkpoints: checkpointPort,
     hash: { sha256Hex },
     bus: options.bus,
@@ -258,6 +263,7 @@ export function createToolsService(options: ToolsServiceOptions) {
 
   function handlers(): Record<string, RequestHandler> {
     return {
+      [PLAN_GET_METHOD]: (params) => ({ tasks: plans.get(planGetParamsSchema.parse(params).threadId) }),
       [TOOLS_LIST_METHOD]: () => ({ tools: host.list() }),
       [TOOLS_STATUS_METHOD]: (params) => {
         const input = toolsStatusParamsSchema.parse(params ?? {});
