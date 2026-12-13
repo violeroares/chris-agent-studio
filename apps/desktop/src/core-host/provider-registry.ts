@@ -19,7 +19,7 @@ import {
   type ProviderModel,
 } from '@cas/protocol';
 import type { ModelRepository, ProviderRepository, ProviderSettings } from '@cas/persistence';
-import { AnthropicProvider, OpenAICompatibleProvider, OpenAIProvider, nodeFetch } from '@cas/providers';
+import { AnthropicProvider, OpenAICompatibleProvider, OpenAIProvider, nodeFetch, providerTimeouts } from '@cas/providers';
 import { withRetryAfterSeconds } from './retry-after-fetch';
 
 /**
@@ -42,6 +42,7 @@ export interface ProviderFactoryOptions {
   readonly location: ProviderLocation;
   readonly baseUrl: string;
   readonly apiKey?: string | undefined;
+  readonly responseTimeoutSeconds?: number | undefined;
 }
 
 /**
@@ -77,6 +78,7 @@ const IMPLEMENTED_KINDS: readonly ProviderKind[] = ['openai-compatible', 'anthro
 
 function defaultProviderFactory(options: ProviderFactoryOptions): ModelProvider {
   const shared = {
+    timeouts: providerTimeouts(options.location, options.responseTimeoutSeconds),
     baseUrl: options.baseUrl,
     ...(options.apiKey !== undefined ? { apiKey: options.apiKey } : {}),
     id: options.providerId,
@@ -132,6 +134,16 @@ function buildModelInfo(stored: ProviderModel | null): ModelInfo | null {
     capabilities: stored.capabilities,
     source: stored.source,
   };
+}
+
+/** A model's own sampling values win over its provider's. */
+function withModelParameters(defaults: ProviderDefaults | null | undefined, stored: ProviderModel | null): ProviderDefaults | null {
+  const own = {
+    ...(stored?.temperatureOverride != null ? { temperature: stored.temperatureOverride } : {}),
+    ...(stored?.topPOverride != null ? { topP: stored.topPOverride } : {}),
+    ...(stored?.maxOutputTokensOverride != null ? { maxOutputTokens: stored.maxOutputTokensOverride } : {}),
+  };
+  return Object.keys(own).length === 0 ? (defaults ?? null) : { ...(defaults ?? {}), ...own };
 }
 
 export type ToolCallingSupport = 'supported' | 'unsupported' | 'unknown';
@@ -190,6 +202,7 @@ export function createProviderRegistry(deps: ProviderRegistryDeps): ProviderRegi
       location: provider.location,
       baseUrl: provider.baseUrl,
       ...(apiKey !== undefined ? { apiKey } : {}),
+      responseTimeoutSeconds: provider.settings.responseTimeoutSeconds,
     });
   }
 
@@ -239,6 +252,7 @@ export function createProviderRegistry(deps: ProviderRegistryDeps): ProviderRegi
     const resolved: ResolvedProvider = {
       ...cached.resolved,
       modelInfo: buildModelInfo(stored),
+      settings: withModelParameters(cached.resolved.settings, stored),
       supportsTools: toolCallingSupport(provider.kind, stored) === 'supported',
     };
     deps.logger?.log('debug', 'provider resolved', { providerId: provider.id, modelId: modelRef.modelId });

@@ -207,3 +207,59 @@ describe('R3 persistence', () => {
     driver.close();
   });
 });
+
+describe('E0 approval integrity (CAS 0.0.4 dogfooding)', () => {
+  /** A command of the size seen in real use; `terminal.run` accepts up to 8 000 characters. */
+  const LONG = `gh pr create --body "${'x'.repeat(4_700)}"`;
+
+  const request = (runId: string, threadId: string, toolCallId: string, view: OperationView) => ({
+    runId, threadId, projectId: null, toolCallId, toolName: 'terminal.run', toolVersion: '1', trustLevel: 'N2' as const,
+    effects: ['exec' as const], view, operationDigest: DIGEST, dataLeavesDevice: false, rulePattern: null, expiresAt: Date.now() + 60_000,
+  });
+
+  async function seeded() {
+    const context = await setup();
+    const { threadId, runId } = seedRun(context.driver);
+    const call = context.calls.create({
+      runId, threadId, providerCallId: 'c', toolName: 'terminal.run', toolVersion: '1', trustLevel: 'N2',
+      effects: ['exec'], status: 'running', inputSummary: '{}',
+    });
+    return { ...context, threadId, runId, call };
+  }
+
+  it('stores and reads back the whole text of a long command', async () => {
+    const { driver, calls, approvals, threadId, runId, call } = await seeded();
+    const view = { ...VIEW, target: LONG };
+    calls.update(call.id, { view });
+    const approval = approvals.create(request(runId, threadId, call.id, view));
+    expect(approval.view.target).toBe(LONG);
+    expect(approvals.list({ status: 'pending' })).toHaveLength(1);
+    expect(calls.listByThread(threadId)[0]?.view?.target).toBe(LONG);
+    driver.close();
+  });
+
+  it('never writes a view it could not read back', async () => {
+    const { driver, calls, approvals, threadId, runId, call } = await seeded();
+    const view = { ...VIEW, target: 'x'.repeat(8_001) };
+    expect(() => approvals.create(request(runId, threadId, call.id, view))).toThrow(/approval view/);
+    expect(() => calls.update(call.id, { view })).toThrow(/tool call view/);
+    expect(driver.all('SELECT id FROM approvals')).toEqual([]);
+    expect(calls.get(call.id)?.view).toBeNull();
+    driver.close();
+  });
+
+  it('keeps listing the valid rows and closes an unreadable pending one without allowing it', async () => {
+    const { driver, calls, approvals, threadId, runId, call } = await seeded();
+    const good = approvals.create(request(runId, threadId, call.id, VIEW));
+    const bad = approvals.create(request(runId, threadId, call.id, VIEW));
+    driver.run(`UPDATE approvals SET view_json = '{"title":1}' WHERE id = ?`, [bad.id]);
+    driver.run(`UPDATE tool_calls SET view_json = 'not json' WHERE id = ?`, [call.id]);
+
+    expect(approvals.list().map((row) => row.id)).toEqual([good.id]);
+    expect(driver.get<{ status: string }>('SELECT status FROM approvals WHERE id = ?', [bad.id])?.status).toBe('cancelled');
+    expect(approvals.get(bad.id)).toBeNull();
+    expect(approvals.decide(bad.id, 'allow_once')).toBe(false);
+    expect(calls.listByThread(threadId)[0]?.view).toBeNull();
+    driver.close();
+  });
+});

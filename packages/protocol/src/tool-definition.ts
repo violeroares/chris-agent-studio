@@ -47,6 +47,8 @@ export interface OperationClassification {
   readonly dataLeavesDevice: boolean;
   /** Commands only: nothing in it reaches outside the working folder or names a sensitive file. */
   readonly confined?: boolean;
+  /** Running it again after a known outcome duplicates nothing: a verification, or a write of what is already there. */
+  readonly repeatable?: boolean;
 }
 
 export interface PreparedOperation {

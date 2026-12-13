@@ -9,6 +9,7 @@ import {
   RUN_CANCEL_METHOD,
   RUN_DISCARD_METHOD,
   RUN_RESUME_METHOD,
+  RUN_YIELD_METHOD,
   RUNS_LIST_METHOD,
   chatSendResultSchema,
   messagesListResultSchema,
@@ -48,9 +49,13 @@ import { Home } from './Home';
 import { ApprovalCard } from './tools/ApprovalCard';
 import { useApprovals, useToolCalls, useToolsStatus } from './tools/data';
 import { ToolCallGroup } from './tools/ToolCallGroup';
-import { timeline } from './tools/timeline';
+import { splitStretches, timeline } from './tools/timeline';
 import { runStatusLine } from '../run-activity';
 import { RunStatus } from './RunStatus';
+import { CompactionProgress } from './CompactionProgress';
+import { FileChanges } from './tools/FileChanges';
+import { useModelLoading } from './model-loading';
+import { suggestionsFor } from '../suggestions';
 import { usePlans } from './plan/data';
 import { PlanCard } from './plan/PlanCard';
 import { PlanIndicator } from './plan/PlanIndicator';
@@ -138,6 +143,7 @@ const STOP_KEYS: Readonly<Record<string, string>> = {
   storage_limit: 'stop_storage_limit',
   provider_transient: 'stop_provider_transient',
   provider_wait: 'stop_provider_wait',
+  engine_oom: 'stop_engine_oom',
   output_truncated: 'stop_output_truncated',
   abnormal_end: 'stop_abnormal_end',
   content_filtered: 'stop_content_filtered',
@@ -448,6 +454,8 @@ export function ChatView({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const atBottomRef = useRef(true);
+  const lastTopRef = useRef(0);
+  const [away, setAway] = useState(false);
 
   useEffect(() => {
     if (focusDraft && threadId === null) textareaRef.current?.focus();
@@ -463,7 +471,7 @@ export function ChatView({
   // R3: tool activity of the conversation, pending approvals and tool availability.
   const toolCalls = useToolCalls(client, threadId);
   const pendingApprovals = useApprovals(threadId === null ? null : client, { status: 'pending', ...(threadId !== null ? { threadId } : {}) });
-  const toolsStatus = useToolsStatus(client, thread?.projectId ? threadId : null, modelRef);
+  const toolsStatus = useToolsStatus(client, thread?.projectId ? threadId : null, modelRef, settingsOpen);
   const callsByRun = useMemo(() => {
     const grouped = new Map<string, typeof toolCalls[number][]>();
     for (const call of toolCalls) {
@@ -541,6 +549,10 @@ export function ChatView({
   }, [flatModels, modelRef]);
 
   const selected = selectedIndex >= 0 ? flatModels[selectedIndex] : undefined;
+  const loadingModel = useModelLoading(
+    client,
+    phase === 'streaming' && stream !== null && stream.text === '' && stream.reasoning === '' && !toolCalls.some((call) => call.runId === stream.runId) ? stream.ref : null,
+  );
 
   const modelLabel = useCallback(
     (ref: ModelRef | null): string => {
@@ -956,17 +968,26 @@ export function ChatView({
     el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
   }, [draft, hasMessages]);
 
-  const { items: queuedMessages, add: enqueue, remove: dequeue } = useMessageQueue(thread?.id ?? null);
+  const { items: queuedMessages, add: enqueue, remove: dequeue, prioritize } = useMessageQueue(thread?.id ?? null);
   const threadProject = thread?.projectId ?? null;
 
-  const send = useCallback(async (queued?: QueuedMessage) => {
+  /** "Send now": the live run closes after its current step and the queue's first message follows. */
+  const yieldRun = useCallback((withdraw = false) => {
+    const runId = runIdRef.current;
+    if (client !== null && runId !== null) void client.request(RUN_YIELD_METHOD, withdraw ? { runId, withdraw } : { runId }).catch(() => undefined);
+  }, [client]);
+
+  const send = useCallback(async (queued?: QueuedMessage, when: 'now' | 'later' = 'now') => {
     const text = (queued?.text ?? draft).trim();
     if (text === '') {
       return;
     }
     // While the agent works, what is written waits its turn instead of starting a second run.
     if (queued === undefined && (phase === 'streaming' || phase === 'cancelling')) {
-      if (enqueue(text, threadProject)) setDraft('');
+      if (enqueue(text, threadProject, when === 'now')) {
+        setDraft('');
+        if (when === 'now' && phase === 'streaming') yieldRun();
+      }
       return;
     }
     if (client === null || sendPending.current || phase !== 'idle' || selected === undefined || unconfirmedRun !== null) {
@@ -1021,7 +1042,7 @@ export function ChatView({
     } finally {
       sendPending.current = false;
     }
-  }, [client, phase, selected, draft, onCreateThread, reloadMessages, t, unconfirmedRun, enqueue, dequeue, threadProject]);
+  }, [client, phase, selected, draft, onCreateThread, reloadMessages, t, unconfirmedRun, enqueue, dequeue, threadProject, yieldRun]);
 
   // Only a run that finished well releases the next message: after a stop, a pause, a failure
   // or a restart the queue stays until the person sends it.
@@ -1085,6 +1106,7 @@ export function ChatView({
       const reason = details?.['reason'];
       if (reason === 'provider_wait' && run.stopDetail) return t('stop_provider_wait', { time: formatMoment(run.stopDetail, i18n.language) });
       if (reason === 'operation_still_running') return t('errTitleOperationRunning');
+      if (reason === 'model_incompatible') return t('resumeIncompatible');
       if (typeof reason === 'string' && i18n.exists(`resumeBlocked_${reason}`)) return t(`resumeBlocked_${reason}`);
       return t('runActionFailed', { code: codeOf(cause) });
     },
@@ -1104,14 +1126,14 @@ export function ChatView({
   // Resume of an interrupted run (R1 block 6): the runtime re-executes the
   // same run id from the persisted history (no duplicated user message).
   const resumeInterrupted = useCallback(
-    async (run: RunDTO) => {
+    async (run: RunDTO, ref: ModelRef = run.modelRef) => {
       if (client === null) {
         return;
       }
       setRunActionError(null);
       try {
         terminalRunId.current = null;
-        await client.request(RUN_RESUME_METHOD, { runId: run.id });
+        await client.request(RUN_RESUME_METHOD, { runId: run.id, ...(ref === run.modelRef ? {} : { modelRef: ref }) });
         setInterrupted((current) => (current ?? []).filter((candidate) => candidate.id !== run.id));
         // The resumed run streams under its original id; adopt it with the
         // known model reference (run.state carries no modelRef).
@@ -1119,8 +1141,8 @@ export function ChatView({
           return;
         }
         runIdRef.current = run.id;
-        activeRefRef.current = run.modelRef;
-        setStream({ runId: run.id, ref: run.modelRef, text: '', reasoning: '' });
+        activeRefRef.current = ref;
+        setStream({ runId: run.id, ref, text: '', reasoning: '' });
         setStartedAt(Date.now());
         setActivity(null);
         setReasoningNow(false);
@@ -1230,7 +1252,8 @@ export function ChatView({
         return;
       }
       event.preventDefault();
-      void send();
+      // While it works: Enter sends now, Ctrl+Enter leaves it in the queue.
+      void send(undefined, event.ctrlKey || event.metaKey ? 'later' : 'now');
     },
     [send],
   );
@@ -1264,8 +1287,32 @@ export function ChatView({
     if (el === null) {
       return;
     }
-    atBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    // Only going up lets go of the end: a card arriving or leaving must not.
+    if (near) atBottomRef.current = true;
+    else if (el.scrollTop < lastTopRef.current) atBottomRef.current = false;
+    lastTopRef.current = el.scrollTop;
+    setAway(!atBottomRef.current);
   }, []);
+  const toBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (el === null) return;
+    atBottomRef.current = true;
+    setAway(false);
+    el.scrollTop = el.scrollHeight;
+  }, []);
+  const loaded = messages !== null;
+  // The dock grows and shrinks with approvals and the queue, and content with its cards.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el === null || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(() => {
+      if (atBottomRef.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    if (el.firstElementChild !== null) observer.observe(el.firstElementChild);
+    return () => observer.disconnect();
+  }, [threadId, loaded]);
 
   const canSend = phase === 'idle' && unconfirmedRun === null && draft.trim() !== '' && selected !== undefined && client !== null;
   const modelsLoaded = providers !== null;
@@ -1279,7 +1326,9 @@ export function ChatView({
       ? `${selected.model.displayName} · ${selected.provider.name} · ${t(selected.provider.location === 'local' ? 'locationLocal' : 'locationCloud')}`
       : t('selectModel');
   const placeholder =
-    modelsLoaded && modelRef !== null && selected === undefined
+    phase === 'streaming' || phase === 'cancelling'
+      ? t('queue_placeholder')
+      : modelsLoaded && modelRef !== null && selected === undefined
       ? t('placeholderModelUnavailable')
       : t(PLACEHOLDER_KEYS[thread?.mode ?? draftMode]);
 
@@ -1342,6 +1391,32 @@ export function ChatView({
     failed: new Set(failures.map((entry) => entry.runId)),
   };
   const plansOf = (runId: string) => plans.filter((plan) => plan.anchor.runId === runId);
+  // Only when the conversation is at rest and the person has not started saying something else.
+  const last = messageList.at(-1);
+  const suggestions =
+    phase === 'idle' && notice === null && draft === '' && queuedMessages.length === 0 && (pendingApprovals.approvals?.length ?? 0) === 0 &&
+    last?.role === 'assistant' && last.status === 'complete' && last.runId !== null
+      ? suggestionsFor({ answer: last.text, calls: callsByRun.get(last.runId) ?? [], plan: plans.findLast((plan) => plan.lastRunId === last.runId) })
+      : [];
+  // A continued run has several answers: each keeps the operations and plans of its own stretch.
+  const stretchesOf = <T,>(runId: string, items: readonly T[], at: (item: T) => string) =>
+    splitStretches(
+      items,
+      at,
+      messageList.flatMap((entry) => (entry.runId === runId && entry.role === 'assistant' ? [{ until: entry.createdAt }] : [])),
+      stream?.runId === runId,
+    );
+  const placedIn = (message: MessageDTO) => {
+    if (message.runId === null) return { calls: [], plans: [] };
+    const answers = messageList.filter((entry) => entry.runId === message.runId && entry.role === 'assistant');
+    const index = answers.findIndex((entry) => entry.id === message.id);
+    return {
+      calls: stretchesOf(message.runId, callsByRun.get(message.runId) ?? [], (call) => call.startedAt).saved[index] ?? [],
+      plans: stretchesOf(message.runId, plansOf(message.runId), (plan) => plan.createdAt).saved[index] ?? [],
+    };
+  };
+  const liveCalls = stream === null ? [] : stretchesOf(stream.runId, callsByRun.get(stream.runId) ?? [], (call) => call.startedAt).rest;
+  const livePlans = stream === null ? [] : stretchesOf(stream.runId, plansOf(stream.runId), (plan) => plan.createdAt).rest;
   const drawnRuns = new Set([...messageList.flatMap((entry) => (entry.runId === null ? [] : [entry.runId])), ...(stream === null ? [] : [stream.runId])]);
   // Runs that left operations or a plan and no message of their own.
   const bareRuns = [...new Set([...callsByRun.keys(), ...plans.flatMap((plan) => (plan.anchor.runId === null ? [] : [plan.anchor.runId]))])].filter(
@@ -1350,6 +1425,68 @@ export function ChatView({
   const unplaced = messages === null ? [] : plans.filter((plan) => plan.anchor.runId === null);
 
   const draftView = thread === null;
+  const compact = messageList.length > 0 || stream !== null;
+  const pills = (
+    <>
+      <AssignmentPills
+        agents={agents}
+        projects={projects}
+        agentId={agentId}
+        projectId={thread === null ? draftAssignment.projectId : (thread.projectId ?? null)}
+        inThread={thread !== null}
+        onAgent={pickAgent}
+        onProject={pickProject}
+      />
+      <ModePill
+        client={client}
+        projectId={thread === null ? draftAssignment.projectId : (thread.projectId ?? null)}
+        agentId={agentId}
+      />
+      <button
+        type="button"
+        className="pill cmp-model"
+        data-testid="cmp-model"
+        aria-haspopup="menu"
+        aria-expanded={modelMenuAnchor !== null}
+        aria-label={t('modelAria', { name: pillLabel })}
+        title={pillTitle}
+        onClick={(event) => setModelMenuAnchor(event.currentTarget)}
+      >
+        <Icon name={selected?.provider.location === 'local' ? 'laptop' : 'cloud'} size="sm" />
+        <span className="pl">{pillLabel}</span>
+        {pillUnusable && (
+          <span className="pv-st err" aria-hidden="true">
+            <i />
+          </span>
+        )}
+        <Icon name="chevD" size="xs" />
+      </button>
+      {selected?.model.capabilities.includes('reasoning') && (
+        <button type="button" className="pill" disabled title={t('projectedReasoningHelp')}>
+          <Icon name="bulb" size="sm" /><span>{t('projectedReasoning')}</span>
+        </button>
+      )}
+      {contextData !== undefined && (
+        <ContextPopover
+          plan={contextData.plan}
+          usage={contextData.usage}
+          compactionCount={contextData.compactionCount}
+          modelLabel={pillLabel}
+          onOpenPanel={toolActions?.onOpenPanel === undefined ? undefined : () => toolActions.onOpenPanel?.('ctx')}
+        />
+      )}
+      {compacting && (
+        <span className="cmp-phase muted" role="status" data-testid="chat-compacting">
+          {client !== null && threadId !== null ? <CompactionProgress client={client} threadId={threadId} /> : t('r2_compacting')}
+        </span>
+      )}
+      {phase === 'sending' && !compacting && (
+        <span className="cmp-phase muted" role="status" data-testid="chat-sending">
+          {t('sending')}
+        </span>
+      )}
+    </>
+  );
   const conversation = (
     <div className={`chat chat-w-${chatWidth}${draftView ? ' chat-draft' : ''}`} data-testid="chat">
       {!draftView && draftMode !== 'chat' && <ConversationTools {...toolActions} mode={draftMode} repository={<RepositoryPills client={client} projectId={thread?.projectId ?? null} />} />}
@@ -1423,20 +1560,19 @@ export function ChatView({
                       stopped={message.status === 'cancelled'}
                     />
                   )}
-                  {/* The calls of a run go with its last answer (a continued run has several), between the
-                      pieces of text they happened between. */}
-                  {(() => {
-                    const closes =
-                      message.runId !== null && message.runId !== stream?.runId && !messageList.slice(index + 1).some((later) => later.runId === message.runId);
-                    return (
-                      <TimelineBody
-                        text={message.text}
-                        calls={closes ? (callsByRun.get(message.runId!) ?? []) : []}
-                        plans={closes ? plansOf(message.runId!) : []}
-                        facts={facts}
-                      />
-                    );
-                  })()}
+                  {/* The calls of a run go between the pieces of text they happened between. */}
+                  <TimelineBody text={message.text} {...placedIn(message)} facts={facts} />
+                  {/* Once, at the end of the answer: what it created or changed. */}
+                  {message.runId !== null && stream?.runId !== message.runId && messageList.findLast((other) => other.runId === message.runId)?.id === message.id && (
+                    <FileChanges calls={callsByRun.get(message.runId) ?? []} />
+                  )}
+                  {/* Not for a run closed to let the next message in. */}
+                  {message.status === 'complete' && message.text.trim() === '' && message.runId !== null && message.id === messageList.at(-1)?.id && (
+                    <p className="stopnote" role="status" data-testid={`empty-answer-${message.id}`}>
+                      <Icon name="alert" size="xs" />
+                      <span className="grow">{t('emptyAnswer')}</span>
+                    </p>
+                  )}
                   {message.status === 'cancelled' && (
                     <div className="stopnote" role="status" data-testid={`stopped-${message.id}`}>
                       <Icon name="stop" size="xs" />
@@ -1525,7 +1661,7 @@ export function ChatView({
                 aria-busy="true"
               >
                 {stream.reasoning !== '' && <ReasoningFold text={stream.reasoning} live />}
-                <TimelineBody text={stream.text} calls={callsByRun.get(stream.runId) ?? []} plans={plansOf(stream.runId)} facts={facts} />
+                <TimelineBody text={stream.text} calls={liveCalls} plans={livePlans} facts={facts} />
                 <RunStatus
                   line={runStatusLine({
                     cancelling: phase === 'cancelling',
@@ -1533,7 +1669,9 @@ export function ChatView({
                     compacting,
                     activity,
                     reasoning: reasoningNow,
+                    loadingModel,
                   })}
+                  tokens={Math.round((stream.text.length + stream.reasoning.length) / 4)}
                   operations={(callsByRun.get(stream.runId) ?? []).length}
                   startedAt={startedAt}
                 />
@@ -1624,6 +1762,27 @@ export function ChatView({
 
       <div className="composer-dock">
         <div className="dock-col">
+          {suggestions.length > 0 && (
+            <div className="suggestions" role="group" aria-label={t('suggestionsLabel')} data-testid="suggestions">
+              {suggestions.map((suggestion) => (
+                <button
+                  key={suggestion.id}
+                  type="button"
+                  className="suggestion"
+                  data-testid={`suggestion-${suggestion.id}`}
+                  title={t(`${suggestion.key}_message`, suggestion.values ?? {})}
+                  onClick={() => void send({ id: suggestion.id, text: t(`${suggestion.key}_message`, suggestion.values ?? {}) } as QueuedMessage)}
+                >
+                  {t(suggestion.key, suggestion.values ?? {})}
+                </button>
+              ))}
+            </div>
+          )}
+          {away && !draftView && (
+            <button type="button" className="to-bottom" data-testid="chat-to-bottom" aria-label={t('chatToBottom')} title={t('chatToBottom')} onClick={toBottom}>
+              <Icon name="chevD" size="sm" />
+            </button>
+          )}
           {client !== null && (pendingApprovals.approvals?.length ?? 0) > 0 && (
             <div className="chat-approvals" role="region" aria-label={t('r3_approvalWaiting')} data-testid="chat-approvals">
               {pendingApprovals.approvals?.map((approval) => (
@@ -1638,7 +1797,7 @@ export function ChatView({
             </div>
           )}
           {toolsStatus !== undefined && (
-            <p className="tools-status" role="status" aria-label={t('r3_toolsStatusLabel')} data-testid="tools-status">
+            <p className={compact && toolsStatus.available ? 'sr' : 'tools-status'} role="status" aria-label={t('r3_toolsStatusLabel')} data-testid="tools-status">
               <Icon name={toolsStatus.available ? 'tools' : 'info'} size="xs" />
               {toolsStatus.available
                 ? `${t('r3_toolsAvailable')}: ${[toolsStatus.files ? t('r3_toolsAvailableFiles') : null, toolsStatus.terminal ? t('r3_toolsAvailableTerminal') : null].filter((part) => part !== null).join(' · ')}`
@@ -1677,17 +1836,38 @@ export function ChatView({
                         tool: run.stopDetail ?? '',
                         time: run.stopReason === 'provider_wait' && run.stopDetail ? formatMoment(run.stopDetail, i18n.language) : '',
                       })}{' '}
-                      {t(run.resumeBlocked === undefined ? 'interruptedKept' : `resumeBlocked_${run.resumeBlocked}`)}
+                      {t(run.resumeBlocked === undefined ? 'interruptedKept' : `resumeBlocked_${run.resumeBlocked}`)}{' '}
+                      <span data-testid={`interrupted-model-${run.id}`}>{t('pausedWith', { model: metaFor(run.modelRef) })}</span>
+                      {(run.stopReason === 'provider_transient' || run.stopReason === 'engine_oom') && run.stopDetail ? (
+                        <details className="chat-interrupted-detail">
+                          <summary>{t('technicalDetails')}</summary>
+                          <code>{run.stopDetail}</code>
+                        </details>
+                      ) : null}
                     </span>
                   </span>
                   <span className="chat-interrupted-actions">
+                    {/* A different model in the composer is offered by name, next to the paused one: neither is used unless chosen. */}
+                    {run.resumeBlocked === undefined &&
+                      selected !== undefined &&
+                      modelRef !== null &&
+                      (modelRef.providerId !== run.modelRef.providerId || modelRef.modelId !== run.modelRef.modelId) && (
+                        <button
+                          type="button"
+                          className="btn sec sm"
+                          data-testid={`resume-run-selected-${run.id}`}
+                          onClick={() => void resumeInterrupted(run, modelRef)}
+                        >
+                          {t('resumeWith', { model: metaFor(modelRef) })}
+                        </button>
+                      )}
                     {run.resumeBlocked === undefined && (
                       <button
                         type="button"
                         className="btn sec sm"
                         data-testid={`resume-run-${run.id}`}
                         disabled={run.stopReason === 'provider_wait' && Date.parse(run.stopDetail ?? '') > now}
-                        onClick={() => void resumeInterrupted(run)}
+                        onClick={() => void resumeInterrupted(run, run.modelRef)}
                       >
                         {t('resumeRun')}
                       </button>
@@ -1727,16 +1907,28 @@ export function ChatView({
           <PlanIndicator plans={plans} facts={facts} scrollRoot={scrollRef} drawn={`${String(messageList.length)}:${stream?.runId ?? ''}`} />
           <MessageQueue
             items={queuedMessages}
-            canSend={phase === 'idle' && unconfirmedRun === null && selected !== undefined && client !== null}
-            onSend={(item) => void send(item)}
+            canSend={(phase === 'idle' || phase === 'streaming') && unconfirmedRun === null && selected !== undefined && client !== null}
+            onSend={(item) => {
+              if (phase !== 'streaming') return void send(item);
+              prioritize(item.id);
+              yieldRun();
+            }}
             onEdit={(item) => {
+              // Nothing left waiting for the floor: the answer goes on.
+              if (phase === 'streaming' && queuedMessages.length === 1) yieldRun(true);
               dequeue(item.id);
               setDraft((current) => (current === '' ? item.text : `${current}\n${item.text}`));
               textareaRef.current?.focus();
             }}
-            onRemove={(item) => dequeue(item.id)}
+            onRemove={(item) => {
+              if (phase === 'streaming' && queuedMessages.length === 1) yieldRun(true);
+              dequeue(item.id);
+            }}
           />
-          <div className={messageList.length > 0 || stream !== null ? 'cmp compact' : 'cmp'} data-testid="chat-composer">
+          {compact ? (
+            // In a conversation: one line to write, and the choices underneath (E8).
+            <>
+              <div className="cmp compact" data-testid="chat-composer">
             <label className="sr" htmlFor="cmp-input">
               {t('message')}
             </label>
@@ -1753,71 +1945,69 @@ export function ChatView({
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={onComposerKeyDown}
             />
-            <div className="cmp-bar">
-              <button type="button" className="ib sm" disabled title={t('projectedAttach')} aria-label={t('projectedAttach')}>
-                <Icon name="clip" />
-              </button>
-              <button type="button" className="ib sm" disabled title={t('projectedTools')} aria-label={t('projectedTools')}>
-                <Icon name="tools" />
-              </button>
-              <AssignmentPills
-                agents={agents}
-                projects={projects}
-                agentId={agentId}
-                projectId={thread === null ? draftAssignment.projectId : (thread.projectId ?? null)}
-                inThread={thread !== null}
-                onAgent={pickAgent}
-                onProject={pickProject}
-              />
-              <ModePill
-                client={client}
-                projectId={thread === null ? draftAssignment.projectId : (thread.projectId ?? null)}
-                agentId={agentId}
-              />
-              <button
-                type="button"
-                className="pill cmp-model"
-                data-testid="cmp-model"
-                aria-haspopup="menu"
-                aria-expanded={modelMenuAnchor !== null}
-                aria-label={t('modelAria', { name: pillLabel })}
-                title={pillTitle}
-                onClick={(event) => setModelMenuAnchor(event.currentTarget)}
-              >
-                <Icon name={selected?.provider.location === 'local' ? 'laptop' : 'cloud'} size="sm" />
-                <span className="pl">{pillLabel}</span>
-                {pillUnusable && (
-                  <span className="pv-st err" aria-hidden="true">
-                    <i />
-                  </span>
-                )}
-                <Icon name="chevD" size="xs" />
-              </button>
-              {selected?.model.capabilities.includes('reasoning') && (
-                <button type="button" className="pill" disabled title={t('projectedReasoningHelp')}>
-                  <Icon name="bulb" size="sm" /><span>{t('projectedReasoning')}</span>
+                <button type="button" className="ib sm cmp-add" disabled title={t('projectedAttach')} aria-label={t('projectedAttach')}>
+                  <Icon name="plus" />
+                </button>
+              {streaming ? (
+                <button
+                  type="button"
+                  className="send stop"
+                  data-testid="cmp-stop"
+                  aria-label={t('stopGeneration')}
+                  title={t('stopGeneration')}
+                  disabled={phase === 'cancelling'}
+                  onClick={() => void cancelRun()}
+                >
+                  <Icon name="stop" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="send"
+                  data-testid="cmp-send"
+                  aria-label={t('send')}
+                  title={t('send')}
+                  disabled={!canSend}
+                  onClick={() => void send()}
+                >
+                  <Icon name="up" />
                 </button>
               )}
-              {contextData !== undefined && (
-                <ContextPopover
-                  plan={contextData.plan}
-                  usage={contextData.usage}
-                  compactionCount={contextData.compactionCount}
-                  modelLabel={pillLabel}
-                  onOpenPanel={toolActions?.onOpenPanel === undefined ? undefined : () => toolActions.onOpenPanel?.('ctx')}
-                />
-              )}
-              {compacting && (
-                <span className="cmp-phase muted" role="status" data-testid="chat-compacting">
-                  {t('r2_compacting')}
-                </span>
-              )}
-              {phase === 'sending' && !compacting && (
-                <span className="cmp-phase muted" role="status" data-testid="chat-sending">
-                  {t('sending')}
-                </span>
-              )}
-              <span className="grow" />
+              <button type="button" className="ib sm" disabled title={t('projectedDictation')} aria-label={t('projectedDictation')}>
+                <Icon name="mic" />
+              </button>
+              </div>
+              <div className="cmp-under">
+                {pills}
+              </div>
+            </>
+          ) : (
+            <div className="cmp" data-testid="chat-composer">
+            <label className="sr" htmlFor="cmp-input">
+              {t('message')}
+            </label>
+            <textarea
+              ref={textareaRef}
+              id="cmp-input"
+              className="cmp-input"
+              data-testid="cmp-input"
+              rows={1}
+              value={draft}
+              placeholder={placeholder}
+              aria-label={placeholder}
+              disabled={client === null}
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={onComposerKeyDown}
+            />
+              <div className="cmp-bar">
+                <button type="button" className="ib sm" disabled title={t('projectedAttach')} aria-label={t('projectedAttach')}>
+                  <Icon name="clip" />
+                </button>
+                <button type="button" className="ib sm" disabled title={t('projectedTools')} aria-label={t('projectedTools')}>
+                  <Icon name="tools" />
+                </button>
+                {pills}
+                <span className="grow" />
               <button type="button" className="ib sm" disabled title={t('projectedDictation')} aria-label={t('projectedDictation')}>
                 <Icon name="mic" />
               </button>
@@ -1846,9 +2036,10 @@ export function ChatView({
                   <Icon name="up" />
                 </button>
               )}
+              </div>
             </div>
-          </div>
-          <p className="dock-note">{t('dockNote')}</p>
+          )}
+          {!compact && <p className="dock-note">{t('dockNote')}</p>}
         </div>
       </div>
       <Menu

@@ -20,6 +20,8 @@ export const providerSettingsObjectSchema = z
     maxOutputTokens: z.number().int().positive().max(200_000).optional(),
     temperature: z.number().min(0).max(2).optional(),
     reasoningBudgetTokens: z.number().int().positive().max(200_000).optional(),
+    /** How long to wait for a model that is silent: loading, reading the prompt or between fragments. */
+    responseTimeoutSeconds: z.number().int().min(30).max(3_600).optional(),
   })
   .strict();
 
@@ -125,6 +127,9 @@ export const providerModelSchema = modelInfoSchema.extend({
   maxOutputTokensOverride: z.number().int().positive().nullable(),
   /** User decision on tool calling (R3); null = use what the provider kind implies. */
   toolCallingOverride: z.boolean().nullable().default(null),
+  temperatureOverride: z.number().min(0).max(2).nullable().optional(),
+  topPOverride: z.number().min(0).max(1).nullable().optional(),
+  keepAliveSecondsOverride: z.number().int().min(-1).max(86_400).nullable().optional(),
 });
 export type ProviderModel = z.infer<typeof providerModelSchema>;
 
@@ -132,6 +137,49 @@ export type ProviderModel = z.infer<typeof providerModelSchema>;
 export const modelsSetToolCallingParamsSchema = z
   .object({ providerId: entityIdSchema, modelId: z.string().min(1).max(200), enabled: z.boolean().nullable() })
   .strict();
+
+/** The person's own values for one model; null clears a value and leaves the default. */
+export const modelsSetParametersParamsSchema = z
+  .object({
+    providerId: entityIdSchema,
+    modelId: z.string().min(1).max(200),
+    contextWindow: z.number().int().min(512).max(10_000_000).nullable(),
+    maxOutputTokens: z.number().int().positive().max(200_000).nullable(),
+    temperature: z.number().min(0).max(2).nullable(),
+    topP: z.number().min(0).max(1).nullable(),
+    /** How long a local engine keeps the model loaded; -1 = until unloaded. */
+    keepAliveSeconds: z.number().int().min(-1).max(86_400).nullable(),
+  })
+  .strict();
+
+export const loadedModelSchema = z.object({
+  modelId: z.string().min(1).max(200),
+  sizeBytes: z.number().int().nonnegative().nullable(),
+  vramBytes: z.number().int().nonnegative().nullable(),
+  contextLength: z.number().int().positive().nullable(),
+  expiresAt: z.string().datetime().nullable(),
+  quantization: z.string().max(40).nullable(),
+});
+export type LoadedModel = z.infer<typeof loadedModelSchema>;
+
+export interface ModelRuntimeDetails {
+  readonly maxContextWindow: number | null;
+  readonly configuredContextWindow: number | null;
+  readonly quantization: string | null;
+  readonly parameterSize: string | null;
+  readonly tools: boolean;
+  readonly vision: boolean;
+  readonly reasoning: boolean;
+}
+
+/** What a local engine has loaded. `supported` false = it cannot be asked or told. */
+export const modelsRuntimeParamsSchema = z.object({ providerId: entityIdSchema }).strict();
+export const modelsRuntimeResultSchema = z.object({
+  supported: z.boolean(),
+  loaded: z.array(loadedModelSchema),
+});
+export type ModelsRuntime = z.infer<typeof modelsRuntimeResultSchema>;
+export const modelsLoadParamsSchema = z.object({ providerId: entityIdSchema, modelId: z.string().min(1).max(200) }).strict();
 
 export const modelsListResultSchema = z.object({ models: z.array(providerModelSchema) });
 export const modelsRefreshParamsSchema = z.object({ providerId: entityIdSchema }).strict();

@@ -1,17 +1,11 @@
 import { useState, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ToolCallDTO } from '@cas/protocol';
-import { Icon, type IconName } from '../icons';
+import { Icon } from '../icons';
 import { localizeView } from './localize-view';
-
-const TOOL_ICON: Record<string, IconName> = {
-  'fs.list': 'folder',
-  'fs.read_file': 'file',
-  'fs.search': 'search',
-  'fs.write_file': 'edit',
-  'fs.edit': 'edit',
-  'terminal.run': 'terminal',
-};
+import { CommandLine, Diff, hideSecrets } from './CommandLine';
+import { fileChanges, fileName, totals } from './changes';
+import { LineCounts } from './FileChanges';
 
 const wireKey = (name: string): string => name.replace(/\./g, '_');
 
@@ -38,77 +32,60 @@ const openByGroup = new Map<string, boolean>();
 
 const repeatKey = (call: ToolCallDTO): string => `${call.toolName}\n${call.inputSummary}`;
 
-function statusClass(status: ToolCallDTO['status']): string {
-  switch (status) {
-    case 'succeeded':
-      return 'ok';
-    case 'failed':
-    case 'denied':
-    case 'unknown':
-      return 'err';
-    case 'pending_approval':
-      return 'warn';
-    default:
-      return 'dash';
-  }
-}
-
 function CallRow({ call, repeats }: { call: ToolCallDTO; repeats: number }) {
   const { t, i18n } = useTranslation();
   // Past tense only once it really ran; waiting, denied or cancelled calls use the infinitive.
   const verbKey = `${call.status === 'succeeded' || call.status === 'failed' || call.status === 'unknown' ? 'r3_verb' : 'r3_verbNow'}_${wireKey(call.toolName)}`;
   const verb = i18n.exists(verbKey) ? t(verbKey) : call.toolName;
   const view = call.view === null ? null : localizeView(t, call.view);
-  const target = call.view?.target ?? call.inputSummary;
+  const command = call.toolName === 'terminal.run';
+  const recorded = call.view?.target ?? call.inputSummary;
+  const target = command ? hideSecrets(recorded) : recorded;
   const error = call.errorCode !== null ? t(`r3_err_${call.errorCode}`) : null;
+  const [change] = fileChanges([call]);
+  const failed = call.status === 'failed' || call.status === 'denied' || call.status === 'unknown';
   return (
     <details className="tool-row" data-testid={`tool-call-${call.id}`} data-status={call.status}>
       <summary>
-        <Icon name={TOOL_ICON[call.toolName] ?? 'tools'} size="sm" />
         <span className="tool-verb">{verb}</span>
-        <span className="tool-target mono" title={target}>
-          {shortTarget(target)}
+        <span className={`tool-target${command ? ' mono' : ''}`} title={target}>
+          {command ? target : call.view !== null && /^([A-Za-z]:\\|\/)/.test(target) ? fileName(target) : shortTarget(target)}
         </span>
         {repeats > 1 && (
-          <span className="tag dash" title={t('r3_toolsRepeated', { n: repeats })}>
+          <span className="tool-note" title={t('r3_toolsRepeated', { n: repeats })}>
             ×{repeats}
           </span>
         )}
-        {call.trustLevel === 'N2' && <span className="tag warn">N2</span>}
-        <span className={`tag ${statusClass(call.status)}`}>{t(`r3_status_${call.status}`)}</span>
+        {change !== undefined && <LineCounts {...change} />}
+        {call.status !== 'succeeded' && <span className={`tool-note${failed ? ' err' : ''}`}>{t(`r3_status_${call.status}`)}</span>}
+        <Icon name="chevR" size="xs" />
       </summary>
       <div className="tool-detail">
-        <p className="tool-path mono" data-testid="tool-path">
-          {target}
-        </p>
-        {view !== null && view.lines.length > 0 && (
-          <dl className="tool-lines">
-            {view.lines.map((line) => (
-              <div key={line.label}>
-                <dt>{line.label}</dt>
-                <dd className="mono">{line.value}</dd>
-              </div>
-            ))}
-            {view.cwd !== null && (
-              <div>
-                <dt>{t('r3_approvalCwd')}</dt>
-                <dd className="mono">{view.cwd}</dd>
-              </div>
-            )}
-          </dl>
+        {command ? (
+          <CommandLine command={target} />
+        ) : (
+          <p className="tool-path mono" data-testid="tool-path">
+            {target}
+          </p>
         )}
+        {view !== null && (view.lines.length > 0 || view.cwd !== null) && (
+          <p className="tool-facts">
+            {view.lines.map((line) => `${line.label}: ${line.value}`).concat(view.cwd === null ? [] : [`${t('r3_approvalCwd')}: ${view.cwd}`]).join(' · ')}
+          </p>
+        )}
+        {call.trustLevel === 'N2' && <p className="tool-facts">{t('toolN2')}</p>}
         {error !== null && <p className="tool-error">{error}</p>}
         {call.checkpointId !== null && (
-          <p className="muted">
+          <p className="tool-facts">
             <Icon name="history" size="xs" /> {t('r3_checkpointSaved')}
           </p>
         )}
+        {call.toolName === 'fs.edit' && call.view?.preview != null && <Diff text={call.view.preview} />}
         {call.resultText !== null && (
           <>
-            <span className="lbl-s">{t('r3_resultLabel')}</span>
-            <pre className="tool-result mono">{call.resultText}</pre>
-            {call.resultTruncated && <p className="muted">{t('r3_resultTruncated')}</p>}
-            <p className="muted">{t('r3_untrustedNote')}</p>
+            <pre className="tool-result mono" aria-label={t('r3_resultLabel')}>{call.resultText}</pre>
+            {call.resultTruncated && <p className="tool-facts">{t('r3_resultTruncated')}</p>}
+            <p className="tool-facts">{t('r3_untrustedNote')}</p>
           </>
         )}
       </div>
@@ -116,7 +93,7 @@ function CallRow({ call, repeats }: { call: ToolCallDTO; repeats: number }) {
   );
 }
 
-type Action = 'read' | 'list' | 'search' | 'write' | 'command' | 'other';
+type Action = 'read' | 'list' | 'search' | 'create' | 'write' | 'command' | 'other';
 const ACTION_OF: Readonly<Record<string, Action>> = {
   'fs.read_file': 'read',
   'fs.list': 'list',
@@ -134,11 +111,14 @@ function summarize(t: ReturnType<typeof useTranslation>['t'], calls: readonly To
   const done = new Map<Action, number>();
   let failed = 0;
   let pending = 0;
+  let awaiting = 0;
   for (const call of calls) {
     if (call.status === 'succeeded') {
-      const action = ACTION_OF[call.toolName] ?? 'other';
+      const action = call.view?.title === 'Create file' ? 'create' : (ACTION_OF[call.toolName] ?? 'other');
       done.set(action, (done.get(action) ?? 0) + 1);
-    } else if (call.status === 'planned' || call.status === 'pending_approval' || call.status === 'running') {
+    } else if (call.status === 'pending_approval') {
+      awaiting += 1;
+    } else if (call.status === 'planned' || call.status === 'running') {
       pending += 1;
     } else {
       failed += 1;
@@ -146,6 +126,7 @@ function summarize(t: ReturnType<typeof useTranslation>['t'], calls: readonly To
   }
   const parts = [...done].map(([action, count]) => t(`r3_did_${action}`, { count }));
   if (pending > 0) parts.push(t('r3_didPending', { count: pending }));
+  if (awaiting > 0) parts.push(t('r3_didAwaiting', { count: awaiting }));
   if (failed > 0) parts.push(t('r3_didFailed', { count: failed }));
   const text = parts.join(', ');
   return text === '' ? '' : text[0]!.toUpperCase() + text.slice(1);
@@ -167,9 +148,7 @@ export function ToolCallGroup({ calls }: { calls: readonly ToolCallDTO[] }) {
   /** First row drawn once the user asked for earlier ones; until then the latest are followed. */
   const [from, setFrom] = useState<number | null>(null);
   if (calls.length === 0) return null;
-  // Something that waits for the user opens the group once; nothing closes it but the user.
-  const waiting = calls.some((call) => call.status === 'pending_approval');
-  if (waiting && !openByGroup.has(runId)) openByGroup.set(runId, true);
+  // Never opened by itself: what waits for the user has its own card.
   const open = (choice?.runId === runId ? choice.open : openByGroup.get(runId)) ?? false;
   const toggle = (event: MouseEvent): void => {
     event.preventDefault();
@@ -205,7 +184,8 @@ export function ToolCallGroup({ calls }: { calls: readonly ToolCallDTO[] }) {
     <details className="tool-group" open={open} data-testid="tool-group">
       <summary onClick={toggle}>
         <span className="tool-summary">{summarize(t, calls)}</span>
-        <Icon name="chevD" size="xs" />
+        <LineCounts {...totals(fileChanges(calls))} />
+        <Icon name={open ? 'chevD' : 'chevR'} size="xs" />
       </summary>
       {counts.size > 1 && (
         <div className="tool-filters" role="group" aria-label={t('r3_toolsFilter')}>

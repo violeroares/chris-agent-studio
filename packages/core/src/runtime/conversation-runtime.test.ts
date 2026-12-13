@@ -385,6 +385,10 @@ function makeRunStore(db: Db): RunStorePort {
       const rec = db.runs.find((r) => r.threadId === threadId && ACTIVE_STATUSES.includes(r.status));
       return rec === undefined ? null : toDto(rec);
     },
+    setModelRef: (runId, modelRef) => {
+      const rec = find(runId);
+      if (rec !== undefined) rec.modelRef = modelRef;
+    },
     markStreaming: (runId, at = db.clock.now()) => {
       const rec = find(runId);
       if (rec === undefined) {

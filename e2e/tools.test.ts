@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type ElectronApplication, type Page, _electron as electron, expect, test } from '@playwright/test';
+import { allowConfirmations } from './confirmations';
 
 /**
  * R3 E2E: an own agent asks for tools through a fake OpenAI-compatible server;
@@ -141,9 +142,9 @@ test.describe('R3 tools, permissions and approvals (isolated profile)', () => {
     fake = await startFake();
     app = await electron.launch({ args: [APP_ENTRY, `--user-data-dir=${USER_DATA_DIR}`] });
     // Native dialogs cannot be driven: the folder choice and the write confirmation are answered here.
+    allowConfirmations(app);
     await app.evaluate(({ dialog }, path) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
-      dialog.showMessageBox = (async () => ({ response: 1, checkboxChecked: false })) as unknown as typeof dialog.showMessageBox;
     }, WORK);
     page = await app.firstWindow();
     await expect(page.getByTestId('status')).toHaveAttribute('data-status', 'ready', { timeout: 30_000 });

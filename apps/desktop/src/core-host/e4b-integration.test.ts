@@ -149,11 +149,18 @@ describe('R3.1 E4b: old results give way before anything is summarized', () => {
   });
 
   it('survives successive summaries and still asks before repeating a write', async () => {
-    const { ctx, thread } = await workspace(
-      [write('out.txt', 'ONCE'), ...reads(60), () => useTool('w2', 'fs__write_file', { path: 'out.txt', content: 'ONCE', expectedSha256: createHash('sha256').update('ONCE').digest('hex') }), () => say('done')],
+    let dir = '';
+    // The file changed in between, so writing ONCE again really does overwrite something.
+    const again: Step = () => {
+      writeFileSync(join(dir, 'out.txt'), 'CHANGED');
+      return useTool('w2', 'fs__write_file', { path: 'out.txt', content: 'ONCE', expectedSha256: createHash('sha256').update('CHANGED').digest('hex') });
+    };
+    const { folder, ctx, thread } = await workspace(
+      [write('out.txt', 'ONCE'), ...reads(60), again, () => say('done')],
       { contextWindow: 12_000, summary: '{"narrative":"s"}' },
       files(60),
     );
+    dir = folder;
     const approvals = ctx.answerApprovals('allow_once');
     const run = await ctx.runUntilSettled(thread.id, 'LITERAL-REQUEST');
     expect(run.status).toBe('completed');

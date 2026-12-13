@@ -33,6 +33,11 @@ const sha = (text: string): string => createHash('sha256').update(text).digest('
 /** `over` is what the file holds now; overwriting requires saying so. */
 const write = (content: string, path = 'out.txt', over?: string) => () =>
   useTool('w', 'fs__write_file', { path, content, ...(over === undefined ? {} : { expectedSha256: sha(over) }) });
+/** Someone else changed the file in between: writing X again really does overwrite it. */
+const writeXAgain = (folder: () => string) => () => {
+  writeFileSync(join(folder(), 'out.txt'), 'Y');
+  return write('X', 'out.txt', 'Y')();
+};
 const lastPayload = (request: ModelRequest): string => JSON.stringify(request.messages);
 
 async function workspace(script: Step[], access: 'read' | 'write' = 'read', extra: Parameters<typeof setup>[0] = {}) {
@@ -193,7 +198,9 @@ describe('R3.1 E3: repeating operations with effects', () => {
   }
 
   it('asks again for an identical write in the same run, even under a standing rule and after another write', async () => {
-    const { ctx, thread, approvals } = await ruled([write('X'), write('other', 'b.txt'), write('X', 'out.txt', 'X'), () => say('done')]);
+    let dir = '';
+    const { ctx, folder, thread, approvals } = await ruled([write('X'), write('other', 'b.txt'), writeXAgain(() => dir), () => say('done')]);
+    dir = folder;
     expect((await ctx.runUntilSettled(thread.id, 'go')).status).toBe('completed');
     // The first write creates the rule, which covers the unrelated one; the repeat asks.
     expect(warnings(approvals)).toEqual([[], ['repeat_done']]);
@@ -207,8 +214,16 @@ describe('R3.1 E3: repeating operations with effects', () => {
     expect(approvals).toHaveLength(1);
   });
 
+  it('asks nothing for a write that leaves the file as it already is', async () => {
+    const { ctx, thread, approvals } = await ruled([write('X'), write('X', 'out.txt', 'X'), () => say('done')]);
+    await ctx.runUntilSettled(thread.id, 'write X');
+    expect(approvals).toHaveLength(1);
+  });
+
   it('asks when the same request is sent again', async () => {
-    const { ctx, thread, approvals } = await ruled([write('X'), () => say('done'), write('X', 'out.txt', 'X'), () => say('done')]);
+    let dir = '';
+    const { ctx, folder, thread, approvals } = await ruled([write('X'), () => say('done'), writeXAgain(() => dir), () => say('done')]);
+    dir = folder;
     await ctx.runUntilSettled(thread.id, 'write X');
     await ctx.runUntilSettled(thread.id, 'write X');
     expect(warnings(approvals)).toEqual([[], ['repeat_done']]);
@@ -229,10 +244,10 @@ describe('R3.1 E3: repeating operations with effects', () => {
   });
 
   it('still knows after the history was compacted away', async () => {
-    const { ctx, thread, approvals } = await ruled([write('X'), () => say('done')]);
+    const { ctx, folder, thread, approvals } = await ruled([write('X'), () => say('done')]);
     await ctx.runUntilSettled(thread.id, 'write X');
     ctx.driver.run('DELETE FROM run_entries');
-    ctx.script.push(write('X', 'out.txt', 'X'), () => say('done'));
+    ctx.script.push(writeXAgain(() => folder), () => say('done'));
     await ctx.runUntilSettled(thread.id, 'write X');
     expect(warnings(approvals)).toEqual([[], ['repeat_done']]);
   });
@@ -524,8 +539,10 @@ describe('R3.1 E3 closure: resuming after a storage failure', () => {
 
 describe('R3.1 E3 closure: the repetition confirmation is for that operation only', () => {
   it('cannot be turned into a standing permission, and asks again next time', async () => {
-    const again = () => write('X', 'out.txt', 'X');
-    const { ctx, thread } = await workspace([write('X'), again(), again(), () => say('done')], 'write');
+    let dir = '';
+    const again = writeXAgain(() => dir);
+    const { ctx, folder, thread } = await workspace([write('X'), again, again, () => say('done')], 'write');
+    dir = folder;
     const asked: ApprovalDTO[] = [];
     const refused: unknown[] = [];
     ctx.services.bus.on('approval.requested', (event) => {

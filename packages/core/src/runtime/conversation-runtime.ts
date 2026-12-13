@@ -210,6 +210,7 @@ export class ConversationRuntime {
   /** Runs the user cancelled whose cancellation the store has not taken yet. */
   private readonly unsavedCancels = new Set<string>();
   private readonly manualCompactions = new Map<string, AbortController>();
+  private readonly compactingWith = new Map<string, ModelRef>();
   private cancelRetryTimer: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
 
@@ -709,6 +710,16 @@ export class ConversationRuntime {
   }
 
   /** Answers the calls a closed run left open; recovery repeats it if it cannot be saved now. */
+  private settleTools(record: ActiveRunRecord): void {
+    // A cancelled operation still running is left as it is until it ends.
+    if (this.lingering.get(record.threadId) === record.runId) return;
+    try {
+      this.engine.settleTools(record.threadId, record.runId);
+    } catch {
+      this.logger.log('error', 'tool calls could not be settled', { runId: record.runId });
+    }
+  }
+
   private settleTranscript(runId: string): void {
     try {
       this.completeTranscript(runId);
@@ -765,6 +776,7 @@ export class ConversationRuntime {
     }
     const controller = new AbortController();
     this.manualCompactions.set(threadId, controller);
+    this.compactingWith.set(threadId, modelRef);
     const abort = (): void => controller.abort();
     this.shutdownSignal?.addEventListener('abort', abort, { once: true });
     try {
@@ -776,7 +788,26 @@ export class ConversationRuntime {
     } finally {
       this.shutdownSignal?.removeEventListener('abort', abort);
       this.manualCompactions.delete(threadId);
+      this.compactingWith.delete(threadId);
     }
+  }
+
+  /** Asks a live run to close after its current step. False when there is none to ask. */
+  yieldRun(runId: string, withdraw = false): boolean {
+    const record = this.activeRuns.get(runId);
+    if (record === undefined || record.cancelRequested || record.finalized) return false;
+    record.yieldRequested = !withdraw;
+    return true;
+  }
+
+  /** The models answering or summarizing right now: none of them may be unloaded. */
+  modelsInUse(): ModelRef[] {
+    return [...[...this.activeRuns.values()].map((record) => record.modelRef), ...this.compactingWith.values()];
+  }
+
+  /** Stops a compaction the user asked for. The history is as it was. */
+  cancelCompaction(threadId: string): void {
+    this.manualCompactions.get(threadId)?.abort();
   }
 
   private requireThread(threadId: string): void {
@@ -994,6 +1025,7 @@ export class ConversationRuntime {
 
   /** Releases every resource tied to a finalized run (no-leaks parity). */
   private releaseRecord(record: ActiveRunRecord): void {
+    this.settleTools(record);
     this.activeRuns.delete(record.runId);
     record.detachShutdown?.();
     record.detachShutdown = null;
@@ -1119,7 +1151,7 @@ export class ConversationRuntime {
    * triggering user message is already persisted, so no duplication occurs;
    * only `interrupted` runs can resume and the thread gate still applies.
    */
-  async resumeRun(runId: string): Promise<RunDTO> {
+  async resumeRun(runId: string, chosen?: ModelRef): Promise<RunDTO> {
     this.assertUsable();
     const run = this.runs.get(runId);
     if (run === null) {
@@ -1132,8 +1164,10 @@ export class ConversationRuntime {
       );
     }
     this.assertNoLingering(run.threadId);
+    const modelRef = chosen ?? run.modelRef;
+    const switched = modelRef.providerId !== run.modelRef.providerId || modelRef.modelId !== run.modelRef.modelId;
     // The card keeps offering to continue: it is refused only until the provider's wait is over.
-    if (run.stopReason === 'provider_wait' && this.clock.now() < Date.parse(run.stopDetail ?? '')) {
+    if (!switched && run.stopReason === 'provider_wait' && this.clock.now() < Date.parse(run.stopDetail ?? '')) {
       throw new DomainError('INVALID_REQUEST', `the provider asked to wait until ${run.stopDetail!}`, {
         details: { reason: 'provider_wait' },
       });
@@ -1155,17 +1189,23 @@ export class ConversationRuntime {
     }
     this.assertStillCurrent(run, thread);
     this.completeTranscript(run.id);
-    const resolved = await this.providers.resolve(run.modelRef);
+    const resolved = await this.providers.resolve(modelRef);
     const offered = this.engine.offerFor(run.threadId, resolved);
-    const preview = this.context.plan(contextInput(run.threadId, run.modelRef, resolved, offered));
+    // The record holds tool calls and results: a model without tools cannot be given them.
+    if (switched && offered === null && (this.engine.offerFor(run.threadId, { ...resolved, supportsTools: true }) !== null) && this.transcripts.lastTurn(runId) > 0) {
+      throw new DomainError('INVALID_REQUEST', 'the chosen model cannot use the tools this run already used', {
+        details: { reason: 'model_incompatible' },
+      });
+    }
+    const preview = this.context.plan(contextInput(run.threadId, modelRef, resolved, offered));
     if (!preview.fits && (preview.fixedOverflow || !this.context.canCompact(run.threadId))) {
-      throw this.context.overflowError(preview, run.modelRef.modelId);
+      throw this.context.overflowError(preview, modelRef.modelId);
     }
     const startedAt = this.clock.now();
     const record: ActiveRunRecord = {
       runId,
       threadId: run.threadId,
-      modelRef: run.modelRef,
+      modelRef,
       resolved,
       estimatedInputTokens: preview.dto.estimatedInputTokens,
       controller: new AbortController(),
@@ -1240,10 +1280,11 @@ export class ConversationRuntime {
         });
       }
       this.runs.markStreaming(runId, startedAt);
+      if (switched) this.runs.setModelRef(runId, modelRef);
     });
     this.attachShutdown(record);
     this.activeRuns.set(runId, record);
-    this.emitRunState(runId, run.threadId, 'streaming', startedAt, run.modelRef);
+    this.emitRunState(runId, run.threadId, 'streaming', startedAt, modelRef);
     void this.executeRun(record).catch(() => {
       this.logger.log('error', 'run execution failed unexpectedly', {
         runId,

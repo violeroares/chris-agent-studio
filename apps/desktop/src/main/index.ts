@@ -36,7 +36,8 @@ import {
   WINDOW_SET_CHROME_CHANNEL,
   WINDOW_SET_ZOOM_CHANNEL,
 } from '../shared/ports';
-import { PERMISSION_CONFIRM_TEXT, permissionConfirmDetail } from './permission-confirm';
+import { askToConfirm } from './confirm-window';
+import { PERMISSION_CONFIRM_TEXT, permissionConfirmDetail, WRITE_CONFIRM_TEXT } from './permission-confirm';
 import { CSP_DEV, CSP_PROD, mimeForPath, resolveRendererAsset } from './security';
 import { APP_HOST, APP_SCHEME, DEV_ORIGIN_PREFIXES, validateIpcSender } from './ipc-auth';
 import { CHROME_OVERLAY_HEIGHT, resolveChrome, type ThemePreference } from './chrome';
@@ -329,69 +330,32 @@ async function pickAvatar(): Promise<string | null | false> {
   }
 }
 
-const WRITE_CONFIRM_TEXT = {
-  es: {
-    title: 'Permitir escritura',
-    message: '¿Permitir que los agentes escriban en esta carpeta?',
-    detail: (project: string, folder: string): string =>
-      `Proyecto: ${project}\nCarpeta: ${folder}\n\nCada escritura seguirá pidiendo tu aprobación, salvo las reglas que crees tú. Los agentes podrán crear, modificar y reemplazar archivos de esta carpeta.`,
-    allow: 'Permitir escritura',
-    cancel: 'Cancelar',
-  },
-  en: {
-    title: 'Allow writing',
-    message: 'Allow agents to write in this folder?',
-    detail: (project: string, folder: string): string =>
-      `Project: ${project}\nFolder: ${folder}\n\nEach write will still ask for your approval, except for rules you create. Agents will be able to create, modify and replace files in this folder.`,
-    allow: 'Allow writing',
-    cancel: 'Cancel',
-  },
-} as const;
-
-/** Native confirmation (UX-06): the user, not the renderer, decides to widen what agents may do. */
+/** UX-06: the user, not the renderer, decides to widen what agents may do. */
 async function confirmPermissions(scope: string, name: string, changes: readonly string[]): Promise<boolean> {
   if (mainWindow === null || mainWindow.isDestroyed() || changes.length === 0) {
     return false;
   }
-  const text = app.getLocale().toLowerCase().startsWith('es') ? PERMISSION_CONFIRM_TEXT.es : PERMISSION_CONFIRM_TEXT.en;
+  const lang = app.getLocale().toLowerCase().startsWith('es') ? 'es' : 'en';
+  const text = PERMISSION_CONFIRM_TEXT[lang];
   try {
-    const result = await dialog.showMessageBox(mainWindow, {
-      type: 'warning',
-      title: text.title,
-      message: text.message,
-      detail: permissionConfirmDetail(text, scope, name, changes),
-      buttons: [text.cancel, text.allow],
-      defaultId: 0,
-      cancelId: 0,
-      noLink: true,
-    });
-    return result.response === 1;
+    return await askToConfirm(mainWindow, { ...text, lang, detail: permissionConfirmDetail(text, scope, name, changes) });
   } catch {
-    console.error('[main] permission confirmation dialog failed');
+    console.error('[main] permission confirmation failed');
     return false;
   }
 }
 
-/** Native confirmation (R3): the user, not the renderer, decides to raise a folder to write access. */
-async function confirmWriteAccess(projectName: string, folderPath: string): Promise<boolean> {
+/** R3: the user, not the renderer, decides to raise a folder to write access. */
+async function confirmWriteAccess(projectName: string, folderPath: string, writes: string): Promise<boolean> {
   if (mainWindow === null || mainWindow.isDestroyed()) {
     return false;
   }
-  const text = app.getLocale().toLowerCase().startsWith('es') ? WRITE_CONFIRM_TEXT.es : WRITE_CONFIRM_TEXT.en;
+  const lang = app.getLocale().toLowerCase().startsWith('es') ? 'es' : 'en';
+  const text = WRITE_CONFIRM_TEXT[lang];
   try {
-    const result = await dialog.showMessageBox(mainWindow, {
-      type: 'warning',
-      title: text.title,
-      message: text.message,
-      detail: text.detail(projectName, folderPath),
-      buttons: [text.cancel, text.allow],
-      defaultId: 0,
-      cancelId: 0,
-      noLink: true,
-    });
-    return result.response === 1;
+    return await askToConfirm(mainWindow, { ...text, lang, detail: text.detail(projectName, folderPath, writes) });
   } catch {
-    console.error('[main] write confirmation dialog failed');
+    console.error('[main] write confirmation failed');
     return false;
   }
 }
@@ -410,12 +374,12 @@ function startCoreHost(): void {
   // ADR-047: the Core Host asks for the native folder dialog on the control
   // channel; the renderer takes no part in choosing the path.
   coreHost.on('message', (message: unknown) => {
-    const data = message as { type?: unknown; id?: unknown; projectName?: unknown; folderPath?: unknown } | null;
+    const data = message as { type?: unknown; id?: unknown; projectName?: unknown; folderPath?: unknown; writes?: unknown } | null;
     if (data?.type === CORE_HOST_CONFIRM_WRITE_TYPE && typeof data.id === 'number') {
       const confirmId = data.id;
       const projectName = typeof data.projectName === 'string' ? data.projectName.slice(0, 200) : '';
       const folderPath = typeof data.folderPath === 'string' ? data.folderPath.slice(0, 1_000) : '';
-      void confirmWriteAccess(projectName, folderPath).then((confirmed) => {
+      void confirmWriteAccess(projectName, folderPath, String(data.writes)).then((confirmed) => {
         if (coreHost === (forked as unknown as UtilityChild)) {
           coreHost.postMessage({ type: CORE_HOST_WRITE_CONFIRMED_TYPE, id: confirmId, confirmed });
         }

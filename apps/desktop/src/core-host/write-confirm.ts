@@ -10,7 +10,7 @@ interface ControlPort {
   postMessage(message: unknown): void;
 }
 
-/** Asks main to confirm in a native dialog; answers `false` on anything but a clear yes. */
+/** Asks main to confirm in its own window; answers `false` on anything but a clear yes. */
 export function createConfirmers(port: ControlPort): {
   readonly writeAccess: WriteAccessConfirmer;
   readonly permissions: PermissionConfirmer;
@@ -36,7 +36,7 @@ export function createConfirmers(port: ControlPort): {
     });
   return {
     writeAccess: (info) =>
-      ask({ type: CORE_HOST_CONFIRM_WRITE_TYPE, projectName: info.projectName, folderPath: info.folderPath }),
+      ask({ type: CORE_HOST_CONFIRM_WRITE_TYPE, projectName: info.projectName, folderPath: info.folderPath, writes: info.writes }),
     permissions: (info) =>
       ask({ type: CORE_HOST_CONFIRM_PERMISSIONS_TYPE, scope: info.scope, name: info.name, changes: info.changes }),
   };

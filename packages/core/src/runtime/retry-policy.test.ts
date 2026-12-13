@@ -37,7 +37,11 @@ describe('decideRetry', () => {
     expect(limited(0)).toEqual({ kind: 'retry', delayMs: 2_000 });
   });
 
-  it.each(['AUTH_INVALID', 'AUTH_EXPIRED', 'INVALID_REQUEST', 'CONTENT_FILTERED', 'PERMISSION_DENIED', 'ENGINE_OUT_OF_MEMORY', 'CONTEXT_OVERFLOW', 'INTERNAL'] as const)(
+  it('does not insist when the machine has no room, and leaves the run resumable', () => {
+    expect(decideRetry(error('ENGINE_OUT_OF_MEMORY'), none, middle)).toEqual({ kind: 'give_up', reason: 'engine_oom' });
+  });
+
+  it.each(['AUTH_INVALID', 'AUTH_EXPIRED', 'INVALID_REQUEST', 'CONTENT_FILTERED', 'PERMISSION_DENIED', 'CONTEXT_OVERFLOW', 'INTERNAL'] as const)(
     'never retries %s',
     (code) => {
       expect(decideRetry(error(code), none, middle)).toEqual({ kind: 'permanent' });

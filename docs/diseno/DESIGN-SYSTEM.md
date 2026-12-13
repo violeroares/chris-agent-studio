@@ -404,3 +404,26 @@ Prototipo vigente: `prototipos/claude-v2.5.html` (V2.4 queda como referencia his
 - **Superficies:** filas limpias con separadores suaves antes que tarjetas; sombra solo en capas flotantes y en el composer.
 - **Acciones secundarias:** visibles al pasar el cursor y con el foco del teclado; donde no hay hover, siempre visibles. Las acciones importantes no dependen del ratón.
 
+## 20. Referencia visual y de experiencia: Claude Code Desktop (CAS 0.0.5)
+
+**Directiva vigente, también para los desarrollos futuros.** La referencia visual y de experiencia de CAS es Claude Code Desktop. Se reproduce con la mayor fidelidad posible su distribución, proporciones, densidad, espaciados, jerarquías, interacciones, animaciones y comportamiento. Si un componente ya está bien resuelto allí, se reproduce en lugar de inventar otro.
+
+Reglas:
+
+- Se conservan la identidad, el nombre, los colores de marca, el Icon System propio y las funciones específicas de CAS. No se usan recursos gráficos, código ni logotipos propietarios de Claude.
+- Las referencias son las capturas que aporta el usuario y las de `referencias/`. Cuando falte una referencia concreta, no se le atribuye a Claude Desktop ningún detalle: se resuelve con el criterio de esta guía y se dice que es propio.
+- Donde esta sección contradiga a las anteriores, vale esta.
+
+| Elemento | Medida o comportamiento |
+|---|---|
+| Texto de interfaz y barra lateral | 14 px (`--fs-ui`); texto auxiliar 12,5 px (`--fs-meta`) |
+| Filas de navegación | 32 px, iconos de 19 px |
+| Lista de tareas | Contenedor con borde y radio 14; filas de 26 px; hecha = círculo lleno con marca y texto atenuado; en curso = arco girando y texto pleno; pendiente = círculo discontinuo; en espera, bloqueada, fallida y omitida con marca propia. Sin etiqueta de estado visible en cada fila (sigue disponible para lectores de pantalla); detalles bajo demanda |
+| Actividad de herramientas | Nivel 1: una sola línea de texto, sin tarjeta, cerrada siempre por defecto, con contadores, errores y líneas +/−. Nivel 2: lista con separadores finos. Nivel 3: comando coloreado, salida con desplazamiento interno, diff |
+| Archivos creados o cambiados | Tarjeta al final de la respuesta, una fila por archivo con sus líneas |
+| Indicador de actividad | Cuatro puntos animados, tiempo transcurrido, tokens estimados (≈) y estado real; desaparece al terminar |
+| Composer en una conversación | Una línea, radio 22, «+» a la izquierda, detener/enviar y dictado a la derecha; modelo, modo y anillo de contexto debajo, alineados a la derecha. En el inicio conserva la forma amplia |
+| Panel de contexto | Porcentaje y total arriba, barra segmentada fina, leyenda densa, umbral, compactar, y el resto plegado |
+| Confirmaciones | Ventana propia de CAS; nunca el cuadro de mensaje del sistema ni `window.confirm` |
+| Movimiento reducido | Las animaciones se detienen sin perder la información del estado |
+

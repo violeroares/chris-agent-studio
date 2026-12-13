@@ -123,6 +123,8 @@ export interface RunStorePort {
   listByThread(threadId: string): RunDTO[];
   findActiveByThread(threadId: string): RunDTO | null;
   markStreaming(runId: string, at?: number): void;
+  /** The model that answers from now on, when the user continues a run with another one. */
+  setModelRef(runId: string, modelRef: ModelRef): void;
   markCompleted(runId: string, at: number, usage: RunUsage | null): void;
   markCancelled(runId: string, at: number): void;
   markFailed(runId: string, at: number, error: DomainErrorDTO): void;
@@ -210,6 +212,7 @@ export const EMPTY_CONTEXT_SOURCES: ContextSourcePort = {
 export interface ProviderDefaults {
   readonly maxOutputTokens?: number | undefined;
   readonly temperature?: number | undefined;
+  readonly topP?: number | undefined;
   readonly reasoningBudgetTokens?: number | undefined;
 }
 

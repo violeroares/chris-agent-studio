@@ -152,9 +152,21 @@ describe('ToolCallGroup', () => {
     expect(screen.getByTestId(`tool-call-tcl_${ID(3)}`).getAttribute('data-status')).toBe('denied');
   });
 
-  it('keeps the group open while a call waits for approval', () => {
+  it('never opens by itself, and says in its line what is waiting', () => {
     wrap(<ToolCallGroup calls={[call({ status: 'pending_approval', resultText: null, endedAt: null, durationMs: null })]} />);
-    expect(screen.getByTestId('tool-group').hasAttribute('open')).toBe(true);
+    const group = screen.getByTestId('tool-group');
+    expect(group.hasAttribute('open')).toBe(false);
+    expect(group.querySelector(':scope > summary')!.textContent).toContain("esperando aprobación");
+  });
+
+  it('counts the lines the writes that happened added and removed', () => {
+    const write = (over: Partial<ToolCallDTO>) =>
+      call({ toolName: 'fs.write_file', view: { title: 'Create file', target: 'C:\\w\\a.ts', cwd: null, lines: [{ label: 'diff', value: '+252 -0' }], preview: null, warnings: [] }, ...over });
+    wrap(<ToolCallGroup calls={[write({ runId: 'run_counts' }), write({ id: 'denied', runId: 'run_counts', status: 'denied' })]} />);
+    const line = screen.getByTestId('tool-group').querySelector(':scope > summary')!.textContent!;
+    expect(line).toContain('Creó un archivo');
+    expect(line).toContain('+252');
+    expect(line).not.toContain('+504');
   });
 });
 

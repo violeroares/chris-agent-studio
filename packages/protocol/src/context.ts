@@ -111,6 +111,8 @@ export const contextGetResultSchema = z.object({
   /** How many times this conversation has been compacted. */
   compactionCount: z.number().int().nonnegative().optional(),
 });
+export const contextCancelCompactParamsSchema = z.object({ threadId: entityIdSchema }).strict();
+
 /** null = there was nothing old enough to compact. */
 export const contextCompactResultSchema = z.object({ compaction: compactionDtoSchema.nullable() });
 export const compactionsListResultSchema = z.object({ compactions: z.array(compactionDtoSchema) });

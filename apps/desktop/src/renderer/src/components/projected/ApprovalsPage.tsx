@@ -28,7 +28,7 @@ import { SectionTabs } from '../SectionTabs';
 import { ApprovalCard, describePattern } from '../tools/ApprovalCard';
 import { localizeView } from '../tools/localize-view';
 import { useApprovals, type ToolsClient } from '../tools/data';
-import { errorText, useAgents, useProjects, useRemote } from '../workspace/data';
+import { announceProjectsChanged, errorText, useAgents, useProjects, useRemote } from '../workspace/data';
 import { PermissionSettings } from '../permissions/PermissionSettings';
 import { EmptyState, Note, ProjectedDialog } from './ui';
 
@@ -183,6 +183,7 @@ function Folders({ client, projects, reload }: { client: ToolsClient | null; pro
     setNotice(null);
     try {
       await client.request(PROJECTS_SET_FOLDER_ACCESS_METHOD, { projectId: project.id, folderId, access }, { timeoutMs: 30 * 60_000 });
+      announceProjectsChanged();
       reload();
     } catch {
       // Raising the access needs the user's answer in a native dialog; anything else is a refusal.

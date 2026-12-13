@@ -54,3 +54,18 @@ describe('classifyRepeat', () => {
     expect(classifyRepeat([prior({ canonicalJson: '{"path":"b"}', sameRun: true })], key)).toBe('none');
   });
 });
+
+describe('repeatable operations', () => {
+  const again = (over: Partial<PriorOperation>) => classifyRepeat([prior({ sameRun: true, trustLevel: 'N2', ...over })], key, true);
+
+  it('asks nothing after a known outcome, successful or not', () => {
+    expect(again({})).toBe('none');
+    expect(again({ outcome: 'failed', callStatus: 'failed' })).toBe('none');
+  });
+
+  it('still asks when the earlier result is uncertain', () => {
+    expect(again({ outcome: null })).toBe('uncertain');
+    expect(again({ outcome: 'unknown' })).toBe('uncertain');
+    expect(again({ outcome: 'failed', callStatus: 'cancelled' })).toBe('uncertain');
+  });
+});

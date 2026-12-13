@@ -10,6 +10,8 @@ E9 autorizada para integrar, empaquetar sin firma y publicar solo el código tra
 
 E10.2 (versión 0.0.3, preparada en `fix/r3.1-context-retention`): la prueba real con Basalt fue satisfactoria según Chris. **Pendiente de cierre formal:** la verificación independiente exigida por AGENTS.md, pospuesta por decisión de Chris. Ver `docs/desarrollo/R3.1-PROGRESO.md`.
 
+**CAS 0.0.5 (2026-12-13), candidata de uso interno en `feat/0.0.5`.** E0 a E10 del backlog implementadas (ADR-094 a 102). Commit local, sin push ni integración. Pendiente para el cierre formal: la verificación por un agente distinto. Ver `docs/desarrollo/ENTREGA-CANDIDATO-0.0.5.md`.
+
 **CAS 0.0.4 (2026-12-13), candidata en `feat/dogfooding-improvements`, sin push ni integración.** V2.5 (E0–E13) y E11.1 implementadas; auditoría independiente de Codex con 13 hallazgos, 11 corregidos, CAS-004-12 diferido y CAS-004-13 aceptado; verificación independiente de las correcciones «apto para validación final». Pendiente: validación real de Chris con la app instalada, incluida E10.2, que sigue sin cierre formal. Ver `docs/desarrollo/AUDITORIA-004-ENTREGA.md` y `docs/desarrollo/BACKLOG.md`.
 
 ## 1. Estado actual

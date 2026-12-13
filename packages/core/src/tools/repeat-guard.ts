@@ -39,24 +39,26 @@ function keyOf(stored: string | null): string | null {
   }
 }
 
-function judge(prior: PriorOperation): RepeatVerdict {
+function judge(prior: PriorOperation, repeatable: boolean): RepeatVerdict {
   const userSaysDone = prior.resolution === 'marked_done';
   const uncertain =
     prior.outcome === null ||
     prior.outcome === 'unknown' ||
     prior.callStatus === 'cancelled' ||
     // A command that failed, timed out or was stopped may have done part of its work.
-    (prior.outcome === 'failed' && prior.trustLevel === 'N2');
+    (prior.outcome === 'failed' && prior.trustLevel === 'N2' && !repeatable);
   if (uncertain && !userSaysDone) return 'uncertain';
+  // A test run or a write that changes nothing has nothing to duplicate once its outcome is known.
+  if (repeatable) return 'none';
   if (!userSaysDone && prior.outcome !== 'succeeded') return 'none';
   return prior.sameRun || prior.sameRequest || prior.runStatus !== 'completed' ? 'done' : 'none';
 }
 
-export function classifyRepeat(priors: readonly PriorOperation[], key: string): RepeatVerdict {
+export function classifyRepeat(priors: readonly PriorOperation[], key: string, repeatable = false): RepeatVerdict {
   let verdict: RepeatVerdict = 'none';
   for (const prior of priors) {
     if (keyOf(prior.canonicalJson) !== key) continue;
-    const judged = judge(prior);
+    const judged = judge(prior, repeatable);
     if (judged === 'uncertain') return judged;
     if (judged === 'done') verdict = judged;
   }

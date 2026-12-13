@@ -447,6 +447,21 @@ function lineDiffSummary(before: string, after: string): string {
   return `${a.length} → ${b.length} lines`;
 }
 
+/** Lines that are new and lines that are gone, however they moved: "+3 -1". */
+export function lineCounts(before: string | null, after: string): string {
+  const split = (text: string): string[] => (text === '' ? [] : text.replace(/\r?\n$/, '').split(/\r?\n/));
+  const left = new Map<string, number>();
+  for (const line of split(before ?? '')) left.set(line, (left.get(line) ?? 0) + 1);
+  let added = 0;
+  for (const line of split(after)) {
+    const count = left.get(line) ?? 0;
+    if (count > 0) left.set(line, count - 1);
+    else added += 1;
+  }
+  const removed = [...left.values()].reduce((total, count) => total + count, 0);
+  return `+${String(added)} -${String(removed)}`;
+}
+
 function previewOf(text: string): string {
   const lines = text.split('\n');
   return clip(lines.slice(0, 40).join('\n') + (lines.length > 40 ? `\n… ${lines.length - 40} more lines` : ''), 4_000);
@@ -531,12 +546,13 @@ export function createWriteTool(options: FileToolsOptions): ToolDefinition {
           lines: [
             { label: 'size', value: `${data.length} bytes` },
             ...(resolved.exists ? [{ label: 'change', value: lineDiffSummary(before, args.content) }] : []),
+            { label: 'diff', value: lineCounts(resolved.exists ? before : null, args.content) },
             ...(resolved.missingDirs.length > 0 ? [{ label: 'new folders', value: String(resolved.missingDirs.length) }] : []),
           ],
           preview: previewOf(args.content),
           warnings,
         }),
-        classification: writeClassification(resolved),
+        classification: { ...writeClassification(resolved), repeatable: existingSha === newSha },
         handle: { resolved, data, existingSha, newSha },
       };
     },
@@ -629,6 +645,7 @@ export function createEditTool(options: FileToolsOptions): ToolDefinition {
           lines: [
             { label: 'replacements', value: String(args.replaceAll === true ? occurrences : 1) },
             { label: 'change', value: lineDiffSummary(text, updated) },
+            { label: 'diff', value: lineCounts(text, updated) },
           ],
           preview: clip(`- ${oldText.split('\n').slice(0, 12).join('\n- ')}\n+ ${newText.split('\n').slice(0, 12).join('\n+ ')}`, 4_000),
           warnings: warningsFor(resolved, ['overwrites_existing']),

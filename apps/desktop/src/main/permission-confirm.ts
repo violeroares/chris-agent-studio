@@ -38,6 +38,41 @@ export const PERMISSION_CONFIRM_TEXT = {
   },
 } as const;
 
+/** What writing into the folder will mean under the permissions in force. */
+const WRITES = {
+  es: {
+    allow: 'Con los permisos actuales, las escrituras en esta carpeta se harán sin preguntar, salvo en archivos sensibles.',
+    ask: 'Cada escritura seguirá pidiendo tu aprobación, salvo las reglas que crees tú.',
+    deny: 'La escritura sigue denegada por la configuración de permisos hasta que la cambies.',
+  },
+  en: {
+    allow: 'Under the current permissions, writes in this folder happen without asking, except for sensitive files.',
+    ask: 'Each write will still ask for your approval, except for rules you create.',
+    deny: 'Writing stays denied by the permission settings until you change them.',
+  },
+} as const;
+
+const writesText = (lang: 'es' | 'en', writes: string): string => WRITES[lang][writes === 'allow' || writes === 'deny' ? writes : 'ask'];
+
+export const WRITE_CONFIRM_TEXT = {
+  es: {
+    title: 'Permitir escritura',
+    message: '¿Permitir que los agentes escriban en esta carpeta?',
+    detail: (project: string, folder: string, writes: string): string =>
+      `Proyecto: ${project}\nCarpeta: ${folder}\n\n${writesText('es', writes)} Los agentes podrán crear, modificar y reemplazar archivos de esta carpeta.`,
+    allow: 'Permitir escritura',
+    cancel: 'Cancelar',
+  },
+  en: {
+    title: 'Allow writing',
+    message: 'Allow agents to write in this folder?',
+    detail: (project: string, folder: string, writes: string): string =>
+      `Project: ${project}\nFolder: ${folder}\n\n${writesText('en', writes)} Agents will be able to create, modify and replace files in this folder.`,
+    allow: 'Allow writing',
+    cancel: 'Cancel',
+  },
+} as const;
+
 export function permissionConfirmDetail(
   text: (typeof PERMISSION_CONFIRM_TEXT)['es' | 'en'],
   scope: string,

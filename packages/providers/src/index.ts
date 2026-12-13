@@ -15,3 +15,4 @@ export * from './timeouts';
 export * from './openai-compatible';
 export * from './anthropic';
 export * from './openai';
+export * from './ollama';

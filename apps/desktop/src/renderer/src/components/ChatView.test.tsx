@@ -854,6 +854,28 @@ describe('R1-UX1-B.3 V2.4 conversation surface', () => {
     expect(screen.getByText('Sin modelos descubiertos')).toBeTruthy();
   });
 
+  it('says so when a finished run answered nothing', async () => {
+    renderChat(fakeClient({ messages: [message(), message({ id: MSG_ASSISTANT, role: 'assistant', text: '', runId: RUN_ID })] }), { modelRef: MODEL_REF });
+    await loadChat();
+    expect(screen.getByTestId(`empty-answer-${MSG_ASSISTANT}`)).toBeTruthy();
+  });
+
+  it('offers the next step of a finished answer and sends it only when chosen', async () => {
+    const client = fakeClient({
+      messages: [message(), message({ id: MSG_ASSISTANT, role: 'assistant', text: 'No pude.', runId: RUN_ID })],
+      toolCalls: [{
+        id: `tcl_${'0'.repeat(25)}1`, runId: RUN_ID, threadId: THREAD_ID, seq: 0, toolName: 'terminal.run', toolVersion: '1', trustLevel: 'N2', effects: ['exec'], status: 'failed',
+        inputSummary: 'npm test', view: null, resultText: null, resultTruncated: false, errorCode: null, approvalId: null, operationDigest: null, checkpointId: null, startedAt: TS, endedAt: TS, durationMs: 1,
+      }],
+    });
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    const chip = await screen.findByTestId('suggestion-retry');
+    expect(client.requests.filter((entry) => entry.method === 'chat.send')).toHaveLength(0);
+    fireEvent.click(chip);
+    await waitFor(() => expect(client.requests.filter((entry) => entry.method === 'chat.send')).toHaveLength(1));
+  });
+
   it('regenerates the last user message from the last assistant response', async () => {
     const client = fakeClient({
       messages: [
@@ -1099,14 +1121,14 @@ describe('ChatView — run status and recoverable stops (R3.1 E3)', () => {
     await streaming(fakeClient({ toolCalls: [call('pending_approval')] }));
     await waitFor(() => expect(screen.getByTestId('run-status').textContent).toContain('Esperando aprobación'));
     expect(screen.getByTestId('run-status').textContent).toContain('1 operación');
-    expect(screen.getByTestId('run-status').textContent).toMatch(/\d+:\d{2}/);
+    expect(screen.getByTestId('run-status').textContent).toMatch(/\d+s/);
   });
 
   it('keeps saying it is cancelling until the operation ends', async () => {
     const snapshot: { unconfirmed: { runId: string; stillRunning: boolean }[] } = { unconfirmed: [] };
     const client = fakeClient(snapshot);
     await streaming(client);
-    expect(screen.getByTestId('run-status').textContent).toContain('Ejecutando');
+    expect(screen.getByTestId('run-status').textContent).toContain('Pensando');
     client.emit('run.state', { ...at, status: 'streaming', cancelling: true });
     expect(screen.getByTestId('run-status').textContent).toContain('Cancelando');
     snapshot.unconfirmed = [{ runId: RUN_ID, stillRunning: true }];
@@ -1244,7 +1266,7 @@ describe('ChatView: states of a run (R3.1 E6)', () => {
         operationDigest: null, checkpointId: null, startedAt: TS, endedAt: null, durationMs: null,
       }],
     });
-    await waitFor(() => expect(status()).toContain('Ejecutando herramientas'));
+    await waitFor(() => expect(status()).toContain('Leyendo archivos'));
   });
 
   it('does not offer to continue before the wait is over, and dates it in the app language', async () => {

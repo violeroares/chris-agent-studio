@@ -20,7 +20,7 @@ import {
 import type { Route } from '../../routes';
 import { Icon, type IconName } from '../icons';
 import { SectionTabs } from '../SectionTabs';
-import {
+import { announceProjectsChanged,
   errorText,
   modelKey,
   useAgents,
@@ -39,6 +39,7 @@ async function pickFolder(client: WorkspaceClient): Promise<string | null> {
 
 async function addFolder(client: WorkspaceClient, projectId: string, path: string): Promise<void> {
   projectResultSchema.parse(await client.request(PROJECTS_ADD_FOLDER_METHOD, { projectId, path }));
+  announceProjectsChanged();
 }
 
 /** Composer anatomy for surfaces whose conversations do not exist yet. */
@@ -483,7 +484,7 @@ function ProjectDetails({
                   className="ib sm"
                   aria-label={t('r2_removeNamed', { name: folder.path })}
                   title={t('r2_remove')}
-                  onClick={() => run(() => client.request(PROJECTS_REMOVE_FOLDER_METHOD, { projectId: project.id, folderId: folder.id }))}
+                  onClick={() => run(() => client.request(PROJECTS_REMOVE_FOLDER_METHOD, { projectId: project.id, folderId: folder.id }).then(announceProjectsChanged))}
                 >
                   <Icon name="x" size="xs" />
                 </button>

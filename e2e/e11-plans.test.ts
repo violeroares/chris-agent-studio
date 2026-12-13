@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type ElectronApplication, type Page, _electron as electron, expect, test } from '@playwright/test';
+import { allowConfirmations } from './confirmations';
 
 /**
  * E11.1: a work plan in the real app, with a scripted local model and a temporary profile.
@@ -186,9 +187,9 @@ test('a plan is followed in the conversation through approval, stop and restart'
   let app: ElectronApplication | null = null;
   const launch = async (): Promise<Page> => {
     app = await electron.launch({ args: [APP_ENTRY, `--user-data-dir=${join(root, 'profile')}`, '--force-device-scale-factor=1'] });
+    allowConfirmations(app);
     await app.evaluate(({ dialog }, path) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
-      dialog.showMessageBox = (async () => ({ response: 1, checkboxChecked: false })) as unknown as typeof dialog.showMessageBox;
     }, work);
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
     const page = await app.firstWindow();

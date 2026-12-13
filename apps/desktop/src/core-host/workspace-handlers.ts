@@ -5,6 +5,7 @@ import {
   AGENTS_LIST_METHOD,
   AGENTS_UPDATE_METHOD,
   COMPACTIONS_LIST_METHOD,
+  CONTEXT_CANCEL_COMPACT_METHOD,
   CONTEXT_COMPACT_METHOD,
   CONTEXT_GET_METHOD,
   DomainError,
@@ -32,6 +33,7 @@ import {
   agentsDeleteParamsSchema,
   agentsUpdateParamsSchema,
   compactionsListParamsSchema,
+  contextCancelCompactParamsSchema,
   contextCompactParamsSchema,
   contextGetParamsSchema,
   memoryCreateParamsSchema,
@@ -302,6 +304,10 @@ export function createWorkspace(driver: SqlDriver) {
       [CONTEXT_COMPACT_METHOD]: async (params) => {
         const input = contextCompactParamsSchema.parse(params ?? {});
         return { compaction: await deps.runtime.compactThread(input.threadId, input.modelRef) };
+      },
+      [CONTEXT_CANCEL_COMPACT_METHOD]: (params) => {
+        deps.runtime.cancelCompaction(contextCancelCompactParamsSchema.parse(params ?? {}).threadId);
+        return {};
       },
       [COMPACTIONS_LIST_METHOD]: (params) => ({
         compactions: compactions.list(compactionsListParamsSchema.parse(params ?? {}).threadId),

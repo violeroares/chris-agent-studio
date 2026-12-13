@@ -1,19 +1,8 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { PlanDTO, PlanTaskDTO } from '@cas/protocol';
-import { Icon, type IconName } from '../icons';
+import { Icon } from '../icons';
 import { openTasks, planMood, planProgress, taskMood, type PlanMood, type RunFacts, type TaskMood } from './status';
-
-const TASK_ICONS: Record<TaskMood, IconName> = {
-  pending: 'clock',
-  in_progress: 'pulse',
-  awaiting: 'hand',
-  interrupted: 'pause',
-  completed: 'check',
-  blocked: 'lock',
-  failed: 'alert',
-  skipped: 'arrowR',
-};
 
 export const planElementId = (planId: string) => `plan-${planId}`;
 
@@ -59,10 +48,11 @@ export function PlanCard({ plan, facts }: { readonly plan: PlanDTO; readonly fac
   return (
     <section className="plan-card" id={planElementId(plan.id)} data-testid={`plan-card-${String(plan.number)}`} data-mood={mood} aria-label={title}>
       <button type="button" className="plan-head" aria-expanded={open} onClick={toggle}>
-        <Icon name={open ? 'chevD' : 'chevR'} size="sm" />
         <b>{title}</b>
         <span className="plan-count">{counts.join(' · ')}</span>
-        <span className="plan-chip">{t(`e11p_mood_${mood satisfies PlanMood}`)}</span>
+        {/* Said aloud always; shown only when it is something other than going well. */}
+        <span className={mood === 'running' || mood === 'completed' ? 'sr' : 'plan-chip'}>{t(`e11p_mood_${mood satisfies PlanMood}`)}</span>
+        <Icon name={open ? 'chevD' : 'chevR'} size="xs" />
       </button>
       <div
         className="plan-bar"
@@ -105,21 +95,36 @@ function TaskRow({
   const waitsFor = task.status === 'pending' ? task.after.filter((key) => plan.tasks.find((other) => other.key === key)?.status !== 'completed') : [];
   const operations = task.observed.reduce((total, entry) => total + entry.ok + entry.failed, 0);
   const declared = task.declared.at(-1);
+  const details = [
+    ...(task.reason !== null ? [t('e11p_reason', { text: task.reason })] : []),
+    ...(mood === 'interrupted' ? [t('e11p_halted')] : []),
+    ...(children.length > 0 ? [t('e11p_subtasks', { done: children.filter((child) => child.status === 'completed').length, total: children.length })] : []),
+    ...(waitsFor.length > 0 ? [t('e11p_after', { list: waitsFor.map((key) => titles.get(key) ?? key).join(', ') })] : []),
+    ...(operations > 0 ? [t('e11p_observed', { count: operations })] : []),
+    ...(declared !== undefined ? [t('e11p_declared', { text: declared })] : []),
+  ];
+  const head = (
+    <>
+      <span className="task-mark" aria-hidden="true" />
+      <span className="plan-text">{task.title}</span>
+      <span className="sr">{t(`e11p_task_${mood}`)}</span>
+    </>
+  );
   return (
     <li className={task.parent === null ? 'plan-task' : 'plan-task sub'} data-status={mood}>
-      <Icon name={TASK_ICONS[mood]} size="sm" />
-      <span className="plan-text">
-        {task.title}
-        {task.reason !== null && <small>{t('e11p_reason', { text: task.reason })}</small>}
-        {mood === 'interrupted' && <small>{t('e11p_halted')}</small>}
-        {children.length > 0 && (
-          <small>{t('e11p_subtasks', { done: children.filter((child) => child.status === 'completed').length, total: children.length })}</small>
-        )}
-        {waitsFor.length > 0 && <small>{t('e11p_after', { list: waitsFor.map((key) => titles.get(key) ?? key).join(', ') })}</small>}
-        {operations > 0 && <small>{t('e11p_observed', { count: operations })}</small>}
-        {declared !== undefined && <small>{t('e11p_declared', { text: declared })}</small>}
-      </span>
-      <span className="plan-label">{t(`e11p_task_${mood}`)}</span>
+      {details.length === 0 ? (
+        <div className="task-row">{head}</div>
+      ) : (
+        <details>
+          <summary className="task-row">
+            {head}
+            <Icon name="chevR" size="xs" />
+          </summary>
+          {details.map((line) => (
+            <small key={line}>{line}</small>
+          ))}
+        </details>
+      )}
     </li>
   );
 }

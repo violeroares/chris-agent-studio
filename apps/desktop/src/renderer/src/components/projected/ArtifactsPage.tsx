@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { ConfirmDialog } from '../ConfirmDialog';
 import { useTranslation } from 'react-i18next';
 import {
   ARTIFACT_KINDS,
@@ -42,6 +43,7 @@ export function ArtifactsPage({
   const [order, setOrder] = useState<'recent' | 'title'>('recent');
   const [view, setView] = useState<'grid' | 'list'>('grid');
   const [open, setOpen] = useState<ArtifactDetail | null>(null);
+  const [deleting, setDeleting] = useState<ArtifactSummary | null>(null);
   const projects = useProjects(client).data?.projects ?? [];
 
   const call = useCallback(
@@ -168,7 +170,7 @@ export function ArtifactsPage({
                 title={t('artifact_delete')}
                 aria-label={t('artifact_delete')}
                 onClick={() => {
-                  if (window.confirm(t('artifact_deleteConfirm', { title: item.title }))) void call(ARTIFACTS_REMOVE_METHOD, { id: item.id }).then(load);
+                  setDeleting(item);
                 }}
               >
                 <Icon name="trash" size="sm" />
@@ -177,6 +179,18 @@ export function ArtifactsPage({
           </li>
         ))}
       </ul>
+      {deleting !== null && (
+        <ConfirmDialog
+          title={t('artifact_delete')}
+          message={t('artifact_deleteConfirm', { title: deleting.title })}
+          confirm={t('artifact_delete')}
+          onConfirm={() => {
+            void call(ARTIFACTS_REMOVE_METHOD, { id: deleting.id }).then(load);
+            setDeleting(null);
+          }}
+          onClose={() => setDeleting(null)}
+        />
+      )}
     </div>
   );
 }

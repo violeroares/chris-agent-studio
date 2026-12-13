@@ -18,6 +18,8 @@ import {
   type ModelRef,
   type ThreadSummary,
 } from '@cas/protocol';
+import { CompactionProgress } from '../CompactionProgress';
+import { compactionErrorText } from '../compaction-error';
 import { Icon } from '../icons';
 import { SectionTabs } from '../SectionTabs';
 import { SettingsRow } from '../SettingsRow';
@@ -85,7 +87,7 @@ function Context({ client, modelRef }: { client: WorkspaceClient | null; modelRe
       setOutcome({ text: t(compaction === null ? 'r2_nothingToCompact' : 'r2_compacted'), error: false });
       context.reload();
     } catch (cause) {
-      setOutcome({ text: errorText(cause), error: true });
+      setOutcome({ text: compactionErrorText(cause, t), error: true });
     } finally {
       setBusy(false);
     }
@@ -113,6 +115,7 @@ function Context({ client, modelRef }: { client: WorkspaceClient | null; modelRe
             <Icon name="compress" size="xs" />
             {t(busy ? 'r2_compacting' : 'projectedCompactNow')}
           </button>
+          {busy && client !== null && thread !== null && <CompactionProgress client={client} threadId={thread.id} />}
         </span>
       </div>
       {modelRef === null && <p className="muted">{t('r2_chooseModel')}</p>}

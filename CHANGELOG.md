@@ -2,6 +2,39 @@
 
 Versiones de la aplicación de escritorio (`apps/desktop/package.json`). Los paquetes internos del monorepo no se publican y no se versionan con ella.
 
+## 0.0.5 — candidato de uso interno (2026-12-13)
+
+Sin publicar y sin firma. La verificación por un agente distinto que exige `AGENTS.md` queda **pendiente** para el cierre formal de la versión. Sin migraciones de base de datos nuevas.
+
+### Fiabilidad
+
+- Una aprobación de un comando largo ya no rompe la lista de aprobaciones ni deja la herramienta en curso (E0, ADR-094).
+- Errores de proveedores locales distinguidos por causa: conexión, carga del modelo, primer token e inactividad (E1, ADR-096).
+- Se puede reanudar con otro modelo, a elección; las interrupciones tienen cierre visible (E2, ADR-097).
+- La compactación tiene presupuesto de salida suficiente, progreso y cancelación (E3, ADR-098).
+
+### Permisos
+
+- Menos confirmaciones para consultas de solo lectura, también compuestas, sin relajar las operaciones sensibles, destructivas o inciertas (E6, ADR-095).
+- Las confirmaciones son ventanas propias de CAS y reflejan el permiso efectivo (E8, ADR-101).
+
+### Modelos locales
+
+- Ventana de contexto y capacidades leídas de Ollama, parámetros por modelo, carga y descarga manual (E4 y E5, ADR-099).
+
+### Interfaz
+
+- «Enviar ahora» sin cortar la operación en curso; Ctrl+Intro pone en cola (E7, ADR-100).
+- Lista de tareas, actividad de herramientas en tres niveles, tarjeta de archivos, panel de contexto y composer compacto según Claude Code Desktop (E8, `DESIGN-SYSTEM.md` §20).
+- Indicador de actividad con estado real, botón para volver al final y credenciales ocultas en el historial de comandos (E9).
+- Sugerencias de continuación sin solicitudes adicionales al modelo (E10, ADR-102).
+
+### Limitaciones conocidas
+
+- Sin validar con Ollama ni Basalt reales.
+- `pnpm check` puede fallar de forma intermitente en `transport-robustness.test.ts` (ver `BACKLOG.md`).
+- Adjuntar archivos y dictado siguen deshabilitados.
+
 ## 0.0.4 — candidato (2026-12-13)
 
 Sin publicar. Instalación limpia recomendada.

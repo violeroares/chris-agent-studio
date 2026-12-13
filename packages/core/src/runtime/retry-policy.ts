@@ -26,7 +26,7 @@ export interface RetryCount {
 
 export type RetryDecision =
   | { readonly kind: 'retry'; readonly delayMs: number }
-  | { readonly kind: 'give_up'; readonly reason: 'provider_transient' | 'provider_wait'; readonly retryAfterMs?: number }
+  | { readonly kind: 'give_up'; readonly reason: 'provider_transient' | 'provider_wait' | 'engine_oom'; readonly retryAfterMs?: number }
   | { readonly kind: 'permanent' };
 
 function isTransient(error: DomainError): boolean {
@@ -36,6 +36,8 @@ function isTransient(error: DomainError): boolean {
 }
 
 export function decideRetry(error: unknown, spent: RetryCount, random: () => number): RetryDecision {
+  // No room on the machine: insisting only reloads a model that will not fit. The user frees it and resumes.
+  if (error instanceof DomainError && error.code === 'ENGINE_OUT_OF_MEMORY') return { kind: 'give_up', reason: 'engine_oom' };
   if (!(error instanceof DomainError) || !isTransient(error)) return { kind: 'permanent' };
   const asked = error.retryAfterMs ?? 0;
   if (asked > MAX_RETRY_AFTER_MS) return { kind: 'give_up', reason: 'provider_wait', retryAfterMs: asked };

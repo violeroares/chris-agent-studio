@@ -24,6 +24,7 @@ import {
   chatSendParamsSchema,
   chatSendResultSchema,
   runCancelParamsSchema,
+  runYieldParamsSchema,
   runCancelResultSchema,
   runDiscardParamsSchema,
   runResumeParamsSchema,
@@ -46,6 +47,9 @@ import {
   providersUpsertParamsSchema,
   providersUpsertResultSchema,
   modelsSetToolCallingParamsSchema,
+  modelsSetParametersParamsSchema,
+  modelsRuntimeParamsSchema,
+  modelsLoadParamsSchema,
 } from './providers';
 import {
   messageDtoSchema,
@@ -157,6 +161,7 @@ import {
 } from './tools';
 import {
   compactionsListParamsSchema,
+  contextCancelCompactParamsSchema,
   contextCompactParamsSchema,
   contextGetParamsSchema,
 } from './context';
@@ -177,6 +182,8 @@ export const THREADS_DELETE_METHOD = 'threads.delete';
 export const MESSAGES_LIST_METHOD = 'messages.list';
 export const CHAT_SEND_METHOD = 'chat.send';
 export const RUN_CANCEL_METHOD = 'run.cancel';
+/** "Send now": the run closes after the step in progress, so what was written can follow. */
+export const RUN_YIELD_METHOD = 'run.yield';
 export const RUN_RESUME_METHOD = 'run.resume';
 export const RUN_DISCARD_METHOD = 'run.discard';
 /** Run discovery by thread/status (R1 block 6: interrupted-run recovery UI). */
@@ -215,10 +222,15 @@ export const PROJECT_DOCS_UPDATE_METHOD = 'projectDocs.update';
 export const PROJECT_DOCS_DELETE_METHOD = 'projectDocs.delete';
 export const CONTEXT_GET_METHOD = 'context.get';
 export const CONTEXT_COMPACT_METHOD = 'context.compact';
+export const CONTEXT_CANCEL_COMPACT_METHOD = 'context.cancelCompact';
 export const COMPACTIONS_LIST_METHOD = 'compactions.list';
 
 // R3 methods (tools, approvals, journal and checkpoints are in tools.ts).
 export const MODELS_SET_TOOL_CALLING_METHOD = 'models.setToolCalling';
+export const MODELS_SET_PARAMETERS_METHOD = 'models.setParameters';
+export const MODELS_RUNTIME_METHOD = 'models.runtime';
+export const MODELS_LOAD_METHOD = 'models.load';
+export const MODELS_UNLOAD_METHOD = 'models.unload';
 
 export const appInfoParamsSchema = z.object({}).strict();
 export const appInfoResultSchema = z.object({
@@ -459,6 +471,7 @@ export const METHOD_PARAMS_SCHEMAS = {
   [MESSAGES_LIST_METHOD]: messagesListParamsSchema,
   [CHAT_SEND_METHOD]: chatSendParamsSchema,
   [RUN_CANCEL_METHOD]: runCancelParamsSchema,
+  [RUN_YIELD_METHOD]: runYieldParamsSchema,
   [RUN_RESUME_METHOD]: runResumeParamsSchema,
   [RUN_DISCARD_METHOD]: runDiscardParamsSchema,
   [RUNS_LIST_METHOD]: runsListParamsSchema,
@@ -492,8 +505,13 @@ export const METHOD_PARAMS_SCHEMAS = {
   [PROJECT_DOCS_DELETE_METHOD]: projectDocsDeleteParamsSchema,
   [CONTEXT_GET_METHOD]: contextGetParamsSchema,
   [CONTEXT_COMPACT_METHOD]: contextCompactParamsSchema,
+  [CONTEXT_CANCEL_COMPACT_METHOD]: contextCancelCompactParamsSchema,
   [COMPACTIONS_LIST_METHOD]: compactionsListParamsSchema,
   [MODELS_SET_TOOL_CALLING_METHOD]: modelsSetToolCallingParamsSchema,
+  [MODELS_SET_PARAMETERS_METHOD]: modelsSetParametersParamsSchema,
+  [MODELS_RUNTIME_METHOD]: modelsRuntimeParamsSchema,
+  [MODELS_LOAD_METHOD]: modelsLoadParamsSchema,
+  [MODELS_UNLOAD_METHOD]: modelsLoadParamsSchema,
   [TOOLS_LIST_METHOD]: toolsListParamsSchema,
   [TOOLS_STATUS_METHOD]: toolsStatusParamsSchema,
   [TOOL_CALLS_LIST_METHOD]: toolCallsListParamsSchema,

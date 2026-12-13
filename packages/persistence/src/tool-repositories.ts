@@ -47,6 +47,20 @@ function validate<T>(schema: z.ZodType<T>, value: unknown, what: string): T {
 
 const effectsSchema = z.array(toolEffectSchema);
 
+/** The stored form of a view; an unreadable one is refused before it reaches the database. */
+function viewJson(view: OperationView, what: string): string {
+  return JSON.stringify(validate(operationViewSchema, view, what));
+}
+
+/** A tool call stays readable without its view: the list falls back to the input summary. */
+function readableView(json: string | null): OperationView | null {
+  try {
+    return parseNullableJsonColumn(operationViewSchema, json, 'tool_calls.view_json');
+  } catch {
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------- tool calls
 
 interface ToolCallRow {
@@ -90,7 +104,7 @@ function toToolCall(row: ToolCallRow): ToolCallDTO {
       effects: parseJsonColumn(effectsSchema, row.effects_json, 'tool_calls.effects_json'),
       status: row.status,
       inputSummary: row.input_summary,
-      view: parseNullableJsonColumn(operationViewSchema, row.view_json, 'tool_calls.view_json'),
+      view: readableView(row.view_json),
       resultText: row.result_text,
       resultTruncated: row.result_truncated === 1,
       errorCode: row.error_code,
@@ -181,7 +195,7 @@ export class ToolCallRepository {
       params.push(value);
     };
     if (update.status !== undefined) set('status', update.status);
-    if (update.view !== undefined) set('view_json', update.view === null ? null : JSON.stringify(update.view));
+    if (update.view !== undefined) set('view_json', update.view === null ? null : viewJson(update.view, 'tool call view'));
     if (update.resultText !== undefined) set('result_text', update.resultText);
     if (update.resultTruncated !== undefined) set('result_truncated', update.resultTruncated ? 1 : 0);
     if (update.errorCode !== undefined) set('error_code', update.errorCode);
@@ -323,7 +337,7 @@ export class ApprovalRepository {
         input.toolVersion,
         input.trustLevel,
         JSON.stringify(input.effects),
-        JSON.stringify(input.view),
+        viewJson(input.view, 'approval view'),
         input.operationDigest,
         input.dataLeavesDevice ? 1 : 0,
         input.rulePattern === null ? null : JSON.stringify(input.rulePattern),
@@ -336,7 +350,7 @@ export class ApprovalRepository {
 
   get(id: string): ApprovalDTO | null {
     const row = this.driver.get<ApprovalRow>(`SELECT ${APPROVAL_COLUMNS} FROM approvals WHERE id = ?`, [id]);
-    return row === undefined ? null : toApproval(row);
+    return row === undefined ? null : this.read(row);
   }
 
   list(params: ApprovalListParams = {}): ApprovalDTO[] {
@@ -354,7 +368,7 @@ export class ApprovalRepository {
     where.push('thread_id NOT IN (SELECT id FROM threads WHERE deleted_at IS NOT NULL)');
     const sql = `SELECT ${APPROVAL_COLUMNS} FROM approvals ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''}
       ORDER BY created_at DESC LIMIT ?`;
-    return this.driver.all<ApprovalRow>(sql, [...args, params.limit ?? 200]).map(toApproval);
+    return this.driver.all<ApprovalRow>(sql, [...args, params.limit ?? 200]).flatMap((row) => this.read(row) ?? []);
   }
 
   /**
@@ -394,6 +408,20 @@ export class ApprovalRepository {
     this.driver.run(sql, params);
     const changed = this.driver.get<{ n: number }>('SELECT changes() AS n');
     return (changed?.n ?? 0) > 0;
+  }
+
+  /**
+   * One unreadable row must not hide the others. What cannot be shown cannot
+   * be approved: a pending one is cancelled, never allowed.
+   */
+  private read(row: ApprovalRow): ApprovalDTO | null {
+    try {
+      return toApproval(row);
+    } catch (error) {
+      if (!(error instanceof CasError)) throw error;
+      this.cancel(row.id);
+      return null;
+    }
   }
 
   private require(id: string): ApprovalDTO {

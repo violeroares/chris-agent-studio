@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Page, _electron as electron, expect, test } from '@playwright/test';
+import { allowConfirmations } from './confirmations';
 
 /** Visual evidence of the V2.5 screens, on a temporary profile. Opt in: CAS_SHOTS=<folder>. */
 const OUT = process.env['CAS_SHOTS'] ?? '';
@@ -135,9 +136,9 @@ test('V2.5 screens in both themes', async () => {
   const fake = await startFake();
   const app = await electron.launch({ args: [APP_ENTRY, `--user-data-dir=${join(root, 'profile')}`, '--force-device-scale-factor=1'] });
   try {
+    allowConfirmations(app);
     await app.evaluate(({ dialog }, path) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
-      dialog.showMessageBox = (async () => ({ response: 1, checkboxChecked: false })) as unknown as typeof dialog.showMessageBox;
     }, work);
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(1440, 900));
     const page = await app.firstWindow();
@@ -190,7 +191,7 @@ test('V2.5 screens in both themes', async () => {
         await page.getByTestId('cmp-send').click();
         await expect(page.locator('[data-testid^="approval-apr_"]')).toBeVisible();
         await page.getByTestId('cmp-input').fill('y luego resume lo que hiciste');
-        await page.getByTestId('cmp-input').press('Enter');
+        await page.getByTestId('cmp-input').press('Control+Enter');
         await expect(page.getByTestId('message-queue')).toBeVisible();
         await shot('2-aprobacion');
         await page.getByRole('button', { name: 'Quitar de la cola' }).click();

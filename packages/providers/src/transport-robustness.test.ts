@@ -222,7 +222,7 @@ describe('inference transport deadlines (real fetch adapter + simulated server)'
       const domain = asDomainError(error);
       expect(domain.code).toBe('TIMEOUT');
       expect(domain.retryable).toBe(true);
-      expect(domain.message).toBe('provider did not respond within the connection deadline');
+      expect(domain.message).toBe('provider did not start responding within the deadline (it may still be loading the model)');
       // No false success: nothing was emitted and the thread was released.
       expect(events).toHaveLength(0);
       await waitFor(() => server.closedConnections() >= 1);
