@@ -122,7 +122,7 @@ export class PlanRepository {
     }
   }
 
-  save(record: PlanHeader, events: readonly PlanEvent[]): void {
+  save(record: PlanHeader, events: readonly PlanEvent[]): boolean {
     this.driver.run(
       `INSERT INTO plans (id, thread_id, number, state, anchor_run_id, anchor_offset, last_run_id, origin_plan_id, version, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -156,6 +156,8 @@ ON CONFLICT(id) DO UPDATE SET state = excluded.state, last_run_id = excluded.las
         ],
       );
     }
+    // The guard of deleted conversations ignores the insert without an error: ask what was kept.
+    return this.driver.get('SELECT 1 FROM plans WHERE id = ? AND version = ?', [record.id, record.version]) !== undefined;
   }
 
   observed(planId: string): ReadonlyMap<string, PlanTaskDTO['observed']> {

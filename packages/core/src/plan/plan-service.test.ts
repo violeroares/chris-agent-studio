@@ -12,6 +12,7 @@ function memoryStore() {
     list: (threadId) => [...records.values()].filter((plan) => plan.threadId === threadId).sort((a, b) => a.number - b.number),
     save: (record, events) => {
       records.set(record.id, { ...record, events: [...(records.get(record.id)?.events ?? []), ...events] });
+      return true;
     },
     transaction: (work) => work(),
   };

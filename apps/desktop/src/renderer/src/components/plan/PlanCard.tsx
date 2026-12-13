@@ -69,8 +69,8 @@ export function PlanCard({ plan, facts }: { readonly plan: PlanDTO; readonly fac
         role="progressbar"
         aria-label={t('e11p_progress')}
         aria-valuemin={0}
-        aria-valuenow={progress.done}
-        aria-valuemax={progress.total}
+        aria-valuenow={progress.percent}
+        aria-valuemax={100}
       >
         <i style={{ width: `${String(progress.percent)}%` }} />
       </div>

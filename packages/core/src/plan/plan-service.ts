@@ -26,8 +26,8 @@ export interface PlanRecord extends StoredPlan {
 export interface PlanStorePort {
   /** The plans of a conversation, oldest first. */
   list(threadId: string): StoredPlan[];
-  /** Writes the header and appends the events that made it so. */
-  save(header: PlanHeader, events: readonly PlanEvent[]): void;
+  /** Writes the header and appends the events that made it so; `false` if nothing was kept. */
+  save(header: PlanHeader, events: readonly PlanEvent[]): boolean;
   transaction<T>(work: () => T): T;
   /** What the app saw run while each task of a plan was in progress. */
   observed?(planId: string): ReadonlyMap<string, PlanTaskDTO['observed']>;
@@ -101,7 +101,8 @@ class Draft {
 
   emit(change: PlanChange): void {
     const seq = this.record.events.length + this.added.length + 1;
-    if (seq > PLAN_LIMITS.events) throw new Refused(`This plan reached ${String(PLAN_LIMITS.events)} recorded changes: close it and create a new one.`);
+    // A full history still takes the one event that ends the plan: there is always a way out (H-07).
+    if (seq > PLAN_LIMITS.events + (change.kind === 'state' ? 1 : 0)) throw new Refused(`This plan reached ${String(PLAN_LIMITS.events)} recorded changes: close it and create a new one.`);
     const event: PlanEvent = {
       seq,
       change,
@@ -329,6 +330,10 @@ export class PlanService {
           access: accessOf(current),
         };
       }
+      const size = (input.changes?.length ?? 0) + (input.add?.length ?? 0) + (input.remove?.length ?? 0);
+      if (size > PLAN_LIMITS.changes) {
+        throw new Refused(`One call takes at most ${String(PLAN_LIMITS.changes)} changes, additions and removals together: send it in parts.`);
+      }
       const draft = new Draft(current, context, this.clock.now());
       const added = input.add === undefined ? null : addTasks(draft, input.add);
       const advanced = new Set<string>();
@@ -455,7 +460,8 @@ export class PlanService {
 
   private save(record: PlanRecord, added: readonly PlanEvent[]): void {
     const { data: _data, events: _events, ...header } = record;
-    this.store.save(header, added);
+    // The database silently drops what is written for a deleted conversation.
+    if (!this.store.save(header, added)) throw new Refused('This conversation no longer exists.');
   }
 
   private dto(record: PlanRecord): PlanDTO {

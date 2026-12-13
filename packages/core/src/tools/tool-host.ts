@@ -218,7 +218,8 @@ function transcriptScope(scope: ToolScope): TranscriptScope {
 }
 
 export interface ArtifactSinkPort {
-  save(threadId: string, input: ArtifactInput): void;
+  /** `null` when nothing was kept. */
+  save(threadId: string, input: ArtifactInput): string | null;
 }
 
 const ARTIFACT_DESCRIPTION =
@@ -583,7 +584,9 @@ export class ToolHost {
       if (input === null || !input.success) {
         return finish('failed', 'INVALID_ARGUMENTS', 'Invalid arguments: send title, kind (document, code or data) and content.', true);
       }
-      this.artifacts.save(params.threadId, input.data);
+      if (this.artifacts.save(params.threadId, input.data) === null) {
+        return finish('failed', 'TOOL_FAILED', 'Nothing was saved: this conversation no longer exists.', true);
+      }
       return finish('succeeded', null, `Saved "${input.data.title}" to the artifacts library.`, false);
     }
     if (tool === undefined) {

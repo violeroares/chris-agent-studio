@@ -307,7 +307,7 @@ export function createToolsService(options: ToolsServiceOptions) {
       [ARTIFACTS_SAVE_METHOD]: (params) => {
         const { threadId, ...input } = artifactsSaveParamsSchema.parse(params);
         if (threads.get(threadId) === null) throw new DomainError('VALIDATION', 'that conversation no longer exists');
-        return found(artifacts.save(threadId, input));
+        return found(artifacts.save(threadId, input) ?? '');
       },
       [ARTIFACTS_PIN_METHOD]: (params) => {
         const input = artifactsPinParamsSchema.parse(params);

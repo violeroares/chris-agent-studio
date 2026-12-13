@@ -135,8 +135,9 @@ export function planProgress(tasks: readonly { readonly parent: string | null; r
     total: main.length,
     skipped: count('skipped'),
     failed: count('failed'),
-    // Rounded down: 100 only when everything is done.
-    percent: main.length === 0 ? 0 : Math.floor((done * 100) / main.length),
+    // Rounded down: 100 only when everything is done, subtasks included. With all the main tasks
+    // done over an unfinished subtask, it counts every task instead.
+    percent: main.length === 0 ? 0 : Math.floor((done * 100) / (done === main.length && tasks.some((task) => task.status !== 'completed') ? tasks.length : main.length)),
   };
 }
 

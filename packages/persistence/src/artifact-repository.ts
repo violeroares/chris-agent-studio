@@ -43,8 +43,8 @@ export class ArtifactRepository {
     return row === undefined ? null : { artifact: summary(row), content: row.content };
   }
 
-  /** The same title in the same conversation is the same artifact, rewritten. */
-  save(threadId: string, input: ArtifactInput): string {
+  /** The same title in the same conversation is the same artifact, rewritten; `null` if nothing was kept. */
+  save(threadId: string, input: ArtifactInput): string | null {
     const now = new Date().toISOString();
     const existing = this.driver.get<{ id: string }>('SELECT id FROM artifacts WHERE thread_id = ? AND title = ?', [threadId, input.title]);
     if (existing !== undefined) {
@@ -57,7 +57,8 @@ export class ArtifactRepository {
        VALUES (?, ?, (SELECT project_id FROM threads WHERE id = ?), ?, ?, ?, 0, ?, ?)`,
       [id, threadId, threadId, input.title, input.kind, input.content, now, now],
     );
-    return id;
+    // The guard of deleted conversations ignores the insert without an error.
+    return this.get(id) === null ? null : id;
   }
 
   pin(id: string, pinned: boolean): void {
