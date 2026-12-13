@@ -1,8 +1,28 @@
 # Comparación antes/después con Basalt real
 
-**Estado: preparada, no ejecutada.** Ninguna cifra de este documento es una medición.
+**Estado: ejecutada el 2026-12-13.** Las cifras de «Resultados» son mediciones reales.
 
 Se comparan `28ebdc3` (antes) y `feat/runtime-performance` (después) con el mismo modelo, configuración y tarea. Se mide desde fuera con un proxy local, así que la versión anterior no necesita instrumentación. Los comandos se ejecutan en PowerShell y **solo cuando CAS haya terminado de usar Basalt**.
+
+## Resultados (2026-12-13)
+
+`28ebdc3` frente a la rama integrada, Qwen4-35B-A3B con Basalt reiniciado antes de cada repetición, contexto de 32000, temperatura 0, sin visión, razonamiento por defecto del motor, modo Manual con aprobación automática solo de las operaciones del proyecto de prueba y `node --test`. Se usaron las aplicaciones compiladas con un perfil nuevo en cada repetición.
+
+| Mediana de 3 | Antes | Después |
+|---|---|---|
+| Tiempo de trabajo (s) | 137 | 97 |
+| Solicitudes (de ellas, resúmenes) | 28 (7) | 16 (5) |
+| Tokens de entrada | 300 281 | 157 806 |
+| Tokens no reutilizados | 129 867 | 89 353 |
+| Reutilizados de caché | 47,4 % | 51 % |
+| Tokens de salida | 32 686 | 20 538 |
+| Lectura del prompt (s) | 21,9 | 15,0 |
+| Primer token (ms) | 765 | 890 |
+| Tests del proyecto | 24/24 en las tres | 24/24 en las tres |
+
+Por repetición (segundos / solicitudes): antes 119/18, 179/31, 137/28; después 97/16, 93/15, 131/24.
+
+Lectura: tres repeticiones de un solo escenario y un modelo no determinista, así que la magnitud es orientativa. La ganancia viene sobre todo de hacer menos solicitudes; la proporción reutilizada apenas cambia porque con 32000 de contexto las compactaciones (3 a 6 por ejecución) rompen el prefijo. El primer token no mejora. La segunda repetición «después» se repitió al final porque el proxy de medición no había arrancado.
 
 ## 1. Preparación (una vez)
 
