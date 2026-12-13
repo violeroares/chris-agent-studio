@@ -484,4 +484,9 @@ ALTER TABLE threads ADD COLUMN auto_title INTEGER NOT NULL DEFAULT 0;`,
 );
 CREATE INDEX idx_artifacts_thread ON artifacts (thread_id);`,
   },
+  {
+    // E11.1a: where each plan text was written, so it is only given back under that scope. Additive.
+    id: '0022_plan_origins',
+    sql: `ALTER TABLE thread_plans ADD COLUMN origins_json TEXT NULL;`,
+  },
 ];

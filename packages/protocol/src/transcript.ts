@@ -29,6 +29,8 @@ const toolResultPartSchema = z.object({
   folderId: z.string().optional(),
   /** Tool group that obtained it; it stops being sent if the agent loses the group. */
   toolGroup: z.string().optional(),
+  /** Further groups it depends on; it stops being sent if any is lost. */
+  toolGroups: z.array(z.string()).optional(),
   /** When no single folder can be named: every folder the content may have come from. */
   folderIds: z.array(z.string()).optional(),
   /** A successful read that can be asked for again, so it may be left out of old history. */

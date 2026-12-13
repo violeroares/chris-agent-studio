@@ -279,7 +279,10 @@ export function createToolsService(options: ToolsServiceOptions) {
 
   function handlers(): Record<string, RequestHandler> {
     return {
-      [PLAN_GET_METHOD]: (params) => ({ tasks: plans.get(planGetParamsSchema.parse(params).threadId) }),
+      // The user sees the whole plan: they already saw it. Its provenance stays in the host.
+      [PLAN_GET_METHOD]: (params) => ({
+        tasks: plans.get(planGetParamsSchema.parse(params).threadId).map(({ title, status }) => ({ title, status })),
+      }),
       [ARTIFACTS_LIST_METHOD]: () => ({ artifacts: artifacts.list() }),
       [ARTIFACTS_GET_METHOD]: (params) => found(artifactIdParamsSchema.parse(params).id),
       [ARTIFACTS_SAVE_METHOD]: (params) => {

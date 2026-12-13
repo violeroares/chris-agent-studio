@@ -45,7 +45,7 @@ export const CONVERSATION_INVENTORY: Readonly<Record<string, InventoryEntry>> = 
   operation_journal: entry('empty-columns', 'summary canonical_json', 'id run_id tool_call_id tool_name operation_digest phase trust_level checkpoint_id outcome resolution'),
   run_entries: entry('delete-rows', 'content_json', 'id run_id thread_id kind tool_call_id'),
   compactions: entry('delete-rows', 'summary_json', 'id thread_id covers_from_message_id covers_to_message_id model_ref_json superseded_by covers_run_id scope_json'),
-  thread_plans: entry('delete-rows', 'tasks', 'thread_id updated_at'),
+  thread_plans: entry('delete-rows', 'tasks', 'thread_id updated_at origins_json'),
   // Saved on purpose: kept as an independent item, without its link to the conversation.
   artifacts: entry('by-choice', '', 'id thread_id title kind content created_at updated_at'),
   // The user chooses; the files are copies of theirs.

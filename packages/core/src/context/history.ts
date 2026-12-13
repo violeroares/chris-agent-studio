@@ -168,6 +168,10 @@ function turnsOf(entries: readonly TranscriptEntry[]): Turn[] {
 
 type CallPart = Extract<TranscriptPart, { type: 'tool_call'; ref: string }>;
 
+function groupsOf(result: ToolResultPart): string[] {
+  return [...(result.toolGroup === undefined ? [] : [result.toolGroup]), ...(result.toolGroups ?? [])];
+}
+
 function isCall(part: TranscriptPart): part is CallPart {
   return part.type === 'tool_call' && 'ref' in part;
 }
@@ -238,7 +242,7 @@ export function buildHistory(input: HistoryInput): HistoryBlock[] {
         accessAllows(
           {
             folderIds: [...(result.folderId === undefined ? [] : [result.folderId]), ...(result.folderIds ?? [])],
-            toolGroups: result.toolGroup === undefined ? [] : [result.toolGroup],
+            toolGroups: groupsOf(result),
           },
           input.scope,
         ),
@@ -304,8 +308,7 @@ export function buildHistory(input: HistoryInput): HistoryBlock[] {
               ...(result?.folderId === undefined ? [] : [result.folderId]),
               ...(result?.folderIds ?? []),
             ];
-            const group = result?.toolGroup;
-            const needs = { folderIds: from, toolGroups: group === undefined ? [] : [group] };
+            const needs = { folderIds: from, toolGroups: result === undefined ? [] : groupsOf(result) };
             const allowed = turnAllowed && accessAllows(needs, input.scope);
             if (!allowed) excluded ??= 'access';
             if (allowed) {

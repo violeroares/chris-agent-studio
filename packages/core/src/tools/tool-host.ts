@@ -5,7 +5,9 @@ import {
   planToolInputSchema,
   type ArtifactInput,
   type PlanTask,
+  type TranscriptScope,
 } from '@cas/protocol';
+import { scopeAllows } from '../context/history';
 import {
   DomainError,
   fromWireToolName,
@@ -79,6 +81,8 @@ export interface InvokeParams {
   readonly onRecord?: (result: InvokeResult) => void;
   /** A note of the host to add after the result the model receives. */
   readonly annotate?: (outcome: CallOutcome) => string | null;
+  /** What the request that produced the call held. */
+  readonly access?: { readonly folderIds: readonly string[]; readonly toolGroups: readonly string[] };
   /** The tool is about to run: from here on it may change things until `invoke` returns. */
   readonly onExecute?: (access: { readonly folderIds: string[]; readonly toolGroups: string[] }) => void;
 }
@@ -99,11 +103,15 @@ export interface InvokeResult {
   readonly toolGroup?: string;
   /** When no single folder can be named: every folder the content may have come from. */
   readonly folderIds?: readonly string[];
+  /** Every tool group the content depends on, when it is not the one group of the tool. */
+  readonly toolGroups?: readonly string[];
   /** A successful read that can be asked for again. */
   readonly replayable?: boolean;
 }
 
 interface Extra {
+  /** What the content depends on when the tool itself has no folder. */
+  readonly access?: { readonly folderIds: readonly string[]; readonly toolGroups: readonly string[] };
   readonly view?: ToolCallDTO['view'];
   readonly checkpointId?: string | null;
   /** Journal outcome recorded together with the call's final state. */
@@ -162,9 +170,40 @@ function toInfo(tool: ToolDefinition): ToolInfo {
   };
 }
 
+/** A task and the scope its title was written under; null when that was never recorded. */
+export interface StoredPlanTask extends PlanTask {
+  readonly origin: TranscriptScope | null;
+}
+
 export interface PlanStorePort {
-  get(threadId: string): PlanTask[];
-  set(threadId: string, tasks: readonly PlanTask[]): void;
+  get(threadId: string): StoredPlanTask[];
+  set(threadId: string, tasks: readonly StoredPlanTask[]): void;
+}
+
+const PLAN_WITHHELD =
+  'The work plan of this conversation was written under a different scope: it cannot be read or changed here.';
+
+function transcriptScope(scope: ToolScope): TranscriptScope {
+  return {
+    projectId: scope.projectId,
+    agentId: scope.agentId,
+    folderIds: scope.folders.map((folder) => folder.id),
+    toolGroups: Object.entries(scope.policy).flatMap(([group, allowed]) => (allowed ? [group] : [])),
+  };
+}
+
+/** All or nothing: one list cannot be shown in part and then rewritten whole. */
+function planAllowed(tasks: readonly StoredPlanTask[], scope: ToolScope): boolean {
+  const current = transcriptScope(scope);
+  return tasks.every((task) => task.origin !== null && scopeAllows(task.origin, current));
+}
+
+/** Everything the given plan texts depend on, for whatever later repeats them. */
+function planAccess(tasks: readonly StoredPlanTask[]): { folderIds: string[]; toolGroups: string[] } {
+  return {
+    folderIds: [...new Set(tasks.flatMap((task) => task.origin?.folderIds ?? []))],
+    toolGroups: [...new Set(tasks.flatMap((task) => task.origin?.toolGroups ?? []))],
+  };
 }
 
 export interface ArtifactSinkPort {
@@ -255,7 +294,9 @@ export class ToolHost {
     let preamble = buildToolsPreamble(scope.folders, scope.policy);
     if (this.plans !== null) {
       specs.push({ name: toWireToolName(PLAN_TOOL), description: PLAN_DESCRIPTION, inputSchema: toolJsonSchema(planToolInputSchema) });
-      const open = threadId === undefined ? 0 : this.plans.get(threadId).filter((task) => task.status !== 'completed').length;
+      const stored = threadId === undefined ? [] : this.plans.get(threadId);
+      // Not even how many there are when the plan belongs to another scope.
+      const open = planAllowed(stored, scope) ? stored.filter((task) => task.status !== 'completed').length : 0;
       // Only a count: the titles are the model's own words and do not belong in the instructions.
       if (open > 0) preamble += `\nA work plan with ${String(open)} unfinished task(s) exists; call ${toWireToolName(PLAN_TOOL)} with no arguments to read it.`;
     }
@@ -375,6 +416,7 @@ export class ToolHost {
         isError,
         ...(folder === undefined ? {} : { folderId: folder }),
         ...(several.length === 0 ? {} : { folderIds: several }),
+        ...(extra.access === undefined ? {} : { folderIds: extra.access.folderIds, toolGroups: extra.access.toolGroups }),
         ...((folder === undefined && from === undefined) || group === undefined ? {} : { toolGroup: group }),
         ...(status === 'succeeded' && from?.read === true ? { replayable: true } : {}),
       };
@@ -440,8 +482,30 @@ export class ToolHost {
       if (input === null || !input.success) {
         return finish('failed', 'INVALID_ARGUMENTS', 'Invalid arguments: send tasks as a list of {title, status}.', true);
       }
-      if (input.data.tasks !== undefined) this.plans.set(params.threadId, input.data.tasks);
-      return finish('succeeded', null, JSON.stringify(this.plans.get(params.threadId)), false);
+      const scope = this.scopes.resolve(params.threadId);
+      const before = this.plans.get(params.threadId);
+      if (!planAllowed(before, scope)) return finish('failed', 'ACCESS_NOT_GRANTED', PLAN_WITHHELD, true);
+      if (input.data.tasks !== undefined) {
+        const current = transcriptScope(scope);
+        // What the request held, not only what is granted now: the title may repeat any of it.
+        const written: TranscriptScope = {
+          ...current,
+          folderIds: [...(params.access?.folderIds ?? current.folderIds)],
+          toolGroups: [...(params.access?.toolGroups ?? current.toolGroups ?? [])],
+        };
+        this.plans.set(
+          params.threadId,
+          input.data.tasks.map((task) => ({
+            ...task,
+            // A title that stays keeps where it was written: changing a status does not move it.
+            origin: before.find((known) => known.title === task.title)?.origin ?? written,
+          })),
+        );
+      }
+      const after = this.plans.get(params.threadId);
+      return finish('succeeded', null, JSON.stringify(after.map(({ title, status }) => ({ title, status }))), false, {
+        access: planAccess(after),
+      });
     }
     if (name === ARTIFACT_TOOL && this.artifacts !== null) {
       const input = parseError === null ? artifactToolInputSchema.safeParse(raw) : null;

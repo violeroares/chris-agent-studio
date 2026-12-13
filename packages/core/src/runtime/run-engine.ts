@@ -671,7 +671,7 @@ export class RunEngine {
       const onRecord = (result: InvokeResult): void => {
         attribute({
           folderIds: [...(result.folderId === undefined ? [] : [result.folderId]), ...(result.folderIds ?? [])],
-          toolGroups: result.toolGroup === undefined ? [] : [result.toolGroup],
+          toolGroups: [...(result.toolGroup === undefined ? [] : [result.toolGroup]), ...(result.toolGroups ?? [])],
         });
         record.stored += this.transcripts.append({
           ...identity,
@@ -688,6 +688,7 @@ export class RunEngine {
               ...(result.folderId === undefined ? {} : { folderId: result.folderId }),
               ...(result.toolGroup === undefined ? {} : { toolGroup: result.toolGroup }),
               ...(result.folderIds === undefined ? {} : { folderIds: [...result.folderIds] }),
+              ...(result.toolGroups === undefined ? {} : { toolGroups: [...result.toolGroups] }),
               ...(result.replayable === undefined ? {} : { replayable: result.replayable }),
             },
           ],
@@ -711,6 +712,7 @@ export class RunEngine {
             call,
             toolCallId,
             onRecord,
+            access: record.access,
             signal: record.controller.signal,
             onExecute: (access) => {
               persisting(() => attribute(access));
