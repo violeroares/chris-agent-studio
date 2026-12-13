@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCleanups, say, setup, tempDir, useTool } from './tools-test-harness';
@@ -32,6 +32,7 @@ async function deletedConversation() {
   const folder = tempDir();
   writeFileSync(join(folder, 'secreto.txt'), 'MARK_FILE');
   const { thread } = await ctx.project(folder, 'read');
+  ctx.answerApprovals('allow_once');
   await ctx.call('threads.rename', { threadId: thread.id, title: 'MARK_TITLE' });
   await ctx.runUntilSettled(thread.id, 'MARK_USER');
   await ctx.call('threads.delete', { threadId: thread.id });
@@ -39,12 +40,57 @@ async function deletedConversation() {
 }
 
 describe('deleting a conversation (E11.1a)', () => {
-  // Evidence of the defect: turned into `it` by the purge.
-  it.fails('leaves none of its content in the database', async () => {
+  it('leaves none of its content in the database', async () => {
     const { ctx } = await deletedConversation();
     for (const marker of ['MARK_USER', 'MARK_ANSWER', 'MARK_TITLE', 'MARK_FILE', 'MARK_PLAN']) {
       expect(placesHolding(ctx, marker), marker).toEqual([]);
     }
+  });
+});
+
+describe('after a conversation is deleted (E11.1a)', () => {
+  it('keeps what statistics and isolation need: rows, states, dates and access records', async () => {
+    const { ctx, thread } = await deletedConversation();
+    const count = (sql: string) => ctx.driver.get<{ n: number }>(sql, [thread.id])!.n;
+    expect(count('SELECT COUNT(*) AS n FROM messages WHERE thread_id = ?')).toBe(2);
+    expect(count("SELECT COUNT(*) AS n FROM tool_calls WHERE thread_id = ? AND status = 'succeeded' AND access_json IS NOT NULL")).toBe(2);
+    expect(count('SELECT COUNT(*) AS n FROM runs WHERE thread_id = ? AND access_json IS NOT NULL')).toBe(1);
+  });
+
+  it('takes no content afterwards, whoever writes it', async () => {
+    const { ctx, thread } = await deletedConversation();
+    const run = ctx.driver.get<{ id: string }>('SELECT id FROM runs WHERE thread_id = ?', [thread.id])!.id;
+    const q = (sql: string, ...params: unknown[]) => ctx.driver.run(sql, params);
+    q("UPDATE threads SET title = 'MARK_LATE' WHERE id = ?", thread.id);
+    q('UPDATE messages SET content_json = ? WHERE thread_id = ?', '{"text":"MARK_LATE"}', thread.id);
+    q("INSERT INTO messages (id, thread_id, role, content_json, run_id, status, created_at) VALUES ('msg_late', ?, 'assistant', 'MARK_LATE', ?, 'cancelled', 1)", thread.id, run);
+    q("UPDATE tool_calls SET result_text = 'MARK_LATE', input_summary = 'MARK_LATE', view_json = 'MARK_LATE' WHERE thread_id = ?", thread.id);
+    q("UPDATE run_steps SET payload_json = 'MARK_LATE' WHERE run_id = ?", run);
+    q("UPDATE runs SET attempts_json = 'MARK_LATE', error_json = '{\"code\":\"INTERNAL\",\"message\":\"MARK_LATE\"}' WHERE id = ?", run);
+    q("INSERT INTO run_entries (id, run_id, thread_id, seq, kind, turn, content_json, created_at) VALUES ('ent_late', ?, ?, 99, 'assistant', 9, 'MARK_LATE', 1)", run, thread.id);
+    q("INSERT INTO thread_plans (thread_id, tasks, updated_at) VALUES (?, 'MARK_LATE', 'x')", thread.id);
+    q("INSERT INTO operation_journal (id, run_id, tool_call_id, tool_name, summary, operation_digest, phase, idempotent, trust_level, canonical_json, at) VALUES ('jrn_01ARZ3NDEKTSV4RRFFQ69G5FAV', ?, 'tcl_01ARZ3NDEKTSV4RRFFQ69G5FAV', 'fs.write_file', 'MARK_LATE', ?, 'intent', 0, 'N1', 'MARK_LATE', 1)", run, 'a'.repeat(64));
+    expect(placesHolding(ctx, 'MARK_LATE')).toEqual([]);
+    // An operation nobody can vouch for stays in view (R3.1), without what described it (D12).
+    const journal = await ctx.call<{ entries: { summary: string; toolName: string }[] }>('journal.list', { uncertainOnly: true });
+    expect(journal.entries).toMatchObject([{ summary: '—', toolName: 'fs.write_file' }]);
+  });
+
+  it('stops a run waiting for approval and neither writes nor reverts any file', async () => {
+    const ctx = await setup({ script: [() => useTool('c1', 'fs__write_file', { path: 'nuevo.txt', content: 'MARK_PENDING' })] });
+    const folder = tempDir();
+    writeFileSync(join(folder, 'tuyo.txt'), 'intacto');
+    const { thread } = await ctx.project(folder, 'write');
+    await ctx.call('chat.send', { threadId: thread.id, text: 'MARK_USER', modelRef: ctx.modelRef });
+    for (let i = 0; i < 500; i += 1) {
+      if (ctx.driver.get('SELECT 1 FROM approvals') !== undefined) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await ctx.call('threads.delete', { threadId: thread.id });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await ctx.restart();
+    for (const marker of ['MARK_USER', 'MARK_PENDING']) expect(placesHolding(ctx, marker), marker).toEqual([]);
+    expect(readFileSync(join(folder, 'tuyo.txt'), 'utf8')).toBe('intacto');
   });
 });
 

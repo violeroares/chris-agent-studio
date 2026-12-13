@@ -23,3 +23,4 @@ export * from './transcript-repository';
 export * from './plan-repository';
 export * from './artifact-repository';
 export * from './conversation-inventory';
+export * from './conversation-purge';

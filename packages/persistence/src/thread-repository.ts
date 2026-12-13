@@ -9,6 +9,7 @@ import {
 import type { SqlDriver } from './driver';
 import { withTransaction } from './transaction';
 import { escapeLike, toIso } from './row-helpers';
+import { checkpointWal, purgeConversation } from './conversation-purge';
 
 interface ThreadRow {
   readonly id: string;
@@ -259,12 +260,11 @@ LIMIT ?`;
         now,
         threadId,
       ]);
-      // Cascades do not fire on a soft delete: content read by tools is removed explicitly
-      // (R3.1-DISENO §2), including summaries built from it. SQLite pages, the WAL and earlier
-      // copies may still hold it.
-      this.driver.run('DELETE FROM run_entries WHERE thread_id = ?', [threadId]);
-      this.driver.run('DELETE FROM compactions WHERE thread_id = ? AND scope_json IS NOT NULL', [threadId]);
+      // Cascades do not fire on a soft delete: the content is removed explicitly and the rows that
+      // hold states, usage and access records stay (E11.1a, R3.1-DISENO §2).
+      purgeConversation(this.driver, threadId);
     });
+    checkpointWal(this.driver);
   }
 
   /** Bumps `updated_at` so the thread resurfaces in the list ordering. */

@@ -27,6 +27,8 @@ export class BetterSqlite3Driver implements SqlDriver {
     // busy wait. better-sqlite3's `timeout` option already defaults to
     // 5000 ms; the pragma makes the guarantee observable per connection.
     this.db.pragma('journal_mode = WAL');
+    // Deleted content is overwritten in the pages it frees (E11.1a).
+    this.db.pragma('secure_delete = ON');
     this.db.pragma('foreign_keys = ON');
     this.db.pragma('busy_timeout = 5000');
   }

@@ -344,6 +344,8 @@ export class ApprovalRepository {
       where.push('thread_id = ?');
       args.push(params.threadId);
     }
+    // What a deleted conversation asked for has nothing left to show.
+    where.push('thread_id NOT IN (SELECT id FROM threads WHERE deleted_at IS NOT NULL)');
     const sql = `SELECT ${APPROVAL_COLUMNS} FROM approvals ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''}
       ORDER BY created_at DESC LIMIT ?`;
     return this.driver.all<ApprovalRow>(sql, [...args, params.limit ?? 200]).map(toApproval);

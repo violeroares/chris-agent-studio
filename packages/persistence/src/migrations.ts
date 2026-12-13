@@ -1,6 +1,30 @@
+import { DELETED_TABLES, SCRUBBED_TABLES } from './conversation-purge';
 export interface SqlMigration {
   readonly id: string;
   readonly sql: string;
+}
+
+/**
+ * Triggers for 0023. Rows that stay are emptied as they are written (recursive triggers are off, so
+ * emptying does not fire them again); rows that are only content are not taken at all.
+ */
+function deletedConversationGuard(): string {
+  const deleted = (thread: string) => `EXISTS (SELECT 1 FROM threads WHERE id = ${thread} AND deleted_at IS NOT NULL)`;
+  const scrubbed = SCRUBBED_TABLES.flatMap(({ table, columns, set, owner }) =>
+    ['INSERT', `UPDATE OF ${columns.join(', ')}`].map(
+      (event, index) => `CREATE TRIGGER guard_${table}_${String(index)} AFTER ${event} ON ${table}
+WHEN ${deleted(owner('NEW.'))} BEGIN UPDATE ${table} SET ${set} WHERE rowid = NEW.rowid; END;`,
+    ),
+  );
+  const refused = DELETED_TABLES.map(
+    (table) => `CREATE TRIGGER guard_${table} BEFORE INSERT ON ${table}
+WHEN ${deleted('NEW.thread_id')} BEGIN SELECT RAISE(IGNORE); END;`,
+  );
+  const title = `CREATE TRIGGER guard_threads AFTER UPDATE OF title, objective ON threads
+WHEN NEW.deleted_at IS NOT NULL BEGIN UPDATE threads SET title = '', objective = NULL WHERE rowid = NEW.rowid; END;`;
+  const checkpoints = `CREATE TRIGGER guard_checkpoints AFTER INSERT ON checkpoints
+WHEN ${deleted('NEW.thread_id')} BEGIN UPDATE checkpoints SET thread_id = NULL, run_id = NULL WHERE rowid = NEW.rowid; END;`;
+  return [...scrubbed, ...refused, title, checkpoints].join('\n');
 }
 
 /**
@@ -488,5 +512,10 @@ CREATE INDEX idx_artifacts_thread ON artifacts (thread_id);`,
     // E11.1a: where each plan text was written, so it is only given back under that scope. Additive.
     id: '0022_plan_origins',
     sql: `ALTER TABLE thread_plans ADD COLUMN origins_json TEXT NULL;`,
+  },
+  {
+    // E11.1a (H-03): whoever writes afterwards, a deleted conversation takes no content.
+    id: '0023_deleted_conversation_guard',
+    sql: deletedConversationGuard(),
   },
 ];
