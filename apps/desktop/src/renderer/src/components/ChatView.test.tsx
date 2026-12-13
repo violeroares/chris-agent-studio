@@ -999,6 +999,43 @@ describe('ChatView — agent, project and context (R2)', () => {
     expect(onDraftAssignmentChange).toHaveBeenCalledWith({ projectId: project.id, agentId: agent.id });
   });
 
+  it('offers the suggestions of the selected agent on the welcome screen', async () => {
+    const devAgent = { ...agent, id: `agt_${'0'.repeat(25)}2`, name: 'Devon', role: 'Desarrollador de software' };
+    const { rerender } = render(
+      <I18nextProvider i18n={i18n}>
+        <ChatView
+          client={fakeClient({ agents: [devAgent] })}
+          thread={null}
+          chatWidth="normal"
+          modelRef={null}
+          onModelRefChange={vi.fn()}
+          onOpenSettings={vi.fn()}
+          interactive
+          draftAssignment={{ projectId: null, agentId: devAgent.id }}
+        />
+      </I18nextProvider>,
+    );
+    await screen.findByTestId('home-suggestions');
+    expect(screen.getByTestId('home-suggestions').textContent).toContain('Implementar una funcionalidad');
+    expect(screen.queryByText('Resumir un documento')).toBeNull();
+
+    rerender(
+      <I18nextProvider i18n={i18n}>
+        <ChatView
+          client={fakeClient({ agents: [devAgent] })}
+          thread={null}
+          chatWidth="normal"
+          modelRef={null}
+          onModelRefChange={vi.fn()}
+          onOpenSettings={vi.fn()}
+          interactive
+          draftAssignment={{ projectId: null, agentId: null }}
+        />
+      </I18nextProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('home-suggestions').textContent).toContain('Resumir un documento'));
+  });
+
   it('shows how much of the context window the conversation uses', async () => {
     const plan = {
       contextWindow: 1000,

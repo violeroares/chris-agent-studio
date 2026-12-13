@@ -240,4 +240,36 @@ describe('ToolCallGroup in a long run', () => {
     render(tree([call({ runId: 'run_path', view: { title: 'x', target, cwd: null, lines: [], preview: null, warnings: [] } })]));
     expect(screen.getByTestId('tool-path').textContent).toBe(target);
   });
+
+  it('offers kinds for commands, creations and edits, and only the ones present', () => {
+    const view = (title: string, target: string) => ({ title, target, cwd: null, lines: [], preview: null, warnings: [] });
+    const calls = [
+      call({ id: 'c1', runId: 'run_cat', toolName: 'terminal.run', inputSummary: '{"command":"dir"}' }),
+      call({ id: 'w1', runId: 'run_cat', toolName: 'fs.write_file', inputSummary: '{"path":"nuevo.txt"}', view: view('Create file', 'C:\\p\\nuevo.txt') }),
+      call({ id: 'e1', runId: 'run_cat', toolName: 'fs.edit', inputSummary: '{"path":"viejo.txt"}', view: view('Edit file', 'C:\\p\\viejo.txt') }),
+      call({ id: 'r1', runId: 'run_cat', view: view('Read file', 'C:\\p\\r1.txt') }),
+    ];
+    render(tree(calls));
+    // The chips are drawn only for kinds that have operations.
+    expect(screen.getByTestId('tool-filter-command')).toBeTruthy();
+    expect(screen.getByTestId('tool-filter-create')).toBeTruthy();
+    // fs.edit is an edit; fs.write_file over an existing file is one too.
+    expect(screen.getByTestId('tool-filter-edit')).toBeTruthy();
+    expect(screen.getByTestId('tool-filter-read')).toBeTruthy();
+    expect(screen.queryByTestId('tool-filter-list')).toBeNull();
+    fireEvent.click(screen.getByTestId('tool-filter-create'));
+    expect(rows().map((row) => row.getAttribute('data-testid'))).toEqual(['tool-call-w1']);
+    fireEvent.click(screen.getByTestId('tool-filter-edit'));
+    expect(rows().map((row) => row.getAttribute('data-testid'))).toEqual(['tool-call-e1']);
+    fireEvent.click(screen.getByTestId('tool-filter-command'));
+    expect(rows().map((row) => row.getAttribute('data-testid'))).toEqual(['tool-call-c1']);
+  });
+
+  it('says what the search looked for, next to where', () => {
+    const view = { title: 'Search text', target: 'C:\\p\\repo', cwd: null, preview: null, warnings: [], lines: [{ label: 'query', value: 'todoTODO' }, { label: 'glob', value: '*.ts' }] };
+    render(tree([call({ id: 's1', runId: 'run_query', toolName: 'fs.search', inputSummary: '{"query":"todoTODO"}', view })]));
+    const row = screen.getByTestId('tool-call-s1');
+    expect(row.textContent).toContain('todoTODO');
+    expect(row.textContent).toContain('*.ts');
+  });
 });

@@ -38,6 +38,10 @@ const writeXAgain = (folder: () => string) => () => {
   writeFileSync(join(folder(), 'out.txt'), 'Y');
   return write('X', 'out.txt', 'Y')();
 };
+/** A command that changes something and is neither a verification nor destructive. */
+const APPEND = 'Add-Content -Path log.txt -Value x';
+const command = (line: string) => () => useTool(`t${String((commands += 1))}`, 'terminal__run', { command: line });
+let commands = 0;
 const lastPayload = (request: ModelRequest): string => JSON.stringify(request.messages);
 
 async function workspace(script: Step[], access: 'read' | 'write' = 'read', extra: Parameters<typeof setup>[0] = {}) {
@@ -197,14 +201,13 @@ describe('R3.1 E3: repeating operations with effects', () => {
     return { ...made, approvals };
   }
 
-  it('asks again for an identical write in the same run, even under a standing rule and after another write', async () => {
+  it('writes over a file that changed since, in the same run, without calling it a repetition', async () => {
     let dir = '';
     const { ctx, folder, thread, approvals } = await ruled([write('X'), write('other', 'b.txt'), writeXAgain(() => dir), () => say('done')]);
     dir = folder;
     expect((await ctx.runUntilSettled(thread.id, 'go')).status).toBe('completed');
-    // The first write creates the rule, which covers the unrelated one; the repeat asks.
-    expect(warnings(approvals)).toEqual([[], ['repeat_done']]);
-    expect(approvals[1]!.rulePattern).toBeNull();
+    // The first write creates the rule, which covers the other two: each was checked against the file.
+    expect(warnings(approvals)).toEqual([[]]);
   });
 
   it('does not ask extra for a new request after a completed one', async () => {
@@ -221,33 +224,29 @@ describe('R3.1 E3: repeating operations with effects', () => {
   });
 
   it('asks when the same request is sent again', async () => {
-    let dir = '';
-    const { ctx, folder, thread, approvals } = await ruled([write('X'), () => say('done'), writeXAgain(() => dir), () => say('done')]);
-    dir = folder;
+    const { ctx, thread, approvals } = await ruled([command(APPEND), () => say('done'), command(APPEND), () => say('done')]);
     await ctx.runUntilSettled(thread.id, 'write X');
     await ctx.runUntilSettled(thread.id, 'write X');
     expect(warnings(approvals)).toEqual([[], ['repeat_done']]);
   });
 
   it('asks about an uncertain operation of an earlier run, also after a restart, and a denial stays a denial', async () => {
-    const { ctx, thread, folder } = await ruled([write('X'), () => say('done')]);
+    const { ctx, thread } = await ruled([command(APPEND), () => say('done')]);
     await ctx.runUntilSettled(thread.id, 'first');
-    // Neither what was there nor what was meant to be: recovery cannot tell what happened.
-    writeFileSync(join(folder, 'out.txt'), 'Z');
     ctx.driver.run("DELETE FROM operation_journal WHERE phase = 'outcome'");
     await ctx.restart();
     const approvals = ctx.answerApprovals('deny');
-    ctx.script.push(write('X', 'out.txt', 'Z'), () => say('ok'));
+    ctx.script.push(command(APPEND), () => say('ok'));
     await ctx.runUntilSettled(thread.id, 'something else');
     expect(warnings(approvals)).toEqual([['repeat_uncertain']]);
     expect((await ctx.toolCalls(thread.id)).at(-1)).toMatchObject({ status: 'denied', errorCode: 'USER_DENIED' });
   });
 
   it('still knows after the history was compacted away', async () => {
-    const { ctx, folder, thread, approvals } = await ruled([write('X'), () => say('done')]);
+    const { ctx, thread, approvals } = await ruled([command(APPEND), () => say('done')]);
     await ctx.runUntilSettled(thread.id, 'write X');
     ctx.driver.run('DELETE FROM run_entries');
-    ctx.script.push(writeXAgain(() => folder), () => say('done'));
+    ctx.script.push(command(APPEND), () => say('done'));
     await ctx.runUntilSettled(thread.id, 'write X');
     expect(warnings(approvals)).toEqual([[], ['repeat_done']]);
   });
@@ -539,10 +538,8 @@ describe('R3.1 E3 closure: resuming after a storage failure', () => {
 
 describe('R3.1 E3 closure: the repetition confirmation is for that operation only', () => {
   it('cannot be turned into a standing permission, and asks again next time', async () => {
-    let dir = '';
-    const again = writeXAgain(() => dir);
-    const { ctx, folder, thread } = await workspace([write('X'), again, again, () => say('done')], 'write');
-    dir = folder;
+    const remove = command('Remove-Item -Path gone.txt -ErrorAction SilentlyContinue; Write-Output ok');
+    const { ctx, thread } = await workspace([remove, remove, remove, () => say('done')], 'write');
     const asked: ApprovalDTO[] = [];
     const refused: unknown[] = [];
     ctx.services.bus.on('approval.requested', (event) => {

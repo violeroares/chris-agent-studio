@@ -148,7 +148,7 @@ describe('R3.1 E4b: old results give way before anything is summarized', () => {
     expect(ctx.driver.all("SELECT 1 AS n FROM operation_journal WHERE phase = 'intent'")).toHaveLength(12);
   });
 
-  it('survives successive summaries and still asks before repeating a write', async () => {
+  it('survives successive summaries and keeps the record of what was written', async () => {
     let dir = '';
     // The file changed in between, so writing ONCE again really does overwrite something.
     const again: Step = () => {
@@ -169,7 +169,8 @@ describe('R3.1 E4b: old results give way before anything is summarized', () => {
       expectValidPairs(request.messages);
       if (request.tools !== undefined) expect(sent(request)).toContain('LITERAL-REQUEST');
     }
-    expect(approvals.at(-1)!.view.warnings).toContain('repeat_done');
+    // Writing over the changed file was checked against it, so it is not a repetition.
+    expect(approvals.every((approval) => !approval.view.warnings.some((w) => w.startsWith('repeat_')))).toBe(true);
     expect(sent(ctx.requests.at(-1)!)).toMatch(/- executed: fs\.write_file — .*out\.txt/);
   }, 60_000);
 

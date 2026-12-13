@@ -552,7 +552,7 @@ export function createWriteTool(options: FileToolsOptions): ToolDefinition {
           preview: previewOf(args.content),
           warnings,
         }),
-        classification: { ...writeClassification(resolved), repeatable: existingSha === newSha },
+        classification: { ...writeClassification(resolved), stateBound: true },
         handle: { resolved, data, existingSha, newSha },
       };
     },
@@ -563,6 +563,7 @@ export function createWriteTool(options: FileToolsOptions): ToolDefinition {
         existingSha: string | null;
         newSha: string;
       };
+      if (existingSha === newSha) return { text: `No change: ${resolved.absolute} already has this content (sha256 ${newSha})` };
       const guard = await guardFor(ctx, options);
       const written = await atomicWrite({ guard, resolved, data, expectedExistingSha256: existingSha, signal: ctx.signal });
       return { text: `${resolved.exists ? 'Replaced' : 'Created'} ${resolved.absolute} (${data.length} bytes, sha256 ${newSha})`, effectHash: written };
@@ -628,7 +629,8 @@ export function createEditTool(options: FileToolsOptions): ToolDefinition {
       }
       const occurrences = countOccurrences(text, oldText);
       if (occurrences === 0) {
-        throw new DomainError('VALIDATION', 'oldText was not found in the file', { retryable: false });
+        const applied = newText !== '' && text.includes(newText) ? '; the file already contains newText, so this edit seems to be applied: read the file before editing again' : '';
+        throw new DomainError('VALIDATION', `oldText was not found in the file${applied}`, { retryable: false });
       }
       if (occurrences > 1 && args.replaceAll !== true) {
         throw new DomainError('VALIDATION', `oldText appears ${occurrences} times; make it unique or set replaceAll`, { retryable: false });
@@ -638,7 +640,15 @@ export function createEditTool(options: FileToolsOptions): ToolDefinition {
       if (data.length > MAX_READ_BYTES) throw new DomainError('VALIDATION', 'the edited file would exceed the size limit', { retryable: false });
       const newSha = sha256Hex(data);
       return {
-        canonical: { path: resolved.absolute, existingSha256: currentSha, newSha256: newSha, replacements: args.replaceAll === true ? occurrences : 1, bytes: data.length },
+        canonical: {
+          path: resolved.absolute,
+          existingSha256: currentSha,
+          newSha256: newSha,
+          replacements: args.replaceAll === true ? occurrences : 1,
+          bytes: data.length,
+          // The change asked for, whatever the file holds: the result hash differs when it is doubled.
+          intentSha256: sha256Hex(Buffer.from(JSON.stringify([args.oldText, args.newText, args.replaceAll === true]), 'utf8')),
+        },
         view: view({
           title: 'Edit file',
           target: resolved.absolute,
@@ -650,7 +660,13 @@ export function createEditTool(options: FileToolsOptions): ToolDefinition {
           preview: clip(`- ${oldText.split('\n').slice(0, 12).join('\n- ')}\n+ ${newText.split('\n').slice(0, 12).join('\n+ ')}`, 4_000),
           warnings: warningsFor(resolved, ['overwrites_existing']),
         }),
-        classification: writeClassification(resolved),
+        classification: {
+          ...writeClassification(resolved),
+          stateBound: true,
+          // An insertion next to its own anchor: every `oldText` already sits inside a `newText`.
+          effectPresent:
+            newText.includes(oldText) && newText !== oldText && text.includes(newText) && occurrences === countOccurrences(text, newText) * countOccurrences(newText, oldText),
+        },
         handle: { resolved, data, existingSha: currentSha, newSha },
       };
     },

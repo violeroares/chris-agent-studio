@@ -261,8 +261,73 @@ describe('Sidebar', () => {
   });
 
   it('labels the conversation list section (V2.4 R1)', () => {
-    const { container } = renderSidebar();
+    const { container } = renderSidebar({ threads: [THREAD_A] });
     expect(container.querySelector('.sb-sec')?.textContent).toBe('Conversaciones');
+  });
+
+  it('hides the conversations group while no loose conversation exists', () => {
+    // No conversations at all: the honest empty note, without a «Conversaciones» header.
+    const empty = renderSidebar();
+    expect(empty.container.querySelector('.sb-sec')).toBeNull();
+    expect(screen.getByText('Todavía no hay conversaciones.')).toBeTruthy();
+    empty.unmount();
+    // A pinned-only list has no loose group either.
+    renderSidebar({ threads: [threadSummary(THREAD_A.id, 'Primera charla', { pinned: true })] });
+    expect(screen.queryByTestId('conversations-loose')).toBeNull();
+    expect(screen.getByTestId('conversations-pinned')).toBeTruthy();
+  });
+
+  it('brings the conversations group back when a loose one appears', () => {
+    const { rerender } = render(
+      <I18nextProvider i18n={i18n}>
+        <Sidebar
+          route="inicio"
+          mode="chat"
+          onModeChange={vi.fn()}
+          state="open"
+          onToggleCollapsed={vi.fn()}
+          onNavigate={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onOpenSettingsProviders={null}
+          canBack={false}
+          canForward={false}
+          onBack={vi.fn()}
+          onForward={vi.fn()}
+          threads={[]}
+          activeThreadId={null}
+          liveThreadIds={new Set()}
+          onOpenThread={vi.fn()}
+          onCreateThread={vi.fn()}
+          onOpenSearch={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    expect(screen.queryByTestId('conversations-loose')).toBeNull();
+    rerender(
+      <I18nextProvider i18n={i18n}>
+        <Sidebar
+          route="inicio"
+          mode="chat"
+          onModeChange={vi.fn()}
+          state="open"
+          onToggleCollapsed={vi.fn()}
+          onNavigate={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onOpenSettingsProviders={null}
+          canBack={false}
+          canForward={false}
+          onBack={vi.fn()}
+          onForward={vi.fn()}
+          threads={[THREAD_A]}
+          activeThreadId={null}
+          liveThreadIds={new Set()}
+          onOpenThread={vi.fn()}
+          onCreateThread={vi.fn()}
+          onOpenSearch={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    expect(screen.getByTestId('conversations-loose')).toBeTruthy();
   });
 
   it('announces the empty projects list honestly', () => {

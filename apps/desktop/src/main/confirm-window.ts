@@ -13,16 +13,20 @@ export interface ConfirmContent {
   readonly allow: string;
   readonly cancel: string;
   readonly lang: string;
+  /** A short guide the window can show in place of the question, and come back from. */
+  readonly guide?: { readonly label: string; readonly title: string; readonly body: string; readonly back: string };
 }
 
 /** `.invalid` never resolves; the navigation is cancelled before anything is asked of the network. */
 const ALLOW = 'https://confirm.invalid/allow';
 const CANCEL = 'https://confirm.invalid/cancel';
+const GUIDE = 'https://confirm.invalid/guide';
+const BACK = 'https://confirm.invalid/back';
 
 const escapeHtml = (text: string): string =>
   text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 
-export function confirmHtml(content: ConfirmContent): string {
+function page(content: ConfirmContent, heading: string, body: string, actions: string): string {
   const text = (value: string): string => escapeHtml(value);
   return `<!doctype html><html lang="${text(content.lang)}"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
@@ -39,11 +43,33 @@ a{padding:6px 14px;border-radius:8px;border:1px solid var(--line);color:var(--in
 a:hover{background:var(--hover)}
 a.pri{background:var(--btn);border-color:var(--btn);color:var(--on)}
 a:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+a.guide{align-self:flex-start;margin-top:10px;padding:0;border:0;text-decoration:underline;color:var(--acc);-webkit-app-region:no-drag}
+a.guide:hover{background:none}
 </style></head><body role="alertdialog" aria-labelledby="t" aria-describedby="d">
-<h1 id="t">${text(content.message)}</h1>
-<pre class="detail" id="d">${text(content.detail)}</pre>
-<div class="actions"><a href="${CANCEL}" data-testid="confirm-cancel" autofocus>${text(content.cancel)}</a><a class="pri" href="${ALLOW}" data-testid="confirm-allow">${text(content.allow)}</a></div>
+<h1 id="t">${text(heading)}</h1>
+<pre class="detail" id="d">${text(body)}</pre>
+${actions}
 </body></html>`;
+}
+
+export function confirmHtml(content: ConfirmContent): string {
+  const text = (value: string): string => escapeHtml(value);
+  const link = content.guide === undefined ? '' : `<a class="guide" href="${GUIDE}" data-testid="confirm-guide">${text(content.guide.label)}</a>\n`;
+  return page(
+    content,
+    content.message,
+    content.detail,
+    `${link}<div class="actions"><a href="${CANCEL}" data-testid="confirm-cancel" autofocus>${text(content.cancel)}</a><a class="pri" href="${ALLOW}" data-testid="confirm-allow">${text(content.allow)}</a></div>`,
+  );
+}
+
+export function guideHtml(content: ConfirmContent): string {
+  return page(
+    content,
+    content.guide?.title ?? '',
+    content.guide?.body ?? '',
+    `<div class="actions"><a class="pri" href="${BACK}" data-testid="confirm-back" autofocus>${escapeHtml(content.guide?.back ?? '')}</a></div>`,
+  );
 }
 
 /** Resolves true only on an explicit "allow"; closing, Escape or any failure is a no. */
@@ -57,8 +83,8 @@ export function askToConfirm(parent: BrowserWindow, content: ConfirmContent): Pr
       resizable: false,
       minimizable: false,
       maximizable: false,
-      width: 480,
-      height: 320,
+      width: content.guide === undefined ? 480 : 540,
+      height: content.guide === undefined ? 320 : 400,
       useContentSize: true,
       title: content.title,
       webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false, devTools: false },
@@ -70,11 +96,16 @@ export function askToConfirm(parent: BrowserWindow, content: ConfirmContent): Pr
       resolve(allowed);
       if (!window.isDestroyed()) window.destroy();
     };
+    const show = (html: string): void => {
+      void window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).catch(() => answer(false));
+    };
     window.on('closed', () => answer(false));
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     window.webContents.on('will-navigate', (event) => {
       event.preventDefault();
       if (event.url === ALLOW || event.url === CANCEL) answer(event.url === ALLOW);
+      else if (content.guide !== undefined && event.url === GUIDE) show(guideHtml(content));
+      else if (event.url === BACK) show(confirmHtml(content));
     });
     window.webContents.on('before-input-event', (event, input) => {
       if (input.type === 'keyDown' && input.key === 'Escape') {
@@ -83,6 +114,6 @@ export function askToConfirm(parent: BrowserWindow, content: ConfirmContent): Pr
       }
     });
     window.once('ready-to-show', () => window.show());
-    void window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(confirmHtml(content))}`).catch(() => answer(false));
+    show(confirmHtml(content));
   });
 }

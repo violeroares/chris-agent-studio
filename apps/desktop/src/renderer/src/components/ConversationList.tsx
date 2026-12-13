@@ -128,7 +128,10 @@ export function ConversationList({ client, threads, activeThreadId, liveThreadId
     <div className="sb-scroll" aria-label={t('conversations')}>
       {pinned.length > 0 && section('pinned', t('conv_pinned'), pinned)}
       {groups.map((group) => section(group.project.id, group.project.name, group.items))}
-      {section('loose', t('conversations'), loose)}
+      {/* The loose group is drawn only when it has conversations: an empty
+          «Conversaciones» header is noise. It reappears as soon as one is
+          loose again (the list is derived from `threads` on every render). */}
+      {loose.length > 0 && section('loose', t('conversations'), loose)}
       {threads !== null && current.length === 0 && <p className="sb-empty muted">{t('noConversations')}</p>}
       {archived.length > 0 && section('archived', t('conv_archived', { count: archived.length }), archived)}
       <Menu anchorEl={menu?.anchor ?? null} entries={entries} width={240} ariaLabel={t('conv_menu')} onClose={() => setMenu(null)} />

@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { z } from 'zod';
 import {
   DomainError,
@@ -125,7 +127,7 @@ export function createTerminalTool(options: TerminalToolOptions): ToolDefinition
       const guard = await PathGuard.create(ctx.folders, { protectedRoots: options.protectedRoots });
       const cwd: ResolvedPath = await guard.resolve(args.cwd ?? '.', { expect: 'dir' });
       // ADR-055: a sensitive file is asked for one by one, in every mode, and never becomes a rule.
-      const { readOnly, destructive, sensitiveFile, confined, repeatable } = classifyCommand(args.command, shell);
+      const { readOnly, destructive, sensitiveFile, confined, repeatable } = classifyCommand(args.command, shell, (name) => existsSync(join(cwd.absolute, name)));
       const timeoutSeconds = args.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
       const warnings: OperationWarning[] = ['n2_full_permissions', 'network_not_controlled'];
       if (!readOnly) warnings.push('command_not_read_only');
@@ -202,6 +204,7 @@ export function createTerminalTool(options: TerminalToolOptions): ToolDefinition
         text: `${head}\n${clip(clipped, MODEL_OUTPUT_CHARS + 200)}${dropped}`,
         isError: result.timedOut || (result.exitCode !== 0 && result.exitCode !== null) || result.cancelled,
         truncated: text.length > MODEL_OUTPUT_CHARS || result.discardedBytes > 0,
+        timedOut: result.timedOut,
       };
     },
   };

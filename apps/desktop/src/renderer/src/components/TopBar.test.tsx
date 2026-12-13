@@ -27,6 +27,7 @@ function renderTopBar(
     generating?: boolean | undefined;
     bottomPanelOpen?: boolean;
     contextPanelOpen?: boolean;
+    contextPanelAtEdge?: boolean;
     onToggleBottomPanel?: () => void;
     onToggleContextPanel?: () => void;
   } = {},
@@ -57,6 +58,7 @@ function renderTopBar(
         generating={overrides.generating ?? false}
         bottomPanelOpen={overrides.bottomPanelOpen ?? false}
         contextPanelOpen={overrides.contextPanelOpen ?? false}
+        contextPanelAtEdge={overrides.contextPanelAtEdge ?? overrides.contextPanelOpen ?? false}
         onToggleBottomPanel={onToggleBottomPanel}
         onToggleContextPanel={onToggleContextPanel}
       />
@@ -328,5 +330,17 @@ describe('TopBar (panel toggles)', () => {
     renderTopBar({ conversation: {} });
     expect(screen.getByTestId('bp-toggle')).toBeTruthy();
     expect(screen.getByTestId('rp-toggle')).toBeTruthy();
+  });
+
+  it('draws the header bottom separator only while the context panel is at its edge', () => {
+    const closed = renderTopBar();
+    expect(closed.container.querySelector('header.tb')?.classList.contains('edge')).toBe(false);
+    closed.unmount();
+    const open = renderTopBar({ contextPanelOpen: true, contextPanelAtEdge: true });
+    expect(open.container.querySelector('header.tb')?.classList.contains('edge')).toBe(true);
+    open.unmount();
+    // Maximized away or fullscreen: no edge separator.
+    const maximized = renderTopBar({ contextPanelOpen: true, contextPanelAtEdge: false });
+    expect(maximized.container.querySelector('header.tb')?.classList.contains('edge')).toBe(false);
   });
 });

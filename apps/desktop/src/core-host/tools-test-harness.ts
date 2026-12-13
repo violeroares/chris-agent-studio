@@ -25,7 +25,7 @@ export const useTool = (id: string, name: string, args: unknown): ModelEvent[] =
   { type: 'stop', reason: 'tool_use' },
 ];
 
-export async function setup(options: { confirmWrite?: boolean; confirmPermissions?: boolean; script?: Step[]; cancelGraceMs?: number; cancelRetryMs?: number; contextWindow?: number; maxOutputTokens?: number; providerKind?: ModelProvider['kind']; summary?: string; maxTranscriptChars?: number; sleep?: (ms: number, signal: AbortSignal) => Promise<void> } = {}) {
+export async function setup(options: { confirmTrust?: boolean; confirmWrite?: boolean; confirmPermissions?: boolean; script?: Step[]; cancelGraceMs?: number; cancelRetryMs?: number; contextWindow?: number; maxOutputTokens?: number; providerKind?: ModelProvider['kind']; summary?: string; maxTranscriptChars?: number; sleep?: (ms: number, signal: AbortSignal) => Promise<void> } = {}) {
   const driver: SqlDriver = await createSqlDriver({ path: ':memory:' });
   migrate(driver);
   const dataDir = tempDir('cas-r3-data-');
@@ -73,6 +73,7 @@ export async function setup(options: { confirmWrite?: boolean; confirmPermission
     secretChannel: { encrypt: async (v) => v, decrypt: async (v) => v, close: () => undefined },
     providerFactory: provider,
     pickFolder: async () => currentPick,
+    confirmFolderTrust: async () => options.confirmTrust ?? true,
     dbPath: join(dataDir, 'studio.db'),
     tools: {
       checkpointsDir: join(dataDir, 'checkpoints'),
@@ -120,8 +121,8 @@ export async function setup(options: { confirmWrite?: boolean; confirmPermission
     const { project: created } = await call<{ project: ProjectDTO }>('projects.create', { name: 'p' });
     const withFolder = await addFolder(created.id, folder);
     const folderId = withFolder.folders[0]!.id;
-    if (access === 'write') {
-      await call('projects.setFolderAccess', { projectId: created.id, folderId, access });
+    if (access === 'read' || options.confirmWrite === false) {
+      await call('projects.setFolderAccess', { projectId: created.id, folderId, access: 'read' });
     }
     const { thread } = await call<{ thread: ThreadSummary }>('threads.create', { projectId: created.id });
     return { project: created, folderId, thread };

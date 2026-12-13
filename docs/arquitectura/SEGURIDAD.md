@@ -163,3 +163,7 @@ Implementado y probado (`packages/tools`, `packages/core/src/tools`, `apps/deskt
 3. **N2 sin contención** (ADR-059): el terminal puede leer/escribir fuera de la carpeta concedida y usar la red. Restringir el cwd **no es un sandbox**.
 4. **Inyección de instrucciones**: el enmarcado de resultados (ADR-062) mitiga, no garantiza; la defensa real es que ninguna salida del modelo concede permisos.
 5. Los puntos de control son parciales en carpetas grandes (límites de ADR-058); las lecturas se limitan a 2 MB; la salida del terminal no se vuelca a archivo (tope de captura 1 MB); las reglas de sesión se pierden al reiniciar la app; `fs.search` es literal (ADR-060).
+
+## Confianza en el espacio de trabajo y repeticiones (0.0.6)
+
+Ninguna herramienta trabaja en una carpeta sin confianza (ADR-104). La confianza no amplía permisos por sí sola: el modo decide cuándo se pregunta, y lo destructivo, lo que publica, lo sensible y lo interrumpido sin resultado conocido se confirma en todos los modos (ADR-105). La carpeta de trabajo de la terminal no es un límite: los comandos usan los permisos del usuario de Windows y la red.

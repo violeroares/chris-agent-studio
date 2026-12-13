@@ -16,6 +16,7 @@ import {
   toolJsonSchema,
   type ApprovalDTO,
   type ApprovalDecision,
+  type JsonValue,
   type ModelToolSpec,
   type OperationClassification,
   type PermissionLayers,
@@ -656,6 +657,10 @@ export class ToolHost {
       return finish('denied', decision.code, `Denied: ${decision.reason}.`, true, { view: prepared.view });
     }
 
+    if (this.alreadyApplied(params, tool, prepared)) {
+      return finish('succeeded', null, 'No change: this edit was already applied and the file still contains it, so it was not applied a second time.', false, { view: prepared.view });
+    }
+
     // Doing again what already happened, or may have, is always the user's call: no standing rule
     // covers it (R3.1-DISENO §5). A refusal above stays a refusal.
     const repeat = this.repeatOf(params, tool, prepared);
@@ -729,9 +734,21 @@ export class ToolHost {
   }
 
   private repeatOf(params: InvokeParams, tool: ToolDefinition, prepared: PreparedOperation): RepeatVerdict {
-    if (!prepared.classification.needsWrite) return 'none';
+    const { needsWrite, stateBound, repeatable, sensitive } = prepared.classification;
+    if (!needsWrite || stateBound === true) return 'none';
     const priors = this.journal.priorOperations(params.threadId, params.runId, tool.name);
-    return classifyRepeat(priors, repeatKey(prepared.canonical), prepared.classification.repeatable === true);
+    return classifyRepeat(priors, repeatKey(prepared.canonical), { repeatable: repeatable === true, guarded: sensitive });
+  }
+
+  /** The same edit already succeeded and its text is still there: applying it again would double it. */
+  private alreadyApplied(params: InvokeParams, tool: ToolDefinition, prepared: PreparedOperation): boolean {
+    if (prepared.classification.effectPresent !== true) return false;
+    const { path, intentSha256 } = prepared.canonical;
+    return this.journal.priorOperations(params.threadId, params.runId, tool.name).some((prior) => {
+      if (prior.outcome !== 'succeeded' || prior.canonicalJson === null) return false;
+      const before = JSON.parse(prior.canonicalJson) as { [name: string]: JsonValue };
+      return before['path'] === path && before['intentSha256'] === intentSha256;
+    });
   }
 
   /**
@@ -931,7 +948,8 @@ export class ToolHost {
       return finish('cancelled', 'CANCELLED', `The run was cancelled; the command was stopped. Partial output:\n${output.text}`, true, { journal: 'failed' });
     }
     const failed = output.isError === true;
-    return finish(failed ? 'failed' : 'succeeded', failed ? 'TOOL_FAILED' : null, output.text, failed, { journal: failed ? 'failed' : 'succeeded' });
+    const code = output.timedOut === true ? 'TIMEOUT' : 'TOOL_FAILED';
+    return finish(failed ? 'failed' : 'succeeded', failed ? code : null, output.text, failed, { journal: failed ? 'failed' : 'succeeded' });
   }
 
   private async afterExecutionError(

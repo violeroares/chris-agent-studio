@@ -9,16 +9,34 @@ import { LineCounts } from './FileChanges';
 
 const wireKey = (name: string): string => name.replace(/\./g, '_');
 
-type Kind = 'read' | 'search' | 'list' | 'other';
-const KINDS: readonly Kind[] = ['read', 'search', 'list', 'other'];
+type Kind = 'read' | 'search' | 'list' | 'create' | 'edit' | 'command' | 'other';
+const KINDS: readonly Kind[] = ['read', 'search', 'list', 'create', 'edit', 'command', 'other'];
 const KIND_LABEL: Readonly<Record<Kind, string>> = {
   read: 'r3_toolsFilterReads',
   search: 'r3_toolsFilterSearches',
   list: 'r3_toolsFilterLists',
+  create: 'r3_toolsFilterCreates',
+  edit: 'r3_toolsFilterEdits',
+  command: 'r3_toolsFilterCommands',
   other: 'r3_toolsFilterOther',
 };
-const kindOf = (name: string): Kind =>
-  name === 'fs.read_file' ? 'read' : name === 'fs.search' ? 'search' : name === 'fs.list' ? 'list' : 'other';
+/** File kinds come from the view title (the stored English one, never localized). */
+const kindOf = (call: ToolCallDTO): Kind =>
+  call.toolName === 'terminal.run'
+    ? 'command'
+    : call.toolName === 'fs.write_file'
+      ? call.view?.title === 'Create file'
+        ? 'create'
+        : 'edit'
+      : call.toolName === 'fs.edit'
+        ? 'edit'
+        : call.toolName === 'fs.read_file'
+        ? 'read'
+        : call.toolName === 'fs.search'
+          ? 'search'
+          : call.toolName === 'fs.list'
+            ? 'list'
+            : 'other';
 
 /** Rows drawn at first, and how many more each request for earlier ones adds. */
 const LATEST_ROWS = 30;
@@ -41,6 +59,15 @@ function CallRow({ call, repeats }: { call: ToolCallDTO; repeats: number }) {
   const command = call.toolName === 'terminal.run';
   const recorded = call.view?.target ?? call.inputSummary;
   const target = command ? hideSecrets(recorded) : recorded;
+  // Searches say what was looked for, not only where: the row shows the
+  // term (and the file-name pattern) next to the folder, never the path alone.
+  const query = call.view?.lines.find((line) => line.label === 'query')?.value;
+  const glob = call.view?.lines.find((line) => line.label === 'glob')?.value;
+  const globSuffix = glob === undefined || glob === '' ? '' : t('r3_searchGlob', { glob });
+  const searched =
+    call.toolName === 'fs.search' && query !== undefined && query !== ''
+      ? `${shortTarget(target)} · ${t('r3_searchedFor', { query: query.length > 60 ? `${query.slice(0, 57)}…` : query, globSuffix })}`
+      : null;
   const error = call.errorCode !== null ? t(`r3_err_${call.errorCode}`) : null;
   const [change] = fileChanges([call]);
   const failed = call.status === 'failed' || call.status === 'denied' || call.status === 'unknown';
@@ -48,9 +75,15 @@ function CallRow({ call, repeats }: { call: ToolCallDTO; repeats: number }) {
     <details className="tool-row" data-testid={`tool-call-${call.id}`} data-status={call.status}>
       <summary>
         <span className="tool-verb">{verb}</span>
-        <span className={`tool-target${command ? ' mono' : ''}`} title={target}>
-          {command ? target : call.view !== null && /^([A-Za-z]:\\|\/)/.test(target) ? fileName(target) : shortTarget(target)}
-        </span>
+        {searched !== null ? (
+          <span className="tool-target" title={target}>
+            {searched}
+          </span>
+        ) : (
+          <span className={`tool-target${command ? ' mono' : ''}`} title={target}>
+            {command ? target : call.view !== null && /^([A-Za-z]:\\|\/)/.test(target) ? fileName(target) : shortTarget(target)}
+          </span>
+        )}
         {repeats > 1 && (
           <span className="tool-note" title={t('r3_toolsRepeated', { n: repeats })}>
             ×{repeats}
@@ -159,10 +192,10 @@ export function ToolCallGroup({ calls }: { calls: readonly ToolCallDTO[] }) {
   const counts = new Map<Kind, number>();
   const repeats = new Map<string, number>();
   for (const call of calls) {
-    counts.set(kindOf(call.toolName), (counts.get(kindOf(call.toolName)) ?? 0) + 1);
+    counts.set(kindOf(call), (counts.get(kindOf(call)) ?? 0) + 1);
     repeats.set(repeatKey(call), (repeats.get(repeatKey(call)) ?? 0) + 1);
   }
-  const shown = filter === null ? calls : calls.filter((call) => kindOf(call.toolName) === filter);
+  const shown = filter === null ? calls : calls.filter((call) => kindOf(call) === filter);
   const start = Math.min(from ?? Math.max(0, shown.length - LATEST_ROWS), shown.length);
   const choose = (kind: Kind | null): void => {
     setFilter(kind);

@@ -49,6 +49,9 @@ interface TopBarProps {
    * panels, always available in both header variants. */
   readonly bottomPanelOpen: boolean;
   readonly contextPanelOpen: boolean;
+  /** True while the context panel occupies its edge: the header draws its
+   * bottom separator then (Claude Code Desktop, ADR-106). */
+  readonly contextPanelAtEdge: boolean;
   readonly onToggleBottomPanel: () => void;
   readonly onToggleContextPanel: () => void;
 }
@@ -82,6 +85,7 @@ export function TopBar({
   awaitingApproval = false,
   bottomPanelOpen,
   contextPanelOpen,
+  contextPanelAtEdge,
   onToggleBottomPanel,
   onToggleContextPanel,
 }: TopBarProps) {
@@ -262,7 +266,7 @@ export function TopBar({
   );
 
   return (
-    <header className={hasConversation ? 'tb' : 'tb tb-general'} data-testid="header" ref={headerRef}>
+    <header className={`${hasConversation ? 'tb' : 'tb tb-general'}${contextPanelAtEdge ? ' edge' : ''}`} data-testid="header" ref={headerRef}>
       <div className={hasConversation ? 'tb-left h1-left' : 'tb-left'}>
         {showNavControls && (
           <div className="nav-ctl nav-ctl-tb">

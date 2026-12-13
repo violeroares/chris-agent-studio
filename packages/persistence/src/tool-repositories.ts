@@ -475,6 +475,7 @@ export interface PriorOperationRow {
   readonly outcome: 'succeeded' | 'failed' | 'unknown' | null;
   readonly resolution: string | null;
   readonly callStatus: string | null;
+  readonly callError: string | null;
   readonly trustLevel: string;
   readonly sameRun: boolean;
   readonly runStatus: string;
@@ -542,6 +543,7 @@ export class JournalRepository {
         outcome: 'succeeded' | 'failed' | 'unknown' | null;
         resolution: string | null;
         call_status: string | null;
+        call_error: string | null;
         trust_level: string;
         same_run: number;
         run_status: string;
@@ -551,12 +553,14 @@ export class JournalRepository {
                 (SELECT o.outcome FROM operation_journal o WHERE o.tool_call_id = j.tool_call_id AND o.phase = 'outcome'
                    ORDER BY o.at DESC LIMIT 1) AS outcome,
                 (SELECT c.status FROM tool_calls c WHERE c.id = j.tool_call_id) AS call_status,
+                (SELECT c.error_code FROM tool_calls c WHERE c.id = j.tool_call_id) AS call_error,
                 (r.id = ?) AS same_run, r.status AS run_status,
                 (SELECT m.content_json FROM messages m WHERE m.id = r.trigger_message_id)
                   IS (SELECT m.content_json FROM messages m
                         WHERE m.id = (SELECT trigger_message_id FROM runs WHERE id = ?)) AS same_request
            FROM operation_journal j JOIN runs r ON r.id = j.run_id
-          WHERE r.thread_id = ? AND j.phase = 'intent' AND j.tool_name = ? AND j.idempotent = 0`,
+          WHERE r.thread_id = ? AND j.phase = 'intent' AND j.tool_name = ? AND j.idempotent = 0
+          ORDER BY j.at, j.rowid`,
         [runId, runId, threadId, toolName],
       )
       .map((row) => ({
@@ -564,6 +568,7 @@ export class JournalRepository {
         outcome: row.outcome,
         resolution: row.resolution,
         callStatus: row.call_status,
+        callError: row.call_error,
         trustLevel: row.trust_level,
         sameRun: row.same_run === 1,
         runStatus: row.run_status,

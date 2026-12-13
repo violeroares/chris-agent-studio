@@ -699,3 +699,33 @@ Cada llamada guarda `textOffset`: la longitud de la respuesta cuando el modelo l
 
 **Consecuencias.** Independiente del proveedor y sin tokens adicionales, a cambio de no proponer nada que no se deduzca de operaciones o planes.
 
+## ADR-103 — Sugerencias de inicio por especialidad del agente (0.0.5)
+
+**Decisión.** En modo Chat, la pantalla de bienvenida elige sus cuatro sugerencias según el rol del agente seleccionado (`AgentDTO.role`, texto libre): un catálogo local (`agent-suggestions.ts`) con reglas de detección textuales, sin acentos ni mayúsculas, sobre el rol normalizado. Hoy hay una especialidad (`dev`); cualquier otro rol o ninguno conserva las generales. Al seleccionarse una se envía como mensaje normal, igual que las anteriores. Las de Work y Code no cambian.
+
+**Consecuencias.** Sin solicitudes adicionales al modelo y sin cambios de protocolo ni de persistencia. La detección es textual y deliberadamente simple: un rol ambiguo recibe las sugerencias generales, que nunca dejan de estar disponibles. Incorporar otra especialidad es una entrada nueva en el catálogo, con sus pruebas.
+
+## ADR-104 — Confianza en el espacio de trabajo, por carpeta concedida (0.0.6)
+
+**Decisión.** Cada carpeta de un proyecto guarda si el usuario confía en ella (`project_folders.trusted`, migración 0028). Se pregunta al añadirla, en la ventana propia de `main` (sin preload ni scripts), con la ruta completa, el aviso de que la terminal corre sin sandbox y la guía de seguridad incluida en la aplicación. Confiar concede lectura y escritura; el modo de permisos, aparte, decide cuándo se pregunta. Una carpeta sin confianza queda fuera del alcance de las herramientas (se filtra en `ToolScopePort`), de la restauración de puntos y de Git: se deniega con las reglas que ya existían, sin un sistema de autorización paralelo. Retirar la confianza es inmediato; volver a darla se confirma. Las carpetas concedidas antes de la migración quedan confiables con el acceso que tenían. Referencia: la confianza de espacio de trabajo de Claude Code Desktop.
+
+**Consecuencias.** Una carpeta nueva se añade con escritura (antes, solo lectura): es lo que dice el diálogo, y en modo «Preguntar», el predeterminado, cada operación sigue pidiendo aprobación. La confianza es por proyecto y carpeta, no por ruta: la misma ruta en otro proyecto vuelve a preguntar. El texto en español del diálogo es el que dictó el usuario (voseo), distinto del español neutro del resto de la interfaz.
+
+## ADR-105 — La protección contra repeticiones no es la política de aprobación (0.0.6)
+
+**Contexto.** En Acceso completo, CAS 0.0.5 pedía confirmar ediciones reaplicadas tras revertirlas y pruebas vueltas a ejecutar: la guarda de repetición pesaba sobre el modo, comparaba ediciones por su resultado sin mirar el archivo, trataba un comando que terminó con error como incierto y no reconocía lo envuelto en `cmd /c`.
+
+**Decisión** (sustituye la tabla de R3.1-DISENO §5 y amplía ADR-070 y ADR-095):
+
+1. **Archivos.** `fs.write_file` y `fs.edit` se comprueban contra el hash actual (`stateBound`): no preguntan por repetición. Escribir lo que ya está no hace nada; una inserción que ya se hizo (mismo `oldText`/`newText`, todavía presente) devuelve «sin cambios» en vez de duplicarla.
+2. **Comandos.** Solo habla la última ejecución de la misma operación. Se repite sin preguntar lo que deja lo mismo que la primera vez: consultas, verificaciones, instalar dependencias, formatear, `git add` y cambiar de rama. Cualquier otro comando que ya terminó bien se confirma antes de ejecutarse otra vez, porque no se sabe si duplica un efecto. También se confirma lo interrumpido sin resultado conocido, incluido lo detenido por su límite de tiempo. Terminar con error es un resultado conocido. Las verificaciones (pruebas, lint, tipos, build) no preguntan.
+3. **Clasificación.** `cmd /c`, `powershell -Command` y `bash -c` se leen como lo que ejecutan, además del resto de la línea (solo `cmd` puede contar como consulta). Git se analiza en cualquier parte del texto, también con opciones globales, `git.exe` o redirecciones; borrar o forzar ramas, etiquetas, worktrees y referencias pregunta. Es un reconocimiento textual: un script, un alias o una línea construida con variables pueden no reconocerse. Publicar (`npm publish`, `gh pr create|merge`, `gh release`, `docker push`…) pide aprobación en todos los modos. `npm run format` deja de contar como destructivo.
+4. **Cambio de rama.** `git switch` y `git checkout` de una rama, o para crearla, no preguntan: git ya se niega a pisar trabajo local. Preguntan las formas forzadas o que descartan (`-f`, `-C`, `-B`, `-m`, `--discard-changes`, `.`, `--`) y un `checkout` cuyo argumento existe como archivo o carpeta, o que no se puede comprobar.
+
+**Consecuencias.** Volver a ejecutar un script propio (`node script.js`, `npm run dev`) después de que terminó bien pide una confirmación, aunque el código haya cambiado. Un comando que terminó con error se repite sin preguntar: si había hecho parte de su trabajo, esa parte puede duplicarse. Tras un corte o una cancelación, un comando que no sea verificación ni consulta todavía puede pedir confirmación una vez. Sigue siendo una ayuda, no una garantía de «exactamente una vez», y la terminal sigue sin sandbox.
+
+## ADR-106 — Ajustes visuales de 0.0.6 según Claude Code Desktop
+
+**Decisión.** El encabezado lleva línea inferior de 1 px solo con el panel derecho en su borde; el separador vertical es el del redimensionador, también de 1 px. Sin texto, el botón de enviar no se ve y conserva su sitio; con texto es una flecha de retorno sin fondo; mientras corre, un cuadrado pequeño sin bloque. La flecha no está en Icon System 1.0.0: es un glifo local (`ReturnArrow.tsx`) hasta que el sistema de diseño la incorpore. En la actividad de herramientas, solo se recorta el texto del comando; hay filtros de creaciones, ediciones y comandos y las búsquedas muestran qué se buscó. El grupo «Conversaciones» no se dibuja vacío. La columna del composer de bienvenida mide 880 px para que quepan los cuatro nombres.
+
+**Consecuencias.** `docs/diseno/` no se modificó: estas reglas quedan aquí hasta que el hilo de diseño las recoja.

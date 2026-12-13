@@ -621,4 +621,10 @@ CREATE TABLE profile_keys (name TEXT PRIMARY KEY, value TEXT NOT NULL);`,
     id: '0027_work_plans',
     sql: workPlans(),
   },
+  {
+    // ADR-104: workspace trust per granted folder. Folders already granted were authorized by the
+    // user, so they start trusted with the access they had.
+    id: '0028_folder_trust',
+    sql: `ALTER TABLE project_folders ADD COLUMN trusted INTEGER NOT NULL DEFAULT 1;`,
+  },
 ];

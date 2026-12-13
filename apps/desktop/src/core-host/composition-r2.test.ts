@@ -46,6 +46,7 @@ async function setup(options: { pick?: () => Promise<string | null> } = {}) {
         },
       }),
     ...(options.pick ? { pickFolder: options.pick } : {}),
+    confirmFolderTrust: async () => true,
   });
   cleanups.push(() => {
     services.dispose();
@@ -116,7 +117,7 @@ describe('core host: projects and folders', () => {
       projectId: project.id,
       path,
     });
-    expect(added.project.folders).toMatchObject([{ path, kind: 'repo', access: 'read' }]);
+    expect(added.project.folders).toMatchObject([{ path, kind: 'repo', access: 'write', trusted: true }]);
 
     const removed = await ctx.call<{ project: ProjectDTO }>('projects.removeFolder', {
       projectId: project.id,
@@ -134,7 +135,7 @@ describe('core host: projects and folders', () => {
       ctx.call('projects.addFolder', { projectId: project.id, path, access: 'write' }),
     ).rejects.toMatchObject({ name: 'ZodError' });
     const added = await ctx.call<{ project: ProjectDTO }>('projects.addFolder', { projectId: project.id, path });
-    expect(added.project.folders).toMatchObject([{ access: 'read' }]);
+    expect(added.project.folders).toMatchObject([{ access: 'write', trusted: true }]);
   });
 
   it('spends a choice on its first association: adding again needs a new choice (H3)', async () => {
@@ -148,7 +149,7 @@ describe('core host: projects and folders', () => {
     });
     const again = await ctx.call<{ path: string }>('projects.pickFolder');
     const result = await ctx.call<{ project: ProjectDTO }>('projects.addFolder', { projectId: project.id, path: again.path });
-    expect(result.project.folders).toMatchObject([{ access: 'read' }]);
+    expect(result.project.folders).toMatchObject([{ access: 'write', trusted: true }]);
   });
 
   it('only accepts the canonical path that was chosen, not a link to it (H3)', async () => {

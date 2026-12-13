@@ -37,7 +37,7 @@ const project = {
   instructions: 'Usa TypeScript.',
   defaultAgentId: agent.id,
   defaultModelRef: null,
-  folders: [{ id: id('fld'), path: 'C:\\repos\\melodya', kind: 'repo' as const, access: 'read' as const, addedAt: at }],
+  folders: [{ id: id('fld'), path: 'C:\\repos\\melodya', kind: 'repo' as const, access: 'read' as const, trusted: true, addedAt: at }],
   createdAt: at,
   updatedAt: at,
 };
@@ -256,10 +256,12 @@ describe('projects page', () => {
     expect(client.request.mock.calls.filter(([method]) => method === 'projects.list').every(([, , options]) => options === undefined)).toBe(true);
     click('dialog-submit');
     await waitFor(() =>
-      expect(client.request).toHaveBeenCalledWith('projects.addFolder', {
-        projectId: project.id,
-        path: 'C:\\repos\\nuevo',
-      }),
+      expect(client.request).toHaveBeenCalledWith(
+        'projects.addFolder',
+        { projectId: project.id, path: 'C:\\repos\\nuevo' },
+        // It waits for the trust question, answered by the user in a window of main.
+        { timeoutMs: 30 * 60_000 },
+      ),
     );
     expect(client.request).toHaveBeenCalledWith(
       'projects.create',

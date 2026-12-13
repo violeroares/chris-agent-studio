@@ -66,6 +66,7 @@ import { AssignmentPills } from './workspace/composer';
 import { RepositoryPills } from './workspace/git-panel';
 import { ContextPopover } from './workspace/context-popover';
 import { ModePill } from './permissions/ModePill';
+import { ReturnArrow } from './ReturnArrow';
 import { useAgents, useContextPlan, useContextRefresh, useProjects } from './workspace/data';
 import { Icon } from './icons';
 import { Menu, type MenuEntry } from './Menu';
@@ -506,6 +507,8 @@ export function ChatView({
       : draftAssignment.agentId === undefined
         ? (draftProject?.defaultAgentId ?? null)
         : draftAssignment.agentId;
+  // Welcome suggestions follow the specialty of the selected agent (Chat mode).
+  const selectedAgent = agents.find((candidate) => candidate.id === agentId);
 
   const pickAgent = (agent: AgentDTO | null) => {
     if (thread === null) {
@@ -1963,14 +1966,14 @@ export function ChatView({
               ) : (
                 <button
                   type="button"
-                  className="send"
+                  className={draft.trim() === '' ? 'send send-none' : 'send'}
                   data-testid="cmp-send"
                   aria-label={t('send')}
                   title={t('send')}
                   disabled={!canSend}
                   onClick={() => void send()}
                 >
-                  <Icon name="up" />
+                  <ReturnArrow />
                 </button>
               )}
               <button type="button" className="ib sm" disabled title={t('projectedDictation')} aria-label={t('projectedDictation')}>
@@ -2026,14 +2029,14 @@ export function ChatView({
               ) : (
                 <button
                   type="button"
-                  className="send"
+                  className={draft.trim() === '' ? 'send send-none' : 'send'}
                   data-testid="cmp-send"
                   aria-label={t('send')}
                   title={t('send')}
                   disabled={!canSend}
                   onClick={() => void send()}
                 >
-                  <Icon name="up" />
+                  <ReturnArrow />
                 </button>
               )}
               </div>
@@ -2055,6 +2058,7 @@ export function ChatView({
     <Home mode={draftMode} noUsableModels={modelsLoaded && flatModels.length === 0}
       onOpenProviders={() => onOpenSettings('providers')}
       greetingName={greetingName}
+      agentRole={selectedAgent?.role ?? ''}
       repository={<RepositoryPills client={client} projectId={draftAssignment?.projectId ?? null} />}
       onSuggest={(message) => { setDraft(message); textareaRef.current?.focus(); }}>
       {conversation}

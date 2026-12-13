@@ -251,12 +251,22 @@ fieldset.field {
 .tool-row[open] > summary .ic:last-child {
   transform: rotate(90deg);
 }
+/* The verb keeps its width and the chevron is never pushed out: only the
+   target/command text truncates (a long command no longer overlaps «Ejecutó»). */
+.tool-row > summary .tool-verb,
+.tool-row > summary .ic {
+  flex: none;
+}
 .tool-verb {
   font-weight: 400;
   color: inherit;
 }
 .tool-target {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .tool-note {
   font-size: 12px;

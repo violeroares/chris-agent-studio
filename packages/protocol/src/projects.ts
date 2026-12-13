@@ -29,6 +29,8 @@ export const projectFolderDtoSchema = z.object({
   path: folderPathSchema,
   kind: folderKindSchema,
   access: folderAccessSchema,
+  /** Workspace trust (ADR-104): an untrusted folder is out of reach of every tool. */
+  trusted: z.boolean(),
   addedAt: z.string().datetime(),
 });
 export type ProjectFolderDTO = z.infer<typeof projectFolderDtoSchema>;

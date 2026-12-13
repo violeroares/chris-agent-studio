@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type ElectronApplication, type Page, _electron as electron, expect, test } from '@playwright/test';
+import { allowConfirmations } from './confirmations';
 
 /**
  * R2: agents, projects (with a folder chosen in the native dialog), project
@@ -18,6 +19,8 @@ let app: ElectronApplication | undefined;
 
 async function launch(): Promise<Page> {
   app = await electron.launch({ args: [APP_ENTRY, `--user-data-dir=${userData}`] });
+  // Adding a folder asks whether to trust it, in a window of main.
+  allowConfirmations(app);
   const page = await app.firstWindow();
   await expect(page.getByTestId('status')).toHaveAttribute('data-status', 'ready');
   return page;

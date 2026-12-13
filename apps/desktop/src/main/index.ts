@@ -25,6 +25,7 @@ import {
   CORE_HOST_FOLDER_PICKED_TYPE,
   CORE_HOST_WRITE_CONFIRMED_TYPE,
   CORE_HOST_CONFIRM_PERMISSIONS_TYPE,
+  CORE_HOST_CONFIRM_TRUST_TYPE,
   CORE_HOST_PICK_FOLDER_TYPE,
   CORE_HOST_PICK_AVATAR_TYPE,
   CORE_HOST_AVATAR_PICKED_TYPE,
@@ -37,7 +38,7 @@ import {
   WINDOW_SET_ZOOM_CHANNEL,
 } from '../shared/ports';
 import { askToConfirm } from './confirm-window';
-import { PERMISSION_CONFIRM_TEXT, permissionConfirmDetail, WRITE_CONFIRM_TEXT } from './permission-confirm';
+import { PERMISSION_CONFIRM_TEXT, TRUST_CONFIRM_TEXT, permissionConfirmDetail, WRITE_CONFIRM_TEXT } from './permission-confirm';
 import { CSP_DEV, CSP_PROD, mimeForPath, resolveRendererAsset } from './security';
 import { APP_HOST, APP_SCHEME, DEV_ORIGIN_PREFIXES, validateIpcSender } from './ipc-auth';
 import { CHROME_OVERLAY_HEIGHT, resolveChrome, type ThemePreference } from './chrome';
@@ -345,6 +346,21 @@ async function confirmPermissions(scope: string, name: string, changes: readonly
   }
 }
 
+/** ADR-104: the user, not the renderer, decides to trust a folder. */
+async function confirmFolderTrust(folderPath: string): Promise<boolean> {
+  if (mainWindow === null || mainWindow.isDestroyed() || folderPath === '') {
+    return false;
+  }
+  const lang = app.getLocale().toLowerCase().startsWith('es') ? 'es' : 'en';
+  const { detail, ...text } = TRUST_CONFIRM_TEXT[lang];
+  try {
+    return await askToConfirm(mainWindow, { ...text, lang, detail: detail(folderPath) });
+  } catch {
+    console.error('[main] trust confirmation failed');
+    return false;
+  }
+}
+
 /** R3: the user, not the renderer, decides to raise a folder to write access. */
 async function confirmWriteAccess(projectName: string, folderPath: string, writes: string): Promise<boolean> {
   if (mainWindow === null || mainWindow.isDestroyed()) {
@@ -380,6 +396,17 @@ function startCoreHost(): void {
       const projectName = typeof data.projectName === 'string' ? data.projectName.slice(0, 200) : '';
       const folderPath = typeof data.folderPath === 'string' ? data.folderPath.slice(0, 1_000) : '';
       void confirmWriteAccess(projectName, folderPath, String(data.writes)).then((confirmed) => {
+        if (coreHost === (forked as unknown as UtilityChild)) {
+          coreHost.postMessage({ type: CORE_HOST_WRITE_CONFIRMED_TYPE, id: confirmId, confirmed });
+        }
+      });
+      return;
+    }
+    if (data?.type === CORE_HOST_CONFIRM_TRUST_TYPE && typeof data.id === 'number') {
+      const confirmId = data.id;
+      // The path is shown whole: what cannot be shown whole cannot be trusted.
+      const folderPath = typeof data.folderPath === 'string' && data.folderPath.length <= 1_000 ? data.folderPath : '';
+      void confirmFolderTrust(folderPath).then((confirmed) => {
         if (coreHost === (forked as unknown as UtilityChild)) {
           coreHost.postMessage({ type: CORE_HOST_WRITE_CONFIRMED_TYPE, id: confirmId, confirmed });
         }

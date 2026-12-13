@@ -87,7 +87,7 @@ import { createToolsService, type PermissionConfirmer, type WriteAccessConfirmer
 import { createPrivacyService } from './privacy-service';
 import { createSecretResolver } from './secrets';
 import type { FolderPicker } from './folders';
-import { createWorkspace } from './workspace-handlers';
+import { createWorkspace , type TrustConfirmer } from './workspace-handlers';
 
 /**
  * Core Host composition (pure: no electron, no process globals). Builds the
@@ -160,6 +160,8 @@ export interface CoreHostServicesOptions {
   readonly providerFactory?: ProviderFactory;
   /** Native folder dialog (main). Without it no folder can be granted. */
   readonly pickFolder?: FolderPicker;
+  /** `main` asking the user to trust a folder; without it nothing is ever trusted. */
+  readonly confirmFolderTrust?: TrustConfirmer;
   /** The profile database file; without it there are no copies to manage nor cleanup. */
   readonly dbPath?: string;
   /** Where the avatar lives and how it is chosen; without it the profile has no picture. */
@@ -591,7 +593,12 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
           removeCheckpoint: toolsService.removeCheckpoint,
           signal: options.shutdownSignal,
         }).handlers),
-    ...workspace.handlers({ runtime, bus, pickFolder: options.pickFolder ?? (async () => null) }),
+    ...workspace.handlers({
+      runtime,
+      bus,
+      pickFolder: options.pickFolder ?? (async () => null),
+      confirmTrust: options.confirmFolderTrust ?? (async () => false),
+    }),
   };
   const git = createGitHandlers({
     requireProject: (projectId) => workspace.requireProject(projectId),

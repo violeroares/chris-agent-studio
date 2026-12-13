@@ -19,6 +19,8 @@ import {
   PROJECTS_LIST_METHOD,
   PROJECTS_PICK_FOLDER_METHOD,
   PROJECTS_REMOVE_FOLDER_METHOD,
+  PROJECTS_SET_FOLDER_TRUST_METHOD,
+  projectsSetFolderTrustParamsSchema,
   PROJECTS_UPDATE_METHOD,
   PROJECT_DOCS_CREATE_METHOD,
   PROJECT_DOCS_DELETE_METHOD,
@@ -75,6 +77,9 @@ const MEMORY_CONTENT_LENGTH = 4_000;
  * Adds up what every run spent, however it ended. A run keeps one running total across retries and
  * resumptions, so nothing is counted twice. Estimates and gaps are flagged, never mixed in silently.
  */
+/** `main` asking the user, in its own window, whether to trust a folder (ADR-104). */
+export type TrustConfirmer = (folderPath: string) => Promise<boolean>;
+
 export function threadUsage(runs: readonly RunDTO[], summaries: readonly SummaryUsage[] = []): ThreadUsageDTO {
   const usage: ThreadUsageDTO = { runs: 0, inputTokens: null, outputTokens: null, exact: true, complete: true };
   const add = (input: number | null, output: number | null): void => {
@@ -177,6 +182,7 @@ export function createWorkspace(driver: SqlDriver) {
     readonly runtime: ConversationRuntime;
     readonly bus: StudioEventBus;
     readonly pickFolder: FolderPicker;
+    readonly confirmTrust: TrustConfirmer;
   }): Record<string, RequestHandler> {
     /** Paths the user chose in the native dialog during this session. */
     const picked = new PickedFolders();
@@ -220,14 +226,28 @@ export function createWorkspace(driver: SqlDriver) {
         picked.remember(folder);
         return { path: folder.path };
       },
-      [PROJECTS_ADD_FOLDER_METHOD]: (params) => {
+      [PROJECTS_ADD_FOLDER_METHOD]: async (params) => {
         const input = projectsAddFolderParamsSchema.parse(params ?? {});
-        requireProject(input.projectId);
+        const known = requireProject(input.projectId).folders.find((folder) => folder.path.toLowerCase() === input.path.toLowerCase());
         const { path, kind } = picked.verify(input.path);
-        // R2 records folders read-only; the renderer has no say in the access level.
-        const project = projects.addFolder(input.projectId, { path, kind, access: 'read' });
         picked.consume(path);
-        return { project };
+        // ADR-104: a folder is added by trusting it, which grants reading and writing in it. One
+        // already trusted is not asked about again and keeps the access it has.
+        if (known?.trusted !== true && !(await deps.confirmTrust(path))) {
+          return { project: requireProject(input.projectId) };
+        }
+        return { project: projects.addFolder(input.projectId, { path, kind, access: 'write' }) };
+      },
+      [PROJECTS_SET_FOLDER_TRUST_METHOD]: async (params) => {
+        const input = projectsSetFolderTrustParamsSchema.parse(params ?? {});
+        const folder = requireProject(input.projectId).folders.find((candidate) => candidate.id === input.folderId);
+        if (folder === undefined) {
+          throw new DomainError('VALIDATION', 'that folder is not part of the project');
+        }
+        if (input.trusted && !folder.trusted && !(await deps.confirmTrust(folder.path))) {
+          return { project: requireProject(input.projectId) };
+        }
+        return { project: projects.setFolderTrust(input.projectId, input.folderId, input.trusted) };
       },
       [PROJECTS_REMOVE_FOLDER_METHOD]: (params) => {
         const input = projectsRemoveFolderParamsSchema.parse(params ?? {});

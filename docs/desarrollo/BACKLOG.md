@@ -186,3 +186,13 @@ Incorporar opciones seleccionables debajo de las respuestas del agente, similare
 | Fallo intermitente de `packages/providers/src/transport-robustness.test.ts` | Visto en CAS 0.0.5 durante `pnpm check`: el proceso de pruebas se cierra solo (`Worker exited unexpectedly`, código 3221226505). La corrida siguiente pasa. Causa sin investigar |
 | Verificación independiente de CAS 0.0.5 | Exigida por `AGENTS.md` para el cierre formal; aplazada por decisión del usuario |
 
+## Pendiente al cerrar 0.0.6
+
+| Elemento | Nota |
+|---|---|
+| Confirmar con uso real (Basalt, Qwen4) que Acceso completo ya no interrumpe | Las regresiones usan un modelo de guion; no está confirmado con un proveedor local |
+| Verificación por un agente distinto | Sigue pendiente la de 0.0.5 en su conjunto; la de 0.0.6 se hizo sobre sus cambios |
+| Clasificación textual de comandos | No reconoce scripts, alias ni líneas armadas con variables; la terminal no es un sandbox |
+| Git habitual que aún pregunta | `restore`, `reset`, `rebase`, `push`, los borrados y renombrados, y volver a ejecutar un script propio |
+| Flecha de retorno en Icon System y reglas de ADR-106 en `docs/diseno/` | Hoy es un glifo local |
+| Texto del diálogo de confianza | En voseo, como se dictó; el resto de la interfaz usa español neutro |

@@ -2,6 +2,23 @@
 
 Versiones de la aplicación de escritorio (`apps/desktop/package.json`). Los paquetes internos del monorepo no se publican y no se versionan con ella.
 
+## 0.0.6 — consolidación del desarrollo autónomo (candidato, 2026-12-13)
+
+Sin publicar y sin firma. Verificado por un agente distinto, solo en los cambios de 0.0.6 (`ENTREGA-CANDIDATO-0.0.6.md`). Migración 0028 (confianza por carpeta).
+
+### Confianza y permisos
+
+- Confianza en el espacio de trabajo por carpeta, persistente y revocable (ADR-104). Las carpetas ya concedidas quedan confiables con su acceso; las nuevas se añaden con lectura y escritura tras confirmarlo.
+- En Acceso completo, editar, volver a editar, probar, compilar y cambiar de rama ya no pide confirmación (ADR-105). Una inserción repetida no duplica contenido y un comando de efectos desconocidos se confirma antes de repetirse.
+- Las formas forzadas o destructivas de Git, las publicaciones y `format` de una unidad piden aprobación también envueltas, redirigidas o con otra escritura del programa (hallazgos de la verificación independiente).
+- Un comando detenido por tiempo límite se confirma antes de repetirse. No se crean puntos de restauración de una carpeta sin confianza.
+- `cmd /c` se clasifica por lo que ejecuta: un borrado envuelto ahora pide aprobación. Publicar fuera del equipo también.
+
+### Interfaz
+
+- Sugerencias de inicio por especialidad del agente (ADR-103).
+- Actividad de herramientas, grupo de conversaciones, separadores y composer (ADR-106).
+
 ## 0.0.5 — candidato de uso interno (2026-12-13)
 
 Sin publicar y sin firma. La verificación por un agente distinto que exige `AGENTS.md` queda **pendiente** para el cierre formal de la versión. Sin migraciones de base de datos nuevas.

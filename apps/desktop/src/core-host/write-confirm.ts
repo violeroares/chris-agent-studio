@@ -1,9 +1,11 @@
 import {
   CORE_HOST_CONFIRM_PERMISSIONS_TYPE,
+  CORE_HOST_CONFIRM_TRUST_TYPE,
   CORE_HOST_CONFIRM_WRITE_TYPE,
   CORE_HOST_WRITE_CONFIRMED_TYPE,
 } from '../shared/ports';
 import type { PermissionConfirmer, WriteAccessConfirmer } from './tools-service';
+import type { TrustConfirmer } from './workspace-handlers';
 
 interface ControlPort {
   on(event: 'message', listener: (event: { data: unknown }) => void): void;
@@ -14,6 +16,7 @@ interface ControlPort {
 export function createConfirmers(port: ControlPort): {
   readonly writeAccess: WriteAccessConfirmer;
   readonly permissions: PermissionConfirmer;
+  readonly folderTrust: TrustConfirmer;
 } {
   const pending = new Map<number, (confirmed: boolean) => void>();
   let counter = 0;
@@ -39,5 +42,6 @@ export function createConfirmers(port: ControlPort): {
       ask({ type: CORE_HOST_CONFIRM_WRITE_TYPE, projectName: info.projectName, folderPath: info.folderPath, writes: info.writes }),
     permissions: (info) =>
       ask({ type: CORE_HOST_CONFIRM_PERMISSIONS_TYPE, scope: info.scope, name: info.name, changes: info.changes }),
+    folderTrust: (folderPath) => ask({ type: CORE_HOST_CONFIRM_TRUST_TYPE, folderPath }),
   };
 }

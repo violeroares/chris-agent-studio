@@ -283,6 +283,7 @@ export const CHECKPOINTS_RESTORE_METHOD = 'checkpoints.restore';
 export const CHECKPOINTS_DELETE_METHOD = 'checkpoints.delete';
 export const CHECKPOINTS_FILES_METHOD = 'checkpoints.files';
 export const PROJECTS_SET_FOLDER_ACCESS_METHOD = 'projects.setFolderAccess';
+export const PROJECTS_SET_FOLDER_TRUST_METHOD = 'projects.setFolderTrust';
 
 export const toolsListParamsSchema = z.object({}).strict();
 export const toolsListResultSchema = z.object({ tools: z.array(toolInfoSchema) });
@@ -376,6 +377,11 @@ export const checkpointsFilesResultSchema = z.object({ files: z.array(checkpoint
  */
 export const projectsSetFolderAccessParamsSchema = z
   .object({ projectId: entityIdSchema, folderId: entityIdSchema, access: z.enum(['read', 'write']) })
+  .strict();
+
+/** Revoking is immediate; trusting again is confirmed in a window of `main` (ADR-104). */
+export const projectsSetFolderTrustParamsSchema = z
+  .object({ projectId: entityIdSchema, folderId: entityIdSchema, trusted: z.boolean() })
   .strict();
 
 // ---- Events ----

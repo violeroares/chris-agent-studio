@@ -552,6 +552,14 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
   background: var(--acc);
 }
 
+/* Claude Code Desktop edges (ADR-106): while the context panel
+   occupies its edge, the header draws a 1 px `--line` bottom separator that
+   meets the panel resizer, itself 1 px of `--line`. With the panel closed,
+   maximized away or fullscreen the header draws none. */
+.tb.edge {
+  border-bottom: 1px solid var(--line);
+}
+
 /* Bottom-panel resizer (V2.4 `.rz-h`): same hit-area/hover/drag pattern. */
 .rz-h {
   flex: none;
@@ -3221,6 +3229,13 @@ html[data-motion='reduced'] .cursor::after {
   max-width: 300px;
 }
 
+/* The icon never shrinks: only the label truncates, and only when the bar
+   truly has no room left for it (the pills keep their natural width while
+   space is available). */
+.pill > .ic {
+  flex: none;
+}
+
 .pill > span {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3252,7 +3267,10 @@ html[data-motion='reduced'] .cursor::after {
   padding: 0 11px;
   font-size: 13px;
   gap: 7px;
-  flex-shrink: 1;
+  /* Natural width first: the bar gives up only the space it truly lacks, so
+     project, agent, permission mode and model names truncate only when needed. */
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .cmp {
@@ -3273,6 +3291,17 @@ html[data-motion='reduced'] .cursor::after {
 .chat-draft .composer-dock {
   padding: 8px 0 0;
   background: none;
+}
+
+/* Welcome screen: the composer holds the four context names (project, agent, permission mode and
+   model) in one bar, so its column is a little wider than the conversation's; they truncate only
+   when the window truly has no room. */
+.chat-draft .composer-dock .dock-col {
+  max-width: 880px;
+}
+
+.chat-draft .cmp-bar {
+  width: 100%;
 }
 
 .chat-draft .dock-note {
@@ -3356,9 +3385,8 @@ html[data-motion='reduced'] .cursor::after {
 .send {
   width: 38px;
   height: 38px;
-  border-radius: 11px;
-  background: var(--acc);
-  color: var(--on-acc);
+  border-radius: 8px;
+  color: var(--ink);
   display: grid;
   place-items: center;
   flex: none;
@@ -3368,7 +3396,7 @@ html[data-motion='reduced'] .cursor::after {
 }
 
 .send:hover:not([disabled]) {
-  opacity: 0.9;
+  background: var(--hover);
 }
 
 .send:active:not([disabled]) {
@@ -3385,9 +3413,9 @@ html[data-motion='reduced'] .cursor::after {
   height: 20px;
 }
 
-.send.stop {
-  background: var(--btn);
-  color: var(--on-btn);
+/* Nothing to send: the button is gone, its place stays, so the bar never jumps. */
+.send.send-none {
+  visibility: hidden;
 }
 
 /* Error card (V2.4 `.card`/`.errc`, prototype 306-307 + 4127-4128): alert

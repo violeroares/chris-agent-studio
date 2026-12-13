@@ -168,9 +168,11 @@ test.describe('R3 tools, permissions and approvals (isolated profile)', () => {
     const { project } = await call<{ project: { id: string } }>(page, 'projects.create', { name: 'Taller' });
     projectId = project.id;
     const { path } = await call<{ path: string }>(page, 'projects.pickFolder', {}, 30_000);
-    const added = await call<{ project: { folders: { id: string; access: string }[] } }>(page, 'projects.addFolder', { projectId, path });
-    // Associating the folder grants read access only.
-    expect(added.project.folders[0]?.access).toBe('read');
+    // Adding a folder asks, in a window of main, whether to trust it as a workspace.
+    const added = await call<{ project: { folders: { id: string; access: string; trusted: boolean }[] } }>(page, 'projects.addFolder', { projectId, path }, 30_000);
+    expect(added.project.folders[0]).toMatchObject({ access: 'write', trusted: true });
+    // Lowering asks nothing; raising it again is confirmed.
+    await call(page, 'projects.setFolderAccess', { projectId, folderId: added.project.folders[0]!.id, access: 'read' });
     const raised = await call<{ project: { folders: { access: string }[] } }>(page, 'projects.setFolderAccess', {
       projectId, folderId: added.project.folders[0]!.id, access: 'write',
     }, 30_000);
@@ -275,7 +277,7 @@ test.describe('R3 tools, permissions and approvals (isolated profile)', () => {
       await capture(page, `proyecto-conversaciones-${theme}`);
       await page.getByRole('tab', { name: /Detalles del proyecto|Project details/ }).click();
       await expect(page.locator('.detail-cols')).toBeVisible();
-      await expect(page.getByTestId('project-detail')).toContainText(/permisos concedidos|permissions granted/);
+      await expect(page.getByTestId('project-detail')).toContainText(/carpetas en las que confías|folders you trust/);
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
       expect(overflow).toBe(false);
       await capture(page, `proyecto-detalles-${theme}`);

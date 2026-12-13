@@ -5,6 +5,7 @@ import {
   PROJECTS_CREATE_METHOD,
   PROJECTS_DELETE_METHOD,
   PROJECTS_REMOVE_FOLDER_METHOD,
+  PROJECTS_SET_FOLDER_TRUST_METHOD,
   PROJECTS_UPDATE_METHOD,
   PROJECT_DOCS_CREATE_METHOD,
   PROJECT_DOCS_DELETE_METHOD,
@@ -38,7 +39,8 @@ async function pickFolder(client: WorkspaceClient): Promise<string | null> {
 }
 
 async function addFolder(client: WorkspaceClient, projectId: string, path: string): Promise<void> {
-  projectResultSchema.parse(await client.request(PROJECTS_ADD_FOLDER_METHOD, { projectId, path }));
+  // The trust question is the user's to answer, however long it takes.
+  projectResultSchema.parse(await client.request(PROJECTS_ADD_FOLDER_METHOD, { projectId, path }, { timeoutMs: 30 * 60_000 }));
   announceProjectsChanged();
 }
 
@@ -63,7 +65,7 @@ function ComposerSoon({ placeholder }: { placeholder: string }) {
           <span>{t('projectedModel')}</span>
           <Icon name="chevD" size="xs" />
         </button>
-        <button type="button" className="send" aria-label={t('send')} disabled>
+        <button type="button" className="send send-none" aria-label={t('send')} disabled>
           <Icon name="up" />
         </button>
       </div>
@@ -456,6 +458,11 @@ function ProjectDetails({
       const path = await pickFolder(client);
       if (path !== null) await addFolder(client, project.id, path);
     });
+  const trust = (folderId: string, trusted: boolean) =>
+    run(async () => {
+      await client.request(PROJECTS_SET_FOLDER_TRUST_METHOD, { projectId: project.id, folderId, trusted }, { timeoutMs: 30 * 60_000 });
+      announceProjectsChanged();
+    });
   const edit = { label: 'r2_editProject', icon: 'edit', onClick: onEdit } as const;
   return (
     <div className="page">
@@ -479,6 +486,16 @@ function ProjectDetails({
             {project.folders.map((folder) => (
               <p className="folder-row" key={folder.id}>
                 <span className="mono grow">{folder.path}</span>
+                {!folder.trusted && <span className="muted">{t('v26_untrusted')}</span>}
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  data-testid={folder.trusted ? 'folder-distrust' : 'folder-trust'}
+                  aria-label={t(folder.trusted ? 'v26_distrustNamed' : 'v26_trustNamed', { name: folder.path })}
+                  onClick={() => trust(folder.id, !folder.trusted)}
+                >
+                  {t(folder.trusted ? 'v26_distrust' : 'v26_trust')}
+                </button>
                 <button
                   type="button"
                   className="ib sm"
