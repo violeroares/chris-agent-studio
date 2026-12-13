@@ -5,7 +5,7 @@ import { runCleanups, say, setup, tempDir, useTool } from './tools-test-harness'
 /** E0: what CAS 0.0.4 did with a command longer than the approval view could hold. */
 afterEach(runCleanups);
 
-const COMMAND = `Write-Output "${'x'.repeat(4_700)}"`;
+const COMMAND = `Set-Content out.txt "${'x'.repeat(4_700)}"`;
 
 describe('approval of a long command', () => {
   it('shows the whole command, can be decided and leaves nothing pending', async () => {

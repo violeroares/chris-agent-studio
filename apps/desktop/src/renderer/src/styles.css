@@ -196,6 +196,19 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
   flex-wrap: wrap;
 }
 
+/* Something to decide before going on. */
+.note.warn {
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  padding: 6px 10px;
+  margin-bottom: var(--s2);
+  color: var(--ink);
+}
+.note.warn > .grow {
+  flex: 1;
+  min-width: 220px;
+}
+
 /* §3.7 error-soft note (home «no usable models»). */
 .note.err {
   background: var(--err-soft);
@@ -2648,8 +2661,12 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
   --chatw: 960px;
 }
 
+/* The only vertical scroll of the conversation. Positioned, so that what is placed absolutely
+   inside a message (screen-reader texts, the plan bar) scrolls with it instead of escaping to
+   `.main` and giving the window a second scroll. */
 .chat-scroll {
   flex: 1;
+  position: relative;
   overflow-y: auto;
   min-height: 0;
   display: flex;

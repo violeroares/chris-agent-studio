@@ -16,6 +16,7 @@ import {
   toolJsonSchema,
   type ApprovalDTO,
   type ApprovalDecision,
+  type PermissionRuleDTO,
   type JsonValue,
   type ModelToolSpec,
   type OperationClassification,
@@ -28,12 +29,13 @@ import {
 } from '@cas/protocol';
 import type { StudioEventBus } from '../event-bus';
 import { withinOf } from '../context/history';
+import { effectivePermissions } from '../policy/permissions';
 import { evaluatePolicy, type PolicyDecision } from '../policy/policy-engine';
+import { restricting } from '../policy/rules';
 import { NULL_LOGGER, SYSTEM_CLOCK, type ClockPort, type LoggerPort, type UnitOfWorkPort } from '../ports';
 import { persisting } from '../persistence-failure';
 import { canonicalJson, operationDigest, summarizeArguments, type HashPort } from './canonical';
-import { PermissionRules } from './permission-rules';
-import { classifyRepeat, repeatKey, type RepeatVerdict } from './repeat-guard';
+import { SessionRules } from './session-rules';
 import type {
   ApprovalStorePort,
   CheckpointPort,
@@ -256,7 +258,16 @@ export class ToolHost {
   private readonly plans: PlanService | null;
   private readonly artifacts: ArtifactSinkPort | null;
   private readonly waiters = new Map<string, Waiter>();
-  readonly rules: PermissionRules;
+  /** The allow rules the user made from approvals. */
+  readonly rules: {
+    list(projectId?: string): PermissionRuleDTO[];
+    revoke(rule: PermissionRuleDTO): boolean;
+    forgetThread(threadId: string): void;
+  };
+  private readonly sessionRules = new SessionRules();
+  private readonly ruleStore: RuleStorePort;
+  /** Commands the model was already told may have happened. */
+  private readonly warned = new Set<string>();
 
   constructor(options: ToolHostOptions) {
     for (const tool of options.tools) {
@@ -273,7 +284,17 @@ export class ToolHost {
     this.clock = options.clock ?? SYSTEM_CLOCK;
     this.ttlMs = options.approvalTtlMs ?? APPROVAL_TTL_MS;
     this.uow = options.uow ?? { transaction: <T>(work: () => T): T => work() };
-    this.rules = new PermissionRules(options.ruleStore, this.clock);
+    this.ruleStore = options.ruleStore;
+    this.rules = {
+      list: (projectId) =>
+        [
+          ...this.sessionRules.list(),
+          ...this.ruleStore.allowRules().map(({ projectId: project, rule }): PermissionRuleDTO => ({ scope: 'always', projectId: project, rule })),
+        ].filter((entry) => projectId === undefined || entry.projectId === projectId),
+      revoke: ({ scope, projectId, rule }) =>
+        scope === 'session' ? this.sessionRules.revoke(projectId, rule) : this.ruleStore.removeAllow(projectId, rule),
+      forgetThread: (threadId) => this.sessionRules.forget(threadId),
+    };
     this.plans = options.plans ?? null;
     this.artifacts = options.artifacts ?? null;
   }
@@ -346,13 +367,12 @@ export class ToolHost {
   }
 
   /** The stricter of the permissions in force and the ones the call was requested under. */
-  private decide(params: InvokeParams, tool: ToolDefinition, scope: ToolScope, classification: OperationClassification): PolicyDecision {
+  private decide(params: InvokeParams, scope: ToolScope, classification: OperationClassification): PolicyDecision {
     const under = (layers: PermissionLayers | undefined): PolicyDecision =>
       evaluatePolicy({
         classification,
         folders: scope.folders,
-        rules: this.rules.lookupFor(params.threadId, scope.projectId),
-        group: tool.group,
+        sessionAllow: this.sessionRules.of(params.threadId, scope.projectId),
         ...(layers === undefined ? {} : { layers }),
       });
     const now = under(scope.permissions);
@@ -642,7 +662,7 @@ export class ToolHost {
     for (const folder of scope.folders) reachable.add(folder.id);
     // A command is not confined to its folder: what it prints may come from any of them.
     touched.everywhere = tool.trustLevel === 'N2';
-    let { prepared } = stable;
+    const { prepared } = stable;
     if (prepared.classification.folderId !== null) touched.folderId = prepared.classification.folderId;
     touched.writes = prepared.classification.needsWrite;
     // What cannot be shown to the user cannot be approved, stored or run.
@@ -652,32 +672,26 @@ export class ToolHost {
     const digest = operationDigest(this.hash, tool, prepared.canonical);
     this.update(row.id, { view: prepared.view, operationDigest: digest });
 
-    const decision = this.decide(params, tool, scope, prepared.classification);
+    const decision = this.decide(params, scope, prepared.classification);
     if (decision.kind === 'deny') {
+      this.update(row.id, { authorizedBy: `deny:${decision.code}` });
       return finish('denied', decision.code, `Denied: ${decision.reason}.`, true, { view: prepared.view });
     }
+    this.update(row.id, { authorizedBy: decision.via });
 
     if (this.alreadyApplied(params, tool, prepared)) {
       return finish('succeeded', null, 'No change: this edit was already applied and the file still contains it, so it was not applied a second time.', false, { view: prepared.view });
     }
-
-    // Doing again what already happened, or may have, is always the user's call: no standing rule
-    // covers it (R3.1-DISENO §5). A refusal above stays a refusal.
-    const repeat = this.repeatOf(params, tool, prepared);
-    if (repeat !== 'none') {
-      const warning = repeat === 'done' ? ('repeat_done' as const) : ('repeat_uncertain' as const);
-      prepared = {
-        ...prepared,
-        view: { ...prepared.view, warnings: [warning, ...prepared.view.warnings].slice(0, 16) },
-        classification: { ...prepared.classification, rule: null },
-      };
-      this.update(row.id, { view: prepared.view });
+    // Not a permission: the model is told once that the same command may already have happened.
+    if (this.interruptedBefore(params, tool, prepared)) {
+      return finish('failed', 'RESULT_UNCERTAIN', 'This exact command was interrupted before and its result is unknown, so it was not run yet. Check the current state first; calling it again will run it.', true, { view: prepared.view });
     }
 
     let approvalId: string | null = null;
     let grantedApproval: ApprovalDTO | null = null;
-    if (decision.kind === 'ask' || repeat !== 'none') {
-      const outcome = await this.askUser({ params, tool, prepared, digest, projectId: scope.projectId, toolCallId: row.id });
+    if (decision.kind === 'ask') {
+      const rule = scope.projectId === null ? null : decision.rule;
+      const outcome = await this.askUser({ params, tool, prepared, digest, rule, projectId: scope.projectId, toolCallId: row.id });
       if (outcome.kind !== 'allowed') {
         const messages: Record<typeof outcome.kind, [ToolCallDTO['status'], ToolErrorCode, string]> = {
           denied: ['denied', 'USER_DENIED', 'The user denied this operation.'],
@@ -689,6 +703,7 @@ export class ToolHost {
       }
       approvalId = outcome.approval.id;
       grantedApproval = outcome.approval;
+      this.update(row.id, { authorizedBy: `user:${outcome.approval.decision ?? 'allow_once'}` });
     }
 
     // The world may have changed while the user decided: prepare again (against the scope in
@@ -722,7 +737,7 @@ export class ToolHost {
     return this.execute({
       params,
       tool,
-      prepared: repeat === 'none' ? again.prepared : { ...again.prepared, view: prepared.view },
+      prepared: again.prepared,
       digest,
       scope: again.scope,
       basis: again.basis,
@@ -733,11 +748,21 @@ export class ToolHost {
     });
   }
 
-  private repeatOf(params: InvokeParams, tool: ToolDefinition, prepared: PreparedOperation): RepeatVerdict {
-    const { needsWrite, stateBound, repeatable, sensitive } = prepared.classification;
-    if (!needsWrite || stateBound === true) return 'none';
-    const priors = this.journal.priorOperations(params.threadId, params.runId, tool.name);
-    return classifyRepeat(priors, repeatKey(prepared.canonical), { repeatable: repeatable === true, guarded: sensitive });
+  /** The last time this exact command ran, it was cut short and nobody has settled what happened. */
+  private interruptedBefore(params: InvokeParams, tool: ToolDefinition, prepared: PreparedOperation): boolean {
+    if (tool.trustLevel !== 'N2' || !prepared.classification.needsWrite) return false;
+    const keyOf = (canonical: { [name: string]: JsonValue }): string =>
+      JSON.stringify([canonical['shell'], canonical['command'], canonical['cwd']]);
+    const key = keyOf(prepared.canonical as { [name: string]: JsonValue });
+    const last = this.journal
+      .priorOperations(params.threadId, params.runId, tool.name)
+      .filter((prior) => prior.canonicalJson !== null && keyOf(JSON.parse(prior.canonicalJson) as { [name: string]: JsonValue }) === key)
+      .at(-1);
+    if (last === undefined || last.resolution !== null || (last.outcome !== null && last.outcome !== 'unknown')) return false;
+    const mark = `${params.threadId}|${key}`;
+    if (this.warned.has(mark)) return false;
+    this.warned.add(mark);
+    return true;
   }
 
   /** The same edit already succeeded and its text is still there: applying it again would double it. */
@@ -749,6 +774,11 @@ export class ToolHost {
       const before = JSON.parse(prior.canonicalJson) as { [name: string]: JsonValue };
       return before['path'] === path && before['intentSha256'] === intentSha256;
     });
+  }
+
+  private hiddenFiles(scope: ToolScope): (relativePath: string) => boolean {
+    const { deny } = effectivePermissions(scope.permissions ?? {}).rules;
+    return (relativePath) => deny.length > 0 && restricting(deny, { access: 'read', subject: relativePath, parts: null } as OperationClassification) !== null;
   }
 
   /**
@@ -827,7 +857,7 @@ export class ToolHost {
       spend();
       return finish('failed', 'OPERATION_CHANGED', 'The folders or permissions changed after the operation was prepared; nothing was executed.', true, extra);
     }
-    const check = this.decide(params, tool, current, prepared.classification);
+    const check = this.decide(params, current, prepared.classification);
     if (check.kind === 'deny') {
       spend();
       return finish('denied', check.code, `Denied: ${check.reason}.`, true, extra);
@@ -934,6 +964,7 @@ export class ToolHost {
         folders: scope.folders,
         signal: params.signal,
         checkpointId,
+        hidden: this.hiddenFiles(scope),
       });
     } catch (error) {
       return this.afterExecutionError(error, { params, tool, prepared, scope, rowId, finish });
@@ -986,7 +1017,7 @@ export class ToolHost {
     }
     if (settled === 'unknown') {
       this.logger.log('warn', 'tool outcome uncertain', { toolCallId: rowId, tool: tool.name });
-      return finish('unknown', 'RESULT_UNCERTAIN', 'The operation was interrupted and its result is uncertain. Do not assume it happened or repeat it; ask the user.', true, { journal });
+      return finish('unknown', 'RESULT_UNCERTAIN', 'The operation was interrupted and its result is uncertain. Do not assume it happened: check the current state before doing it again.', true, { journal });
     }
     return this.failFromError(error, (status, code, message, isError) => finish(status, code, message, isError, { journal }), 'execute');
   }
@@ -1031,6 +1062,7 @@ export class ToolHost {
     prepared: PreparedOperation;
     digest: string;
     projectId: string | null;
+    rule: string | null;
     toolCallId: string;
   }): Promise<{ kind: 'allowed'; approval: ApprovalDTO } | { kind: 'denied' | 'expired' | 'cancelled' }> {
     const { params, tool, prepared } = input;
@@ -1047,12 +1079,7 @@ export class ToolHost {
       view: prepared.view,
       operationDigest: input.digest,
       dataLeavesDevice: prepared.classification.dataLeavesDevice,
-      // Sensitive operations can only be allowed once, whatever the tool says.
-      // Enforced here, not in the UI: nothing reusable for sensitive operations or for commands that write.
-      rulePattern:
-        prepared.classification.sensitive || (prepared.classification.rule?.kind === 'command' && prepared.classification.needsWrite)
-          ? null
-          : prepared.classification.rule,
+      rule: input.rule,
       expiresAt: now + this.ttlMs,
     }));
     this.update(input.toolCallId, { status: 'pending_approval', approvalId: approval.id });
@@ -1124,7 +1151,7 @@ export class ToolHost {
       throw new DomainError('INVALID_REQUEST', 'the approval is no longer pending');
     }
     const wantsRule = decision === 'allow_session' || decision === 'allow_always';
-    if (wantsRule && (approval.rulePattern === null || approval.projectId === null)) {
+    if (wantsRule && (approval.rule === null || approval.projectId === null)) {
       throw new DomainError('INVALID_REQUEST', 'this operation can only be allowed once');
     }
     if (!this.approvals.decide(approvalId, decision)) {
@@ -1141,15 +1168,15 @@ export class ToolHost {
   }
 
   private activateRule(approval: ApprovalDTO): void {
-    const { decision, rulePattern, projectId } = approval;
-    if ((decision !== 'allow_session' && decision !== 'allow_always') || rulePattern === null || projectId === null) {
+    const { decision, rule, projectId } = approval;
+    if ((decision !== 'allow_session' && decision !== 'allow_always') || rule === null || projectId === null) {
       return;
     }
     try {
       if (decision === 'allow_always') {
-        this.rules.addAlways(projectId, rulePattern);
+        this.ruleStore.addAllow(projectId, rule);
       } else {
-        this.rules.addSession(approval.threadId, projectId, rulePattern);
+        this.sessionRules.add(approval.threadId, projectId, rule);
       }
     } catch (error) {
       // Failing to remember a rule must never run the operation again unattended: the

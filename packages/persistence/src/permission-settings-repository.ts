@@ -26,4 +26,26 @@ export class PermissionSettingsRepository {
       [scope, targetId, JSON.stringify(layer), now],
     );
   }
+
+  /** "Always allow" answers are allow rules of the project's own layer. */
+  addAllow(projectId: string, rule: string): void {
+    const layer = this.get('project', projectId);
+    const allow = layer.rules?.allow ?? [];
+    if (allow.includes(rule)) return;
+    this.set('project', projectId, permissionLayerSchema.parse({ ...layer, rules: { ...layer.rules, allow: [...allow, rule] } }));
+  }
+
+  removeAllow(projectId: string, rule: string): boolean {
+    const layer = this.get('project', projectId);
+    const allow = layer.rules?.allow ?? [];
+    if (!allow.includes(rule)) return false;
+    this.set('project', projectId, { ...layer, rules: { ...layer.rules, allow: allow.filter((entry) => entry !== rule) } });
+    return true;
+  }
+
+  allowRules(): { projectId: string; rule: string }[] {
+    return this.driver
+      .all<{ target_id: string }>("SELECT target_id FROM permission_settings WHERE scope = 'project'", [])
+      .flatMap(({ target_id }) => (this.get('project', target_id).rules?.allow ?? []).map((rule) => ({ projectId: target_id, rule })));
+  }
 }

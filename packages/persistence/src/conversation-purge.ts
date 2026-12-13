@@ -3,6 +3,8 @@ import type { SqlDriver } from './driver';
 /**
  * How each row that stays loses the content of a deleted conversation (E11.1a). Used by the purge
  * and, frozen, by the triggers of migration 0023: a new content column needs a new migration.
+ * Attachments are not scrubbed here: their rows go with the thread by the cascade on
+ * `attachments.thread_id`, and the Core Host removes their blobs afterwards (0.0.8, ADR-107).
  */
 export const SCRUBBED_TABLES = [
   {

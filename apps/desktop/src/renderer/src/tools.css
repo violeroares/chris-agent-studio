@@ -148,8 +148,12 @@
 .warn-list .ic {
   color: var(--warn);
 }
+/* In the dock, outside the messages: a very tall request scrolls on its own instead of pushing
+   the composer out of the window. */
 .chat-approvals {
   display: grid;
+  max-height: 40vh;
+  overflow-y: auto;
   gap: 10px;
   margin: 8px 0;
 }

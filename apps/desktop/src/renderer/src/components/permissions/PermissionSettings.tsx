@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  PERMISSION_CAPABILITIES,
+  PERMISSION_EFFECTS,
   PERMISSION_MODES,
-  PERMISSION_VALUES,
+  permissionRuleSchema,
   type AgentDTO,
+  type PermissionEffect,
   type PermissionLayer,
   type PermissionScope,
   type ProjectDTO,
@@ -43,42 +44,9 @@ export function PermissionSettings({
   const levelName = (scope: PermissionScope) =>
     t(scope === 'global' ? 'projectedGlobal' : scope === 'project' ? 'wsProject' : 'wsAgent');
 
-  const cell = (
-    level: (typeof levels)[number],
-    row: string,
-    value: string | undefined,
-    options: readonly string[],
-    label: (option: string) => string,
-    next: (option: string) => PermissionLayer,
-  ) => (
-    <div key={level.scope}>
-      <select
-        className="sel"
-        aria-label={`${row} · ${levelName(level.scope)}`}
-        data-testid={`perm-${level.scope}`}
-        disabled={client === null || settings === undefined || !level.enabled}
-        value={value ?? ''}
-        onChange={(event) => void save(level.scope, level.target, next(event.target.value))}
-      >
-        <option value="">{level.enabled ? t('perm_inherit') : '—'}</option>
-        {options.map((option) => (
-          <option key={option} value={option}>
-            {label(option)}
-          </option>
-        ))}
-      </select>
-    </div>
-  );
-
-  const withMode = (layer: PermissionLayer, mode: string): PermissionLayer => ({
-    ...(layer.overrides === undefined ? {} : { overrides: layer.overrides }),
-    ...(mode === '' ? {} : { mode: mode as NonNullable<PermissionLayer['mode']> }),
-  });
-  const withValue = (layer: PermissionLayer, capability: string, value: string): PermissionLayer => {
-    const overrides: Record<string, string | undefined> = { ...layer.overrides };
-    if (value === '') delete overrides[capability];
-    else overrides[capability] = value;
-    return { ...layer, overrides: overrides as NonNullable<PermissionLayer['overrides']> };
+  const withMode = ({ legacyFullAccess: _, ...layer }: PermissionLayer, mode: string): PermissionLayer => {
+    const { mode: __, ...rest } = layer;
+    return mode === '' ? rest : { ...rest, mode: mode as NonNullable<PermissionLayer['mode']> };
   };
 
   return (
@@ -120,37 +88,84 @@ export function PermissionSettings({
           <div className="hd">{t('perm_effective')}</div>
           <div className="perm-row">
             <div>{t('perm_mode')}</div>
-            {levels.map((level) =>
-              cell(level, t('perm_mode'), level.layer?.mode, PERMISSION_MODES, (mode) => t(`perm_mode_${mode}`), (mode) =>
-                withMode(level.layer ?? {}, mode),
-              ),
-            )}
+            {levels.map((level) => (
+              <div key={level.scope}>
+                <select
+                  className="sel"
+                  aria-label={`${t('perm_mode')} · ${levelName(level.scope)}`}
+                  data-testid={`perm-${level.scope}`}
+                  disabled={client === null || settings === undefined || !level.enabled}
+                  value={level.layer?.mode ?? ''}
+                  onChange={(event) => void save(level.scope, level.target, withMode(level.layer ?? {}, event.target.value))}
+                >
+                  <option value="">{level.enabled ? t('perm_inherit') : '—'}</option>
+                  {PERMISSION_MODES.map((mode) => (
+                    <option key={mode} value={mode}>
+                      {t(`perm_mode_${mode}`)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ))}
             <div data-testid="perm-effective-mode">{settings === undefined ? '—' : t(`perm_mode_${settings.effective.mode}`)}</div>
           </div>
-          {PERMISSION_CAPABILITIES.map((capability) => (
-            <div className="perm-row" key={capability}>
-              <div>{t(`perm_cap_${capability}`)}</div>
-              {levels.map((level) =>
-                cell(
-                  level,
-                  t(`perm_cap_${capability}`),
-                  level.layer?.overrides?.[capability],
-                  PERMISSION_VALUES,
-                  (value) => t(`perm_value_${value}`),
-                  (value) => withValue(level.layer ?? {}, capability, value),
-                ),
-              )}
-              <div data-testid={`perm-effective-${capability}`}>
-                {settings === undefined ? '—' : t(`perm_value_${settings.effective[capability]}`)}
-              </div>
-            </div>
-          ))}
         </div>
       </div>
-      <p className="muted">{t('perm_always')}</p>
+      {settings !== undefined && <p className="muted">{t(`perm_modeHelp_${settings.effective.mode}`)}</p>}
+      <h3>{t('perm_rules')}</h3>
+      <p className="muted">{t('perm_rulesHelp')}</p>
+      {levels
+        .filter((level) => level.enabled && level.layer !== undefined)
+        .map((level) => (
+          <fieldset key={`${level.scope}-${level.target ?? ''}`} className="perm-rules">
+            <legend>{levelName(level.scope)}</legend>
+            {PERMISSION_EFFECTS.filter((effect) => level.scope !== 'agent' || effect !== 'allow').map((effect) => (
+              <RuleList
+                key={`${effect}:${(level.layer?.rules?.[effect] ?? []).join('\n')}`}
+                label={t(`perm_rules_${effect}`)}
+                testId={`perm-rules-${level.scope}-${effect}`}
+                rules={level.layer?.rules?.[effect] ?? []}
+                onSave={(rules) => void save(level.scope, level.target, withRules(level.layer ?? {}, effect, rules))}
+              />
+            ))}
+          </fieldset>
+        ))}
       <p className="muted">{t('perm_n2')}</p>
       {refused && <p className="note err" role="alert">{t('perm_refused')}</p>}
       {error !== undefined && <p className="note err" role="alert">{error}</p>}
     </section>
+  );
+}
+
+const withRules = (layer: PermissionLayer, effect: PermissionEffect, rules: string[]): PermissionLayer => ({
+  ...layer,
+  rules: { ...layer.rules, [effect]: rules },
+});
+
+/** One rule per line, saved when the field is left; a line that is not a rule is pointed out. */
+function RuleList({ label, testId, rules, onSave }: { label: string; testId: string; rules: readonly string[]; onSave: (rules: string[]) => void }) {
+  const { t } = useTranslation();
+  const [text, setText] = useState(rules.join('\n'));
+  const [invalid, setInvalid] = useState<string | null>(null);
+  const commit = () => {
+    const next = text.split('\n').map((line) => line.trim()).filter((line) => line !== '');
+    const wrong = next.find((line) => !permissionRuleSchema.safeParse(line).success);
+    setInvalid(wrong ?? null);
+    if (wrong === undefined && next.join('\n') !== rules.join('\n')) onSave(next);
+  };
+  return (
+    <label>
+      <span className="muted">{label}</span>
+      <textarea
+        className="inp mono"
+        data-testid={testId}
+        rows={Math.min(6, Math.max(2, text.split('\n').length))}
+        value={text}
+        spellCheck={false}
+        onChange={(event) => setText(event.target.value)}
+        onBlur={commit}
+      />
+      {invalid !== null && <span className="note err" role="alert">{t('perm_ruleInvalid', { rule: invalid })}</span>}
+    </label>
   );
 }

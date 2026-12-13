@@ -1,21 +1,18 @@
 import { useState } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
-import { APPROVALS_DECIDE_METHOD, approvalsDecideResultSchema, type ApprovalDecision, type ApprovalDTO, type RulePattern } from '@cas/protocol';
+import { APPROVALS_DECIDE_METHOD, approvalsDecideResultSchema, type ApprovalDecision, type ApprovalDTO } from '@cas/protocol';
 import { localizeView } from './localize-view';
 import { Icon } from '../icons';
 import { errorText } from '../workspace/data';
 import { formatRemaining, useNow, type ToolsClient } from './data';
 
-export function describePattern(t: TFunction, pattern: RulePattern): string {
-  switch (pattern.kind) {
-    case 'fs_read':
-      return t('r3_ruleFsRead', { folder: pattern.folder });
-    case 'fs_write':
-      return t('r3_ruleFsWrite', { folder: pattern.folder });
-    case 'command':
-      return t('r3_ruleCommand', { command: pattern.command ?? '', cwd: pattern.cwd ?? pattern.folder, shell: pattern.shell ?? '?', timeout: pattern.timeoutSeconds ?? '?' });
-  }
+/** A permission rule in words; what the user typed is shown as it is. */
+export function describeRule(t: TFunction, rule: string): string {
+  if (rule === 'Edit') return t('r3_ruleEdit');
+  if (rule === 'Read') return t('r3_ruleRead');
+  const command = /^Terminal\(([\s\S]+)\)$/.exec(rule)?.[1];
+  return command === undefined ? rule : t('r3_ruleCommand', { command: command.replace(/\\\*/g, '*') });
 }
 
 /**
@@ -39,7 +36,7 @@ export function ApprovalCard({
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const pending = approval.status === 'pending';
-  const canRule = approval.rulePattern !== null && approval.projectId !== null;
+  const canRule = approval.rule !== null && approval.projectId !== null;
 
   const decide = async (decision: ApprovalDecision) => {
     setBusy(true);
@@ -108,8 +105,8 @@ export function ApprovalCard({
       )}
       {pending && (
         <>
-          {canRule && approval.rulePattern !== null && (
-            <p className="muted">{t('r3_rulePreview', { pattern: describePattern(t, approval.rulePattern) })}</p>
+          {canRule && approval.rule !== null && (
+            <p className="muted">{t('r3_rulePreview', { pattern: describeRule(t, approval.rule) })}</p>
           )}
           {!canRule && <p className="muted">{t('r3_onceOnly')}</p>}
           <div className="row">

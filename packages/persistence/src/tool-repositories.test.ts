@@ -7,7 +7,7 @@ import {
   createSqlDriver,
   JournalRepository,
   migrate,
-  PermissionRuleRepository,
+  PermissionSettingsRepository,
   ProjectRepository,
   ToolCallRepository,
   type SqlBackend,
@@ -28,7 +28,7 @@ async function setup(backend?: SqlBackend) {
     calls: new ToolCallRepository(driver),
     approvals: new ApprovalRepository(driver),
     journal: new JournalRepository(driver),
-    rules: new PermissionRuleRepository(driver),
+    settings: new PermissionSettingsRepository(driver),
     checkpoints: new CheckpointRepository(driver),
     projects: new ProjectRepository(driver),
     agents: new AgentRepository(driver),
@@ -85,7 +85,7 @@ describe('R3 persistence', () => {
     const { threadId, runId } = seedRun(driver);
     const input = {
       runId, threadId, projectId: null, toolCallId: newEntityId('tcl'), toolName: 'terminal.run', toolVersion: '1.0.0',
-      trustLevel: 'N2' as const, effects: ['exec' as const], view: VIEW, operationDigest: DIGEST, dataLeavesDevice: false, rulePattern: null,
+      trustLevel: 'N2' as const, effects: ['exec' as const], view: VIEW, operationDigest: DIGEST, dataLeavesDevice: false, rule: null,
       expiresAt: Date.now() + 60_000,
     };
     const a = approvals.create(input);
@@ -110,7 +110,7 @@ describe('R3 persistence', () => {
     const { threadId, runId } = seedRun(driver);
     const make = () => approvals.create({
       runId, threadId, projectId: null, toolCallId: newEntityId('tcl'), toolName: 'fs.write_file', toolVersion: '1', trustLevel: 'N1',
-      effects: ['write_fs'], view: VIEW, operationDigest: DIGEST, dataLeavesDevice: false, rulePattern: null, expiresAt: Date.now() + 60_000,
+      effects: ['write_fs'], view: VIEW, operationDigest: DIGEST, dataLeavesDevice: false, rule: null, expiresAt: Date.now() + 60_000,
     });
     const first = make();
     make();
@@ -143,33 +143,34 @@ describe('R3 persistence', () => {
     driver.close();
   });
 
-  it('permission rules are per project, deduplicated and deleted with the project', async () => {
-    const { driver, rules, projects } = await setup();
-    const a = projects.create({ name: 'A', description: '', instructions: '', defaultAgentId: null, defaultModelRef: null });
-    const b = projects.create({ name: 'B', description: '', instructions: '', defaultAgentId: null, defaultModelRef: null });
-    const pattern = { kind: 'command' as const, folder: 'C:\\p', command: 'npm test', cwd: 'C:\\p', shell: 'powershell' as const, timeoutSeconds: 120 };
-    const rule = rules.create(a.id, pattern);
-    expect(rules.create(a.id, pattern).id).toBe(rule.id);
-    expect(rules.find(b.id, pattern)).toBeNull();
-    expect(rules.find(a.id, { ...pattern, command: 'npm test ' })).toBeNull();
-    expect(rules.list(a.id)).toHaveLength(1);
-    projects.delete(a.id);
-    expect(rules.list()).toHaveLength(0);
+  it('always-allow rules are kept in the project layer, without duplicates, and can be removed', async () => {
+    const { driver, settings } = await setup();
+    settings.set('project', 'prj_a', { mode: 'manual' });
+    settings.addAllow('prj_a', 'Terminal(npm test)');
+    settings.addAllow('prj_a', 'Terminal(npm test)');
+    expect(settings.get('project', 'prj_a')).toEqual({ mode: 'manual', rules: { allow: ['Terminal(npm test)'] } });
+    expect(settings.allowRules()).toEqual([{ projectId: 'prj_a', rule: 'Terminal(npm test)' }]);
+    expect(settings.removeAllow('prj_b', 'Terminal(npm test)')).toBe(false);
+    expect(settings.removeAllow('prj_a', 'Terminal(npm test)')).toBe(true);
+    expect(settings.allowRules()).toEqual([]);
     driver.close();
   });
 
-  it('H1: migration 0012 removes command rules saved without interpreter and timeout, and keeps file rules', async () => {
+  it('migration 0030 translates the old modes and matrix without widening anything', async () => {
     const driver: SqlDriver = await createSqlDriver({ path: ':memory:' });
-    const upTo0011 = CORE_MIGRATIONS.filter((migration) => migration.id <= '0011_r3_tools_permissions');
-    migrate(driver, upTo0011);
-    const project = new ProjectRepository(driver).create({ name: 'P', description: '', instructions: '', defaultAgentId: null, defaultModelRef: null });
-    for (const [id, kind, command] of [[newEntityId('rul'), 'command', 'npm test'], [newEntityId('rul'), 'fs_write', null]] as const) {
-      driver.run('INSERT INTO permission_rules (id, project_id, kind, folder, command, cwd, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [id, project.id, kind, 'C:\\p', command, command === null ? null : 'C:\\p', 1]);
-    }
+    migrate(driver, CORE_MIGRATIONS.filter((migration) => migration.id < '0030_permission_modes'));
+    const insert = (scope: string, target: string, layer: object) =>
+      driver.run('INSERT INTO permission_settings (scope, target_id, layer_json, updated_at) VALUES (?, ?, ?, 1)', [scope, target, JSON.stringify(layer)]);
+    insert('global', '', { mode: 'ask' });
+    insert('project', 'full', { mode: 'full' });
+    insert('project', 'develop', { mode: 'develop', overrides: { write: 'ask', command: 'deny' } });
+    insert('agent', 'full', { mode: 'full', overrides: { command_read: 'allow' } });
     migrate(driver);
-    const rules = new PermissionRuleRepository(driver);
-    expect(rules.list(project.id).map((rule) => rule.pattern.kind)).toEqual(['fs_write']);
-    expect(rules.list(project.id)[0]?.pattern).toMatchObject({ shell: null, timeoutSeconds: null });
+    const settings = new PermissionSettingsRepository(driver);
+    expect(settings.get('global')).toEqual({ mode: 'manual', rules: { deny: [], ask: ['Read'], allow: [] } });
+    expect(settings.get('project', 'full')).toEqual({ mode: 'acceptEdits', legacyFullAccess: true, rules: { deny: [], ask: [], allow: [] } });
+    expect(settings.get('project', 'develop')).toEqual({ mode: 'acceptEdits', rules: { deny: ['Terminal'], ask: ['Edit'], allow: [] } });
+    expect(settings.get('agent', 'full')).toEqual({ rules: { deny: [], ask: [], allow: [] } });
     driver.close();
   });
 
@@ -214,7 +215,7 @@ describe('E0 approval integrity (CAS 0.0.4 dogfooding)', () => {
 
   const request = (runId: string, threadId: string, toolCallId: string, view: OperationView) => ({
     runId, threadId, projectId: null, toolCallId, toolName: 'terminal.run', toolVersion: '1', trustLevel: 'N2' as const,
-    effects: ['exec' as const], view, operationDigest: DIGEST, dataLeavesDevice: false, rulePattern: null, expiresAt: Date.now() + 60_000,
+    effects: ['exec' as const], view, operationDigest: DIGEST, dataLeavesDevice: false, rule: null, expiresAt: Date.now() + 60_000,
   });
 
   async function seeded() {

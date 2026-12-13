@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { isConfinedCommand } from './command-classifier';
+import { classifyCommand } from './command-classifier';
+import type { Shell } from './shell-parse';
+
+const isConfinedCommand = (command: string, shell?: Shell): boolean => classifyCommand(command, shell).confined;
 
 describe('confined commands', () => {
   it('keeps read-only commands about the working folder', () => {

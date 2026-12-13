@@ -103,13 +103,22 @@ export const runDtoSchema = z.object({
 });
 export type RunDTO = z.infer<typeof runDtoSchema>;
 
+/**
+ * `text` may be empty when the message carries attachments the provider and
+ * format admit (0.0.8 E2); `attachmentIds` reference staged attachments of
+ * this thread, validated again by the Core Host against the stored metadata.
+ */
 export const chatSendParamsSchema = z
   .object({
     threadId: entityIdSchema,
-    text: z.string().min(1).max(20_000),
+    text: z.string().max(20_000),
     modelRef: modelRefSchema,
+    attachmentIds: z.array(entityIdSchema).max(8).optional(),
   })
-  .strict();
+  .strict()
+  .refine((value) => value.text.trim() !== '' || (value.attachmentIds?.length ?? 0) > 0, {
+    message: 'a message needs text or attachments',
+  });
 
 export const chatSendResultSchema = z.object({
   threadId: entityIdSchema,

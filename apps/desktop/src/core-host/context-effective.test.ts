@@ -1,3 +1,4 @@
+import { PermissionSettingsRepository } from '@cas/persistence';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -26,6 +27,8 @@ async function waitingRun() {
   });
   const { thread } = await ctx.project(folder, 'write');
   const pending: string[] = [];
+  // Reading asks here, so that the run stops at its second read.
+  new PermissionSettingsRepository(ctx.driver).set('global', '', { rules: { ask: ['Read'] } });
   let approvals = 0;
   ctx.services.bus.on('approval.requested', (event) => {
     approvals += 1;

@@ -244,3 +244,51 @@ export interface ProviderRegistryPort {
 export interface SecretResolverPort {
   resolveSecret(credentialId: string): Promise<string>;
 }
+
+/**
+ * Attachment content for a send (CAS 0.0.8, ADR-107). The Core Host
+ * implements it: it resolves staged ids into parts the context can count and
+ * the provider can carry. Extracted document text is DATA, never
+ * instructions: the framing of the block is part of the port's contract.
+ */
+export interface AttachmentContentPart {
+  /** A real multimodal image: the provider receives the bytes, never a path. */
+  readonly kind: 'image';
+  readonly mimeType: string;
+  readonly data: string;
+  readonly attachmentId: string;
+  readonly note?: string;
+}
+
+export interface AttachmentTextPart {
+  readonly kind: 'text';
+  readonly attachmentId: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly text: string;
+  /** True when the content was reduced or converted (E3 honesty). */
+  readonly transformed?: boolean;
+  /** Why nothing could be extracted; presented as-is, never hidden. */
+  readonly reason?: string;
+}
+
+export type AttachmentPart = AttachmentContentPart | AttachmentTextPart;
+
+export interface AttachmentContentPort {
+  /**
+   * Parts of the staged attachments of a send; [] when there are none.
+   * `modelRef` decides whether images may travel as real multimodal content
+   * or must be reported as not sendable (E5: never silently dropped).
+   */
+  partsFor(
+    threadId: string,
+    attachmentIds: readonly string[],
+    modelRef: { readonly providerId: string; readonly modelId: string },
+  ): Promise<AttachmentPart[]>;
+  /**
+   * Whether the model may receive images. `unknown` (nothing declared) is
+   * treated as "no" for sending: the part carries an honest note instead
+   * (E5: never silently dropped, capabilities differentiated).
+   */
+  visionSupport?(modelRef: { readonly providerId: string; readonly modelId: string }): Promise<'supported' | 'unsupported' | 'unknown'>;
+}

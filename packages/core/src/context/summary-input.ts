@@ -41,7 +41,8 @@ export function summaryChunks(messages: readonly ModelMessage[], room: SummaryRo
   for (const part of messages.flatMap((message) => message.parts)) {
     if (part.type === 'tool_call') sizes.push(part.arguments.length);
     else if (part.type === 'tool_result') sizes.push(part.text.length);
-    else said += part.text.length;
+    else if (part.type === 'text') said += part.text.length;
+    // image parts (0.0.8) are never summarized as text: their cost is estimated elsewhere.
   }
   const limit = partLimit(sizes, Math.max(0, room.chunkChars * room.maxChunks - said));
 
@@ -54,8 +55,10 @@ export function summaryChunks(messages: readonly ModelMessage[], room: SummaryRo
         lines += `${message.role}: ${part.text}\n`;
       } else if (part.type === 'tool_call') {
         lines += `assistant called ${part.name}(${clip(part.arguments, limit, 'call')})\n`;
-      } else {
+      } else if (part.type === 'tool_result') {
         lines += `result of ${part.name}${part.isError ? ' (error)' : ''}: ${clip(part.text, limit, 'result')}\n`;
+      } else {
+        lines += `${message.role}: [an image attachment was sent with this message]\n`;
       }
     }
     for (let start = 0; start < lines.length; start += room.chunkChars) {

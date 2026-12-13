@@ -9,7 +9,7 @@ import {
   RunRepository,
   ProjectRepository,
   ThreadRepository,
-  PermissionRuleRepository,
+  PermissionSettingsRepository,
   ToolCallRepository,
   createSqlDriver,
   migrate,
@@ -38,8 +38,8 @@ interface World {
   slow: boolean;
   sensitive: boolean;
   trust: 'N1' | 'N2';
-  /** Classify like terminal.run: a reusable `command` rule instead of a file rule. */
-  command: { needsWrite: boolean; shell: 'powershell' | 'cmd'; timeoutSeconds: number } | null;
+  /** Classify like terminal.run, with this command line, instead of as a file edit. */
+  command: string | null;
   /** Number of `prepare` calls so far, and a barrier a test can hold one of them on. */
   prepares: number;
   gate: ((call: number) => Promise<void>) | null;
@@ -78,12 +78,13 @@ async function build(overrides: Partial<World> = {}, ttlMs = 60_000) {
         classification: {
           folderId: FOLDER.id,
           folderRoot: FOLDER.path,
-          needsWrite: world.command === null ? true : world.command.needsWrite,
-          sensitive: world.sensitive,
-          rule:
-            world.command === null
-              ? { kind: 'fs_write', folder: FOLDER.path, command: null, cwd: null, shell: null, timeoutSeconds: null }
-              : { kind: 'command', folder: FOLDER.path, command: 'npm test', cwd: FOLDER.path, shell: world.command.shell, timeoutSeconds: world.command.timeoutSeconds },
+          access: world.command === null ? 'edit' : 'execute',
+          subject: world.command ?? world.target,
+          parts: world.command === null ? null : [world.command],
+          needsWrite: true,
+          protected: world.sensitive,
+          critical: false,
+          confined: false,
           checkpoint: world.captureGate === null ? { mode: 'none' } : { mode: 'files', files: [`${FOLDER.path}\\${world.target}`] },
           dataLeavesDevice: false,
         },
@@ -113,13 +114,15 @@ async function build(overrides: Partial<World> = {}, ttlMs = 60_000) {
   const toolCalls = new ToolCallRepository(driver);
   const approvals = new ApprovalRepository(driver);
   const journal = new JournalRepository(driver);
+  const settings = new PermissionSettingsRepository(driver);
   const host = new ToolHost({
     tools: [tool],
-    scopes: { resolve: () => scope.value },
+    // As in the app: the permission layers are read from the settings at every resolution.
+    scopes: { resolve: () => ({ ...scope.value, permissions: { project: settings.get('project', scope.value.projectId ?? '') } }) },
     toolCalls,
     approvals,
     journal,
-    ruleStore: new PermissionRuleRepository(driver),
+    ruleStore: settings,
     checkpoints:
       world.captureGate === null
         ? null
@@ -160,7 +163,7 @@ async function build(overrides: Partial<World> = {}, ttlMs = 60_000) {
     if (approval === undefined) throw new Error('no approval was requested');
     return approval;
   };
-  return { host, world, scope, runId, invoke, nextApproval, controller, toolCalls, journal, approvals, threadId, driver };
+  return { host, settings, world, scope, runId, invoke, nextApproval, controller, toolCalls, journal, approvals, threadId, driver };
 }
 
 const decide = (t: Awaited<ReturnType<typeof build>>, decision: 'allow_once' | 'allow_session' | 'allow_always' | 'deny') =>
@@ -273,7 +276,7 @@ describe('ToolHost under hostile conditions', () => {
     await Promise.all([t.invoke(), decide(t, 'allow_always')]);
     const [rule] = t.host.rules.list();
     expect(rule?.scope).toBe('always');
-    t.host.rules.revoke(rule!.id);
+    t.host.rules.revoke(rule!);
     const [again] = await Promise.all([t.invoke({ path: 'b.txt' }, 'c2'), decide(t, 'deny')]);
     expect(again.isError).toBe(true);
   });
@@ -344,71 +347,29 @@ describe('ToolHost under hostile conditions', () => {
 
   // ---- Independent verification of R3 (H1, H2) ----
 
-  describe('H1: reusable rules for commands (ADR-055)', () => {
-    it('a command that writes cannot become a reusable rule, enforced by the host', async () => {
-      const t = await build({ trust: 'N2', command: { needsWrite: true, shell: 'powershell', timeoutSeconds: 120 } });
+  describe('reusable answers', () => {
+    it('an always answer to a command covers exactly that command', async () => {
+      const t = await build({ trust: 'N2', command: 'npm test' });
+      const [first] = await Promise.all([t.invoke(), decide(t, 'allow_always')]);
+      expect(first.isError).toBe(false);
+      expect(t.host.rules.list()).toMatchObject([{ scope: 'always', rule: 'Terminal(npm test)' }]);
+      expect((await t.invoke({ path: 'b.txt' }, 'c2')).isError).toBe(false);
+      t.world.command = 'npm test && del x';
+      const [other] = await Promise.all([t.invoke({ path: 'c.txt' }, 'c3'), decide(t, 'deny')]);
+      expect(other.isError).toBe(true);
+      expect(t.world.executed).toHaveLength(2);
+    });
+
+    it('a protected operation can only be allowed once, enforced by the host', async () => {
+      const t = await build({ sensitive: true });
       const pending = t.invoke();
       const approval = await t.nextApproval();
-      expect(approval.rulePattern).toBeNull();
-      // Even a renderer that asks for a rule directly is refused by the Core Host.
+      expect(approval.rule).toBeNull();
       expect(() => t.host.decideApproval(approval.id, 'allow_always')).toThrow(/only be allowed once/);
       expect(() => t.host.decideApproval(approval.id, 'allow_session')).toThrow(/only be allowed once/);
       t.host.decideApproval(approval.id, 'allow_once');
       expect((await pending).isError).toBe(false);
       expect(t.host.rules.list()).toEqual([]);
-      // The same command asks again: nothing reusable was created.
-      const [again] = await Promise.all([t.invoke({ path: 'b.txt' }, 'c2'), decide(t, 'deny')]);
-      expect(again.isError).toBe(true);
-      expect(t.world.executed).toHaveLength(1);
-    });
-
-    it('a rule for a read-only command works, and covers only its interpreter and timeout', async () => {
-      const t = await build({ trust: 'N2', command: { needsWrite: false, shell: 'powershell', timeoutSeconds: 120 } });
-      const [first] = await Promise.all([t.invoke(), decide(t, 'allow_always')]);
-      expect(first.isError).toBe(false);
-      expect(t.host.rules.list()[0]?.pattern).toMatchObject({ kind: 'command', shell: 'powershell', timeoutSeconds: 120 });
-      // Same operation: covered, no approval requested.
-      expect((await t.invoke({ path: 'b.txt' }, 'c2')).isError).toBe(false);
-      expect(t.world.executed).toHaveLength(2);
-      // Another interpreter or another timeout is another operation: the rule does not apply.
-      t.world.command = { needsWrite: false, shell: 'cmd', timeoutSeconds: 120 };
-      const [otherShell] = await Promise.all([t.invoke({ path: 'c.txt' }, 'c3'), decide(t, 'deny')]);
-      expect(otherShell.isError).toBe(true);
-      t.world.command = { needsWrite: false, shell: 'powershell', timeoutSeconds: 600 };
-      const [otherTimeout] = await Promise.all([t.invoke({ path: 'd.txt' }, 'c4'), decide(t, 'deny')]);
-      expect(otherTimeout.isError).toBe(true);
-      expect(t.world.executed).toHaveLength(2);
-    });
-
-    it('rules saved before the fix (no interpreter or timeout) grant nothing', async () => {
-      const t = await build({ trust: 'N2', command: { needsWrite: false, shell: 'powershell', timeoutSeconds: 120 } });
-      const projectId = t.scope.value.projectId!;
-      new PermissionRuleRepository(t.driver).create(projectId, {
-        kind: 'command',
-        folder: FOLDER.path,
-        command: 'npm test',
-        cwd: FOLDER.path,
-        shell: null,
-        timeoutSeconds: null,
-      });
-      const [result] = await Promise.all([t.invoke(), decide(t, 'deny')]);
-      expect(result.isError).toBe(true);
-      expect(t.world.executed).toEqual([]);
-    });
-
-    it('a stored rule never lets a command that writes run unattended', async () => {
-      const t = await build({ trust: 'N2', command: { needsWrite: true, shell: 'powershell', timeoutSeconds: 120 } });
-      new PermissionRuleRepository(t.driver).create(t.scope.value.projectId!, {
-        kind: 'command',
-        folder: FOLDER.path,
-        command: 'npm test',
-        cwd: FOLDER.path,
-        shell: 'powershell',
-        timeoutSeconds: 120,
-      });
-      const [result] = await Promise.all([t.invoke(), decide(t, 'deny')]);
-      expect(result.isError).toBe(true);
-      expect(t.world.executed).toEqual([]);
     });
   });
 
@@ -461,7 +422,7 @@ describe('ToolHost under hostile conditions', () => {
         expect((await pending).isError).toBe(true);
         expect(t.world.executed).toEqual([]);
         expect(t.host.rules.list()).toEqual([]);
-        expect(new PermissionRuleRepository(t.driver).list()).toEqual([]);
+        expect(t.settings.allowRules()).toEqual([]);
         // Re-enabled: a new call is not authorized by the invalidated approval.
         t.scope.value = { ...t.scope.value, policy: { files: true, terminal: true, planning: true } };
         const [again] = await Promise.all([t.invoke({ path: 'b.txt' }, 'c2'), decide(t, 'deny')]);
@@ -524,7 +485,7 @@ describe('ToolHost under hostile conditions', () => {
   };
   const noRules = (t: Awaited<ReturnType<typeof build>>) => {
     expect(t.host.rules.list()).toEqual([]);
-    expect(new PermissionRuleRepository(t.driver).list()).toEqual([]);
+    expect(t.settings.allowRules()).toEqual([]);
   };
 
   describe('H2.3: revocations that happen while the operation is being prepared', () => {
@@ -577,7 +538,7 @@ describe('ToolHost under hostile conditions', () => {
       const g = holdPrepare(t, 2);
       const pending = t.invoke({ path: 'b.txt' }, 'c2'); // covered by the rule: no approval is requested
       await g.entered;
-      for (const rule of t.host.rules.list()) t.host.rules.revoke(rule.id);
+      for (const rule of t.host.rules.list()) t.host.rules.revoke(rule);
       g.release();
       const result = await pending;
       expect(result.isError).toBe(true);
@@ -592,7 +553,7 @@ describe('ToolHost under hostile conditions', () => {
       const g = holdPrepare(t, 2);
       const pending = t.invoke({ path: 'b.txt' }, 'c2');
       await g.entered;
-      for (const rule of t.host.rules.list()) t.host.rules.revoke(rule.id);
+      for (const rule of t.host.rules.list()) t.host.rules.revoke(rule);
       g.release();
       expect((await pending).isError).toBe(true);
       expect(t.world.executed).toHaveLength(1);

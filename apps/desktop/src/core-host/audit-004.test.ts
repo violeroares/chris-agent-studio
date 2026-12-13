@@ -30,7 +30,7 @@ async function folderProject(ctx: Ctx) {
   const folder = tempDir();
   writeFileSync(join(folder, 'dentro.txt'), 'x');
   const made = await ctx.project(folder, 'read');
-  await ctx.call('permissions.setSettings', { scope: 'project', targetId: made.project.id, layer: { mode: 'develop' } });
+  await ctx.call('permissions.setSettings', { scope: 'project', targetId: made.project.id, layer: { mode: 'acceptEdits' } });
   return made;
 }
 
@@ -74,9 +74,9 @@ describe('CAS-004-01: an inference cannot gain authority while it answers', () =
     const script: Step[] = [];
     const ctx = await setup({ script, confirmPermissions: true });
     const made = await folderProject(ctx);
-    const layer = (mode: string) => ctx.call('permissions.setSettings', { scope: 'project', targetId: made.project.id, layer: { mode } });
-    await layer('ask');
-    script.push(during(() => layer('full'), list), () => say('ok'));
+    const layer = (value: object) => ctx.call('permissions.setSettings', { scope: 'project', targetId: made.project.id, layer: value });
+    await layer({ rules: { ask: ['Read'] } });
+    script.push(during(() => layer({ mode: 'bypass' }), list), () => say('ok'));
     const asked = ctx.answerApprovals('deny');
     await ctx.runUntilSettled(made.thread.id, 'lista');
     expect(asked).toHaveLength(1);

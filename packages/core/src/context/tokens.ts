@@ -28,6 +28,14 @@ export function estimateTokens(text: string): number {
   return Math.ceil(prose / CHARS_PER_ESTIMATED_TOKEN + code / CHARS_PER_ESTIMATED_CODE_TOKEN + cjk);
 }
 
+/**
+ * Approximate cost of one image part (E6). Base64 never counts as text: the
+ * figure follows the common provider practice of charging images by tiles
+ * (~85 tokens per 512×512 tile, 1–4 tiles by resolution). It is an estimate
+ * only; what the provider counts stays separate (`estimateKind: 'heuristic'`).
+ */
+export const IMAGE_ESTIMATED_TOKENS = 160;
+
 /** Text of a message including what tools add (call arguments and results). */
 function fullText(message: ModelMessage): string {
   let extra = '';
@@ -39,8 +47,9 @@ function fullText(message: ModelMessage): string {
 }
 
 export function estimateMessagesTokens(messages: readonly ModelMessage[]): number {
-  return messages.reduce(
-    (total, message) => total + estimateTokens(fullText(message)) + MESSAGE_OVERHEAD_TOKENS,
-    0,
-  );
+  return messages.reduce((total, message) => {
+    // Images (0.0.8): an approximate tile cost, never base64 counted as text.
+    const images = message.parts.filter((part) => part.type === 'image').length;
+    return total + estimateTokens(fullText(message)) + images * IMAGE_ESTIMATED_TOKENS + MESSAGE_OVERHEAD_TOKENS;
+  }, 0);
 }

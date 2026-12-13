@@ -622,6 +622,8 @@ Cada llamada guarda `textOffset`: la longitud de la respuesta cuando el modelo l
 
 ## ADR-095 — Clasificación de comandos por segmentos y repeticiones sin efecto (E6, 0.0.5)
 
+> **Sustituida por ADR-108** en lo que decide cuándo preguntar.
+
 **Contexto.** En el dogfooding de 0.0.4, cualquier `;`, `|`, paréntesis o comilla convertía una consulta en «escritura»: pedía permiso, activaba la protección contra repeticiones y, por coincidencia de palabras, marcaba como sensible o destructivo un simple patrón de búsqueda.
 
 **Decisión.**
@@ -713,6 +715,8 @@ Cada llamada guarda `textOffset`: la longitud de la respuesta cuando el modelo l
 
 ## ADR-105 — La protección contra repeticiones no es la política de aprobación (0.0.6)
 
+> **Sustituida por ADR-108.** El Repeat Guard ya no existe.
+
 **Contexto.** En Acceso completo, CAS 0.0.5 pedía confirmar ediciones reaplicadas tras revertirlas y pruebas vueltas a ejecutar: la guarda de repetición pesaba sobre el modo, comparaba ediciones por su resultado sin mirar el archivo, trataba un comando que terminó con error como incierto y no reconocía lo envuelto en `cmd /c`.
 
 **Decisión** (sustituye la tabla de R3.1-DISENO §5 y amplía ADR-070 y ADR-095):
@@ -731,3 +735,34 @@ Cada llamada guarda `textOffset`: la longitud de la respuesta cuando el modelo l
 **Decisión.** El encabezado lleva línea inferior de 1 px solo con el panel derecho en su borde; el separador vertical es el del redimensionador, también de 1 px. Sin texto, el botón de enviar no se ve y conserva su sitio; con texto es una flecha de retorno sin fondo; mientras corre, un cuadrado pequeño sin bloque. La flecha no está en Icon System 1.0.0: es un glifo local (`ReturnArrow.tsx`) hasta que el sistema de diseño la incorpore. En la actividad de herramientas, solo se recorta el texto del comando; hay filtros de creaciones, ediciones y comandos y las búsquedas muestran qué se buscó. El grupo «Conversaciones» no se dibuja vacío. La columna del composer de bienvenida mide 880 px para que quepan los cuatro nombres.
 
 **Consecuencias.** `docs/diseno/` no se modificó: estas reglas quedan aquí hasta que el hilo de diseño las recoja.
+
+## ADR-108 — Permisos según Claude Code: modos, reglas y nada más que pregunte (0.0.8)
+
+**Contexto.** En el perfil de dogfooding (copia aislada), 9 de las 10 aprobaciones pedidas desde 0.0.6 las generó el Repeat Guard y 1 la detección de comandos destructivos, todas en «Acceso completo» y en una carpeta de confianza; en todo el historial, 38 de 49 fueron `repeat_done`. Dos capas preguntaban por encima del modo elegido: la historia de la conversación y listas de palabras.
+
+**Referencias estudiadas** (documentación pública; código clonado solo para lectura, sin ejecutarlo ni copiarlo):
+
+| Producto | Qué se tomó | Qué no |
+|---|---|---|
+| Claude Code (documentación de permisos, escritorio y seguridad) | Modos Manual, Aceptar ediciones y Omitir permisos; reglas denegar → preguntar → permitir; las reglas de denegar y preguntar siguen valiendo sin preguntas; disyuntor ante borrado de rutas críticas; aprobación recordada por comando exacto | Modos Auto (requiere un modelo clasificador) y Plan; `dontAsk`; aislamiento de la herramienta de escritura fuera de carpetas (CAS lo deniega) |
+| Codex (`openai/codex`, Apache-2.0) | Separar política de aprobación y aislamiento del SO | Depender de un sandbox que CAS no tiene en Windows |
+| OpenCode (MIT) | Reglas por patrón evaluadas en un único lugar; la detección de bucles no es autorización | «La última regla gana» |
+| Cline (Apache-2.0) | Aprobación automática por tipo de herramienta | Marcar riesgo según lo que diga el modelo |
+
+**Decisión.**
+
+1. **Un solo lugar decide** (`PolicyEngine`, función pura): concesión de carpeta → regla *denegar* → borrado crítico → regla *preguntar* → modo `bypass` → regla *permitir* → modo. Nada más interviene: ni historial, ni repetición, ni listas de comandos peligrosos.
+2. **Modos.** `manual` (predeterminado): lee y ejecuta consultas confinadas; pregunta para editar y para los demás comandos. `acceptEdits`: además edita con las herramientas de archivos. `bypass` («Acceso completo»): no pregunta; solo lo detienen las reglas *denegar*/*preguntar* y el borrado de una unidad, del perfil de usuario, del sistema o de la carpeta de trabajo entera. Activarlo se confirma en una ventana de `main`, con el riesgo escrito.
+3. **Reglas.** `Read`, `Edit`, `Terminal`, con detalle opcional (`Terminal(git push *)`, `Edit(dist/**)`, `Read(*.env)`). Denegar y preguntar miran también cada tramo de una línea compuesta; permitir exige cubrir todos los comandos de la línea. «Permitir siempre» guarda en la capa del proyecto el comando exacto, o `Edit`/`Read`. Un archivo sensible (`.env`, claves) solo se permite una vez, salvo una regla que lo nombre.
+4. **Capas.** Global y proyecto conceden; el agente, y cualquier delegación futura (`effectivePermissions(layers, ...restricciones)`), solo restringen: bajan el modo y suman *denegar*/*preguntar*. Delegar nunca amplía.
+5. **Límites duros, que deniegan y no preguntan:** carpeta no concedida o sin confianza, carpeta de solo lectura, rutas protegidas de `PathGuard`.
+6. **Fiabilidad, separada de la autorización.** Una edición ya aplicada no se aplica dos veces. Un comando idéntico cuyo resultado quedó realmente desconocido (cierre o caída) no se ejecuta en el primer intento: se informa al modelo para que verifique, y si lo vuelve a pedir se ejecuta. La recuperación nunca reejecuta sola. `LoopGuard` sigue deteniendo bucles sin preguntar.
+7. **Trazabilidad.** `tool_calls.authorized_by` guarda qué permitió o negó cada llamada.
+
+**Eliminado.** `repeat-guard`, `permission-rules` y la tabla `permission_rules`; la matriz por capacidad (`overrides`); los modos `ask`/`develop`/`full`; la confirmación obligatoria de comandos destructivos, publicaciones y archivos sensibles en todos los modos; las listas de comandos destructivos, de publicación y repetibles.
+
+**Migración 0030.** `ask` → `manual` más la regla *preguntar* `Read` (antes preguntaba al leer); `develop` → `acceptEdits`; `full` → `acceptEdits` con una marca, y la interfaz ofrece activar Acceso completo: no se amplía nada sin que la persona lo pida. La matriz se traduce a reglas. Las reglas guardadas antes se descartan. Sin configuración, el modo pasa a ser `manual`, que **no pregunta al leer** carpetas concedidas; es el único cambio que relaja el valor predeterminado anterior.
+
+**Garantías y límites.** La terminal se ejecuta con los permisos del usuario de Windows y sin sandbox. Las reglas de comandos y el disyuntor de borrado son lectura de texto: evitan errores, no contienen a un proceso. Las herramientas de archivos sí están confinadas a las carpetas concedidas. No hay modo Auto. Las reglas de sesión se pierden al reiniciar.
+
+**Preparado para equipos de agentes** (no implementados): permisos efectivos por agente, herencia que solo restringe, reglas por proyecto, revocación inmediata, decisión registrada por llamada y aprobaciones por ejecución, que no bloquean otras ejecuciones.

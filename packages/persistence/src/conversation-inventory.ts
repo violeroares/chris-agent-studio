@@ -35,7 +35,7 @@ export const CONVERSATION_INVENTORY: Readonly<Record<string, InventoryEntry>> = 
   tool_calls: entry(
     'empty-columns',
     'input_summary view_json result_text provider_call_id',
-    'id run_id thread_id tool_name tool_version trust_level effects_json status error_code approval_id operation_digest checkpoint_id call_key access_json plan_id plan_task'),
+    'id run_id thread_id tool_name tool_version trust_level effects_json status error_code approval_id operation_digest checkpoint_id call_key access_json plan_id plan_task authorized_by'),
   approvals: entry(
     'empty-columns',
     'view_json rule_pattern_json',
@@ -47,6 +47,8 @@ export const CONVERSATION_INVENTORY: Readonly<Record<string, InventoryEntry>> = 
   thread_plans: entry('delete-rows', 'tasks', 'thread_id updated_at origins_json'),
   plans: entry('delete-rows', '', 'id thread_id state anchor_run_id last_run_id origin_plan_id'),
   plan_events: entry('delete-rows', 'change_json', 'plan_id thread_id run_id tool_call_id origin_json'),
+  // Cascade with the thread; the Core Host removes their blobs afterwards (ADR-107).
+  attachments: entry('delete-rows', 'name sha256', 'id thread_id message_id mime_type kind status'),
   // Saved on purpose: kept as an independent item, without its link to the conversation.
   artifacts: entry('by-choice', '', 'id thread_id project_id title kind content created_at updated_at'),
   // The user chooses; the files are copies of theirs.
@@ -62,7 +64,6 @@ export const CONVERSATION_INVENTORY: Readonly<Record<string, InventoryEntry>> = 
   agents: entry('unrelated', '', 'id kind name role instructions model_preference_json tool_policy_json'),
   credentials: entry('unrelated', '', 'id kind provider_kind label hint secret_ref'),
   models: entry('unrelated', '', 'provider_id model_id info_json source user_overrides_json'),
-  permission_rules: entry('unrelated', '', 'id project_id kind folder command cwd shell'),
   permission_settings: entry('unrelated', '', 'scope target_id layer_json'),
   project_docs: entry('unrelated', '', 'id project_id title content'),
   project_folders: entry('unrelated', '', 'id project_id path path_key kind access'),

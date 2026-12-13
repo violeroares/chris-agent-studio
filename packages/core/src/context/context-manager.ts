@@ -39,6 +39,7 @@ import { transportFailure } from '../transport-failure';
 import { accessAllows, buildHistory, historyMessages, mergeWithin, scopeAllows, withinOf, type HistoryBlock } from './history';
 import type { RunTranscript, TranscriptPort } from './transcript';
 import { factsAccess, hasUnsettled, renderFacts, type OperationRecord } from './facts';
+import type { ModelMessagePart } from '@cas/protocol';
 
 /** Share of the input budget kept verbatim after a compaction. */
 const RECENT_TAIL_RATIO = 0.4;
@@ -87,6 +88,13 @@ export interface ContextPlanInput {
   readonly model: ContextModel;
   /** User text of the turn being sent, when it is not persisted yet. */
   readonly pendingText?: string;
+  /**
+   * The full parts of the pending turn (0.0.8): images as multimodal parts,
+   * documents as extracted text. When present they replace `pendingText` in
+   * the request the plan builds; the estimate counts the text of every part
+   * and an approximation for images (E6).
+   */
+  readonly pendingParts?: readonly ModelMessagePart[] | undefined;
   readonly userMaxOutput?: number | undefined;
   /**
    * R3: the tools offered to the model. The preamble goes in the system message
@@ -307,7 +315,26 @@ function blockTokens(block: HistoryBlock): number {
   return estimateMessagesTokens(block.messages);
 }
 
-function withPending(blocks: readonly HistoryBlock[], pendingText: string | undefined): readonly HistoryBlock[] {
+function withPending(
+  blocks: readonly HistoryBlock[],
+  pendingText: string | undefined,
+  pendingParts?: readonly ModelMessagePart[],
+): readonly HistoryBlock[] {
+  if (pendingParts !== undefined && pendingParts.length > 0) {
+    return [
+      ...blocks,
+      {
+        kind: 'message',
+        messages: [{ role: 'user', parts: [...pendingParts] }],
+        messageId: null,
+        runId: null,
+        seq: -1,
+        pinned: false,
+        folderIds: [],
+        toolGroups: [],
+      },
+    ];
+  }
   return pendingText === undefined
     ? blocks
     : [
@@ -504,7 +531,11 @@ export class ContextManager {
     const fixed =
       estimateMessagesTokens([
         ...(system === '' ? [] : [textMessage('system', system)]),
-        ...(input.pendingText === undefined ? [] : [textMessage('user', input.pendingText)]),
+        ...(input.pendingParts !== undefined && input.pendingParts.length > 0
+          ? [{ role: 'user' as const, parts: [...input.pendingParts] }]
+          : input.pendingText === undefined
+            ? []
+            : [textMessage('user', input.pendingText)]),
       ]) +
       estimateTokens(prefaceText) +
       // The tool definitions travel outside the messages and count too.
@@ -520,7 +551,7 @@ export class ContextManager {
     const measure = (blocks: readonly HistoryBlock[]): number =>
       Math.max(Math.ceil(raw(blocks) * factor), floorFor(blocks));
 
-    const pendingBlocks = withPending(whole, input.pendingText);
+    const pendingBlocks = withPending(whole, input.pendingText, input.pendingParts);
     const requests = pendingBlocks.flatMap((block, index) => (isRequest(block) ? [index] : []));
     const summarizable = this.compactions !== undefined && cutCandidates(pendingBlocks).length > 0;
     const { blocks, omissions } = applyRetention({
@@ -537,7 +568,9 @@ export class ContextManager {
     // Anthropic rejects calls and results in a request that defines no tool; the others take them.
     const flat = input.tools === undefined && input.model.provider.kind === 'anthropic';
     const history = flat ? historyMessages(blocks).map(asText) : historyMessages(blocks);
-    if (input.pendingText !== undefined) {
+    if (input.pendingParts !== undefined && input.pendingParts.length > 0) {
+      history.push({ role: 'user', parts: [...input.pendingParts] });
+    } else if (input.pendingText !== undefined) {
       history.push(textMessage('user', input.pendingText));
     }
     const conversation = withSummary(history, prefaceText);

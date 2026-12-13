@@ -21,7 +21,10 @@ export function ModePill({ client, projectId, agentId }: { client: WorkspaceClie
       label: t(`perm_mode_${item}`),
       sub: t(`perm_modeHelp_${item}`),
       checked: item === mode,
-      onSelect: () => void save(projectId === null ? 'global' : 'project', projectId, { ...layer, mode: item }),
+      onSelect: () => {
+        const { legacyFullAccess: _, ...kept } = layer;
+        void save(projectId === null ? 'global' : 'project', projectId, { ...kept, mode: item });
+      },
     })),
   ];
   const label = t(`perm_mode_${mode}`);
@@ -29,7 +32,7 @@ export function ModePill({ client, projectId, agentId }: { client: WorkspaceClie
     <>
       <button
         type="button"
-        className={`pill${mode === 'full' ? ' warn' : ''}`}
+        className={`pill${mode === 'bypass' ? ' warn' : ''}`}
         data-testid="cmp-mode"
         aria-haspopup="menu"
         aria-label={t('perm_modeAria', { mode: label })}

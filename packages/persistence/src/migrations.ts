@@ -627,4 +627,61 @@ CREATE TABLE profile_keys (name TEXT PRIMARY KEY, value TEXT NOT NULL);`,
     id: '0028_folder_trust',
     sql: `ALTER TABLE project_folders ADD COLUMN trusted INTEGER NOT NULL DEFAULT 1;`,
   },
+  {
+    // CAS 0.0.8 (ADR-107): attachments the person contributes to a message. Content lives in the
+    // managed blob store (<data>/blobs/<sha256>), never in SQLite; these rows hold metadata and
+    // relations. Additive: older conversations simply have no rows here.
+    id: '0029_attachments',
+    sql: `CREATE TABLE attachments (
+  id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  message_id TEXT NULL,
+  name TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  status TEXT NOT NULL,
+  extracted_chars INTEGER NULL,
+  transformed INTEGER NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX idx_attachments_message ON attachments (message_id);
+CREATE INDEX idx_attachments_sha ON attachments (sha256);`,
+  },
+  {
+    // CAS 0.0.8 (ADR-108): permission modes and rules after Claude Code replace the mode matrix.
+    // Nothing is widened: "full access" becomes acceptEdits with a mark, so the person turns bypass
+    // on themselves; "always ask" keeps asking to read through an ask rule.
+    id: '0030_permission_modes',
+    sql: `
+ALTER TABLE tool_calls ADD COLUMN authorized_by TEXT NULL;
+DROP TABLE permission_rules;
+UPDATE permission_settings SET layer_json = json_patch('{}', json_object(
+  'mode', CASE json_extract(layer_json, '$.mode')
+    WHEN 'ask' THEN 'manual'
+    WHEN 'develop' THEN 'acceptEdits'
+    WHEN 'full' THEN (CASE scope WHEN 'agent' THEN NULL ELSE 'acceptEdits' END)
+  END,
+  'legacyFullAccess', json(CASE WHEN scope <> 'agent' AND json_extract(layer_json, '$.mode') = 'full' THEN 'true' END),
+  'rules', json_object(
+    'deny', json((SELECT json_group_array(tool) FROM (
+      SELECT 'Read' AS tool WHERE json_extract(layer_json, '$.overrides.read') = 'deny'
+      UNION ALL SELECT 'Edit' WHERE json_extract(layer_json, '$.overrides.write') = 'deny'
+      UNION ALL SELECT 'Terminal' WHERE json_extract(layer_json, '$.overrides.command') = 'deny'
+        OR json_extract(layer_json, '$.overrides.command_read') = 'deny'))),
+    'ask', json((SELECT json_group_array(tool) FROM (
+      SELECT 'Read' AS tool WHERE json_extract(layer_json, '$.overrides.read') = 'ask'
+        OR (json_extract(layer_json, '$.mode') = 'ask' AND json_extract(layer_json, '$.overrides.read') IS NULL)
+      UNION ALL SELECT 'Edit' WHERE json_extract(layer_json, '$.overrides.write') = 'ask'
+      UNION ALL SELECT 'Terminal' WHERE json_extract(layer_json, '$.overrides.command') = 'ask'
+        OR json_extract(layer_json, '$.overrides.command_read') = 'ask'))),
+    'allow', json((SELECT json_group_array(tool) FROM (
+      SELECT 'Read' AS tool WHERE json_extract(layer_json, '$.overrides.read') = 'allow'
+      UNION ALL SELECT 'Edit' WHERE json_extract(layer_json, '$.overrides.write') = 'allow'
+      UNION ALL SELECT 'Terminal' WHERE json_extract(layer_json, '$.overrides.command') = 'allow')))
+  )
+));
+`,
+  },
 ];

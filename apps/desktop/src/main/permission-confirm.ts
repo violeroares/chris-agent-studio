@@ -7,16 +7,14 @@ export const PERMISSION_CONFIRM_TEXT = {
     cancel: 'Cancelar',
     scopes: { global: 'Toda la aplicación', project: 'Proyecto', agent: 'Agente' } as Record<string, string>,
     changes: {
-      'mode:develop': 'Modo Desarrollo: leer y editar en las carpetas concedidas, y comandos de solo lectura dentro de ellas, sin preguntar.',
-      'mode:full': 'Modo Acceso completo: además, ejecutar cualquier comando no destructivo sin preguntar.',
+      'mode:acceptEdits': 'Modo «Aceptar ediciones»: además de leer, crear y editar archivos sin preguntar.',
+      'mode:bypass': 'Modo «Acceso completo»: no se te preguntará nada. Los agentes editarán, borrarán, instalarán y ejecutarán cualquier comando por su cuenta, incluido publicar fuera de este equipo. Solo se detienen por tus reglas y ante el borrado de rutas críticas.',
       'mode:inherit': 'El modo pasa a heredarse del nivel superior.',
-      'read:allow': 'Leer archivos sin preguntar.',
-      'write:allow': 'Crear y modificar archivos sin preguntar.',
-      'command_read:allow': 'Ejecutar comandos de solo lectura sin preguntar.',
-      'command:allow': 'Ejecutar comandos que modifican sin preguntar.',
     } as Record<string, string>,
+    allow_rule: 'Permitir sin preguntar: ',
+    removed_rule: 'Quitar la restricción: ',
     other: 'Se retira o relaja una restricción configurada.',
-    warning: 'Los comandos se ejecutan con tus permisos de Windows y pueden acceder a cualquier archivo y a la red: la carpeta del proyecto no los aísla. Los archivos sensibles y los comandos destructivos siguen pidiendo aprobación.',
+    warning: 'Los comandos se ejecutan con tus permisos de Windows y pueden acceder a cualquier archivo y a la red: la carpeta del proyecto no los aísla. Puedes volver a un modo más estricto en cualquier momento.',
   },
   en: {
     title: 'Widen permissions',
@@ -25,28 +23,26 @@ export const PERMISSION_CONFIRM_TEXT = {
     cancel: 'Cancel',
     scopes: { global: 'Whole application', project: 'Project', agent: 'Agent' } as Record<string, string>,
     changes: {
-      'mode:develop': 'Development mode: read and edit in granted folders, and read-only commands inside them, without asking.',
-      'mode:full': 'Full access mode: also run any non-destructive command without asking.',
+      'mode:acceptEdits': '“Accept edits” mode: besides reading, create and edit files without asking.',
+      'mode:bypass': '“Full access” mode: you will not be asked anything. Agents will edit, delete, install and run any command on their own, including publishing outside this computer. Only your rules and the removal of critical paths stop them.',
       'mode:inherit': 'The mode is now inherited from the level above.',
-      'read:allow': 'Read files without asking.',
-      'write:allow': 'Create and modify files without asking.',
-      'command_read:allow': 'Run read-only commands without asking.',
-      'command:allow': 'Run commands that modify without asking.',
     } as Record<string, string>,
+    allow_rule: 'Allow without asking: ',
+    removed_rule: 'Remove the restriction: ',
     other: 'A configured restriction is removed or relaxed.',
-    warning: 'Commands run with your Windows permissions and can reach any file and the network: the project folder does not isolate them. Sensitive files and destructive commands still ask.',
+    warning: 'Commands run with your Windows permissions and can reach any file and the network: the project folder does not isolate them. You can return to a stricter mode at any time.',
   },
 } as const;
 
 /** What writing into the folder will mean under the permissions in force. */
 const WRITES = {
   es: {
-    allow: 'Con los permisos actuales, las escrituras en esta carpeta se harán sin preguntar, salvo en archivos sensibles.',
+    allow: 'Con los permisos actuales, las escrituras en esta carpeta se harán sin preguntar, salvo en archivos sensibles (en Acceso completo, también en ellos).',
     ask: 'Cada escritura seguirá pidiendo tu aprobación, salvo las reglas que crees tú.',
     deny: 'La escritura sigue denegada por la configuración de permisos hasta que la cambies.',
   },
   en: {
-    allow: 'Under the current permissions, writes in this folder happen without asking, except for sensitive files.',
+    allow: 'Under the current permissions, writes in this folder happen without asking, except for sensitive files (with full access, those too).',
     ask: 'Each write will still ask for your approval, except for rules you create.',
     deny: 'Writing stays denied by the permission settings until you change them.',
   },
@@ -88,8 +84,8 @@ export const TRUST_CONFIRM_TEXT = {
       back: 'Volver',
       body: [
         'Confiar en una carpeta permite a los agentes del proyecto trabajar en ella. Sin confianza, ninguna herramienta la lee, la cambia ni ejecuta comandos en ella.',
-        'El modo de permisos decide cuándo se te pregunta: «Preguntar» pide aprobación para cada operación; «Desarrollo» lee y edita sin preguntar y pide aprobación para los comandos que modifican; «Acceso completo» ejecuta el trabajo normal sin preguntar.',
-        'En todos los modos se sigue preguntando antes de borrar, publicar fuera de este equipo o tocar archivos sensibles, y cuando no se sabe si una operación interrumpida llegó a hacerse. La detección de comandos peligrosos es una ayuda, no una garantía.',
+        'El modo de permisos decide cuándo se te pregunta: «Manual» lee sin preguntar y pide aprobación para editar y para los comandos que no son consultas; «Aceptar ediciones» además edita; «Acceso completo» no pregunta nada.',
+        'Con tus reglas puedes denegar o pedir confirmación para lo que quieras, también en Acceso completo. Este además se detiene ante el borrado de una unidad, de tu perfil o de la carpeta de trabajo entera; es una ayuda contra errores, no una garantía.',
         'La terminal no está aislada: usa tus permisos de usuario y la red. La carpeta de trabajo no es un límite para ella.',
         'Los archivos de un proyecto pueden contener instrucciones engañosas. Confía solo en carpetas cuyo contenido conoces.',
         'Puedes retirar la confianza en cualquier momento desde Proyectos.',
@@ -109,8 +105,8 @@ export const TRUST_CONFIRM_TEXT = {
       back: 'Back',
       body: [
         'Trusting a folder lets the agents of the project work in it. Without trust, no tool reads it, changes it or runs commands in it.',
-        'The permission mode decides when you are asked: “Ask” asks for every operation; “Development” reads and edits without asking and asks for commands that modify; “Full access” runs ordinary work without asking.',
-        'In every mode you are still asked before deleting, publishing outside this computer or touching sensitive files, and when it is not known whether an interrupted operation happened. Spotting dangerous commands is an aid, not a guarantee.',
+        'The permission mode decides when you are asked: “Manual” reads without asking and asks to edit and to run anything but queries; “Accept edits” also edits; “Full access” asks nothing.',
+        'Your rules can deny, or ask before, whatever you choose, with full access too. That mode also stops before removing a drive, your profile or the whole working folder; it is an aid against mistakes, not a guarantee.',
         'The terminal is not isolated: it uses your user permissions and the network. The working folder is not a boundary for it.',
         'Files in a project may hold misleading instructions. Trust only folders whose content you know.',
         'You can withdraw trust at any time from Projects.',
@@ -126,6 +122,13 @@ export function permissionConfirmDetail(
   changes: readonly string[],
 ): string {
   const where = `${text.scopes[scope] ?? scope}${name === '' ? '' : `: ${name}`}`;
-  const lines = [...new Set(changes.map((change) => text.changes[change] ?? text.other))];
+  const describe = (change: string): string => {
+    const [kind, ...rest] = change.split(':');
+    const rule = rest.join(':').slice(0, 200);
+    if (kind === 'allow') return `${text.allow_rule}${rule}`;
+    if (kind === 'ask-removed' || kind === 'deny-removed') return `${text.removed_rule}${rule}`;
+    return text.changes[change] ?? text.other;
+  };
+  const lines = [...new Set(changes.map(describe))];
   return `${where}\n\n${lines.map((line) => `• ${line}`).join('\n')}\n\n${text.warning}`;
 }

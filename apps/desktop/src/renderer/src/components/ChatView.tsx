@@ -65,6 +65,7 @@ import { ConversationTools, type ConversationToolsProps } from './WorkspaceContr
 import { AssignmentPills } from './workspace/composer';
 import { RepositoryPills } from './workspace/git-panel';
 import { ContextPopover } from './workspace/context-popover';
+import { LegacyAccessNotice } from './permissions/LegacyAccessNotice';
 import { ModePill } from './permissions/ModePill';
 import { ReturnArrow } from './ReturnArrow';
 import { useAgents, useContextPlan, useContextRefresh, useProjects } from './workspace/data';
@@ -1815,6 +1816,11 @@ export function ChatView({
               <Icon name="chevD" size="sm" />
             </button>
           )}
+          <LegacyAccessNotice
+            client={client}
+            projectId={thread === null ? draftAssignment.projectId : (thread.projectId ?? null)}
+            agentId={agentId}
+          />
           {client !== null && (pendingApprovals.approvals?.length ?? 0) > 0 && (
             <div className="chat-approvals" role="region" aria-label={t('r3_approvalWaiting')} data-testid="chat-approvals">
               {pendingApprovals.approvals?.map((approval) => (

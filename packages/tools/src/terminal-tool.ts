@@ -1,5 +1,3 @@
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 import { z } from 'zod';
 import {
   DomainError,
@@ -9,7 +7,7 @@ import {
   type ToolDefinition,
   type ToolOutput,
 } from '@cas/protocol';
-import { classifyCommand } from './command-classifier';
+import { classifyCommand, removesCriticalPath } from './command-classifier';
 import { PathGuard, type ResolvedPath } from './path-guard';
 import type { ProcessSupervisor } from './process-supervisor';
 import { clip } from './util';
@@ -108,7 +106,7 @@ export function createTerminalTool(options: TerminalToolOptions): ToolDefinition
     name: 'terminal.run',
     version: '1.0.0',
     description:
-      'For reading, searching, listing or editing files prefer the fs__ tools. Run one command (PowerShell by default) in a granted folder and return its exit code and output. The command runs with the full permissions of the user account and can touch any file or the network: the user approves each command. Non-interactive; output is limited.',
+      'For reading, searching, listing or editing files prefer the fs__ tools. Run one command (PowerShell by default) in a granted folder and return its exit code and output. The command runs with the full permissions of the user account and can touch any file or the network; the permission mode of the project decides whether it asks first. Non-interactive; output is limited.',
     group: 'terminal',
     inputSchema: schema,
     effects: ['exec', 'write_fs', 'network'],
@@ -126,12 +124,12 @@ export function createTerminalTool(options: TerminalToolOptions): ToolDefinition
       }
       const guard = await PathGuard.create(ctx.folders, { protectedRoots: options.protectedRoots });
       const cwd: ResolvedPath = await guard.resolve(args.cwd ?? '.', { expect: 'dir' });
-      // ADR-055: a sensitive file is asked for one by one, in every mode, and never becomes a rule.
-      const { readOnly, destructive, sensitiveFile, confined, repeatable } = classifyCommand(args.command, shell, (name) => existsSync(join(cwd.absolute, name)));
+      const { readOnly, sensitiveFile, confined, parts } = classifyCommand(args.command, shell);
+      const critical = removesCriticalPath(args.command, cwd.root, cwd.absolute);
       const timeoutSeconds = args.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
       const warnings: OperationWarning[] = ['n2_full_permissions', 'network_not_controlled'];
       if (!readOnly) warnings.push('command_not_read_only');
-      if (destructive) warnings.push('destructive_command');
+      if (critical) warnings.push('critical_removal');
       if (sensitiveFile) warnings.push('sensitive_file');
       return {
         canonical: { shell, command: args.command, cwd: cwd.absolute, timeoutSeconds, envAdded: {} },
@@ -149,19 +147,16 @@ export function createTerminalTool(options: TerminalToolOptions): ToolDefinition
         classification: {
           folderId: cwd.folder.id,
           folderRoot: cwd.root,
+          access: 'execute',
+          subject: args.command,
+          parts,
           // A command can write anywhere, so a read-only grant only covers commands that provably do not.
           needsWrite: !readOnly,
-          sensitive: destructive || sensitiveFile,
-          // ADR-055: only commands that provably do not write may become a reusable rule.
-          // Anything that writes or looks destructive needs an individual approval every time.
-          rule:
-            destructive || sensitiveFile || !readOnly
-              ? null
-              : { kind: 'command', folder: cwd.root, command: args.command, cwd: cwd.absolute, shell, timeoutSeconds },
+          protected: sensitiveFile,
+          critical,
+          confined,
           checkpoint: readOnly ? { mode: 'none' } : { mode: 'folder' },
           dataLeavesDevice: false,
-          confined,
-          repeatable,
         },
         handle: { shell, command: args.command, cwd, timeoutSeconds },
       };

@@ -146,7 +146,7 @@ export async function setup(options: { confirmTrust?: boolean; confirmWrite?: bo
       seen.push(event.payload);
       queueMicrotask(() => {
         // Like the UI: rule decisions are only offered when the approval carries a pattern.
-        const effective = decision !== 'deny' && decision !== 'allow_once' && event.payload.rulePattern === null ? 'allow_once' : decision;
+        const effective = decision !== 'deny' && decision !== 'allow_once' && event.payload.rule === null ? 'allow_once' : decision;
         void call('approvals.decide', { approvalId: event.payload.id, decision: effective });
       });
     });

@@ -60,8 +60,20 @@ async function guardFor(ctx: ToolContext, options: FileToolsOptions): Promise<Pa
   return PathGuard.create(ctx.folders, { protectedRoots: options.protectedRoots });
 }
 
-function readRule(resolved: ResolvedPath) {
-  return resolved.sensitive ? null : { kind: 'fs_read' as const, folder: resolved.root, command: null, cwd: null, shell: null, timeoutSeconds: null };
+function readClassification(resolved: ResolvedPath, sensitive: boolean) {
+  return {
+    folderId: resolved.folder.id,
+    folderRoot: resolved.root,
+    access: 'read' as const,
+    subject: resolved.relative,
+    parts: null,
+    needsWrite: false,
+    protected: sensitive,
+    critical: false,
+    confined: false,
+    checkpoint: { mode: 'none' as const },
+    dataLeavesDevice: false,
+  };
 }
 
 function warningsFor(resolved: ResolvedPath, extra: OperationWarning[] = []): OperationWarning[] {
@@ -168,15 +180,7 @@ export function createListTool(options: FileToolsOptions): ToolDefinition {
           lines: [{ label: 'recursive', value: String(recursive) }],
           warnings: warningsFor(resolved),
         }),
-        classification: {
-          folderId: resolved.folder.id,
-          folderRoot: resolved.root,
-          needsWrite: false,
-          sensitive: false,
-          rule: readRule(resolved),
-          checkpoint: { mode: 'none' },
-          dataLeavesDevice: false,
-        },
+        classification: readClassification(resolved, false),
         handle: { resolved, recursive, maxEntries },
       };
     },
@@ -228,15 +232,7 @@ export function createReadTool(options: FileToolsOptions): ToolDefinition {
           lines: [{ label: 'lines', value: `${startLine}–${startLine + maxLines - 1}` }],
           warnings: warningsFor(resolved),
         }),
-        classification: {
-          folderId: resolved.folder.id,
-          folderRoot: resolved.root,
-          needsWrite: false,
-          sensitive: resolved.sensitive,
-          rule: readRule(resolved),
-          checkpoint: { mode: 'none' },
-          dataLeavesDevice: false,
-        },
+        classification: readClassification(resolved, resolved.sensitive),
         handle: { resolved, startLine, maxLines },
       };
     },
@@ -295,15 +291,7 @@ export function createSearchTool(options: FileToolsOptions): ToolDefinition {
           ],
           warnings: [],
         }),
-        classification: {
-          folderId: resolved.folder.id,
-          folderRoot: resolved.root,
-          needsWrite: false,
-          sensitive: false,
-          rule: readRule(resolved),
-          checkpoint: { mode: 'none' },
-          dataLeavesDevice: false,
-        },
+        classification: readClassification(resolved, false),
         handle: { resolved, args: { ...args, maxResults, caseSensitive } },
       };
     },
@@ -339,7 +327,7 @@ export function createSearchTool(options: FileToolsOptions): ToolDefinition {
           }
           if (!entry.isFile() || (glob !== null && !glob.test(entry.name))) continue;
           const file = await guard.resolve(absolute, { expect: 'file' }).catch(() => null);
-          if (file === null || file.sensitive) continue;
+          if (file === null || file.sensitive || ctx.hidden?.(file.relative) === true) continue;
           const size = (await stat(absolute).catch(() => null))?.size ?? Infinity;
           if (size > MAX_SEARCH_FILE_BYTES) continue;
           scanned += 1;
@@ -471,9 +459,13 @@ function writeClassification(resolved: ResolvedPath) {
   return {
     folderId: resolved.folder.id,
     folderRoot: resolved.root,
+    access: 'edit' as const,
+    subject: resolved.relative,
+    parts: null,
     needsWrite: true,
-    sensitive: resolved.sensitive,
-    rule: resolved.sensitive ? null : { kind: 'fs_write' as const, folder: resolved.root, command: null, cwd: null, shell: null, timeoutSeconds: null },
+    protected: resolved.sensitive,
+    critical: false,
+    confined: false,
     checkpoint: { mode: 'files' as const, files: [resolved.absolute] },
     dataLeavesDevice: false,
   };
@@ -552,7 +544,7 @@ export function createWriteTool(options: FileToolsOptions): ToolDefinition {
           preview: previewOf(args.content),
           warnings,
         }),
-        classification: { ...writeClassification(resolved), stateBound: true },
+        classification: writeClassification(resolved),
         handle: { resolved, data, existingSha, newSha },
       };
     },
@@ -662,7 +654,6 @@ export function createEditTool(options: FileToolsOptions): ToolDefinition {
         }),
         classification: {
           ...writeClassification(resolved),
-          stateBound: true,
           // An insertion next to its own anchor: every `oldText` already sits inside a `newText`.
           effectPresent:
             newText.includes(oldText) && newText !== oldText && text.includes(newText) && occurrences === countOccurrences(text, newText) * countOccurrences(newText, oldText),

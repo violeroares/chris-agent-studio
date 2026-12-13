@@ -16,6 +16,7 @@ import {
 } from '../shared/ports';
 import { createSecretChannel } from './secrets';
 import { createFolderPicker, type FolderPicker } from './folders';
+import { createAttachmentService } from './attachments-service';
 import { createAvatarPicker, type AvatarPicker } from './profile';
 import { createConfirmers } from './write-confirm';
 import { dirname, join } from 'node:path';
@@ -26,6 +27,7 @@ import {
   type CoreHostServices,
   type RequestHandler,
 } from './composition';
+import { createFilePicker, type FilePicker } from './file-picker';
 
 /**
  * Core Host entry point (utilityProcess): a thin script around the pure
@@ -47,6 +49,7 @@ interface ChildPort {
 
 interface ParentPort {
   on(event: 'message', listener: (event: { data: unknown; ports?: unknown[] }) => void): void;
+  off(event: 'message', listener: (event: { data: unknown; ports?: unknown[] }) => void): void;
   postMessage(message: unknown): void;
 }
 
@@ -124,6 +127,7 @@ async function initialize(
   pickFolder: FolderPicker,
   confirmers: ReturnType<typeof createConfirmers>,
   pickAvatar: AvatarPicker,
+  pickFiles: FilePicker,
 ): Promise<void> {
   driver = await createSqlDriver({ path: dbPath, backend: resolveBackend() });
   const migration = await migrateWithBackup(driver, dbPath);
@@ -131,12 +135,20 @@ async function initialize(
     console.log('[core-host] database copied before migrating');
   }
   const secretChannel = createSecretChannel(secretsPort);
+  // 0.0.8: the attachment service lives next to the profile database; its
+  // blobs go to <data>/blobs, validated and extracted inside this process.
+  const attachments = createAttachmentService({
+    driver,
+    blobsDir: join(dirname(dbPath), 'blobs'),
+  });
   services = createCoreHostServices({
     driver,
     secretChannel,
     pickFolder,
     confirmFolderTrust: confirmers.folderTrust,
     dbPath,
+    pickFiles,
+    attachments,
     profile: { dir: join(dirname(dbPath), 'profile'), pickAvatar },
     tools: {
       checkpointsDir: join(dirname(dbPath), 'checkpoints'),
@@ -160,6 +172,8 @@ async function initialize(
   // Tool calls first: completing the transcripts needs to know how each one ended.
   await services.recoverTools();
   services.runtime.recoverInterruptedRuns();
+  // 0.0.8: staged attachments that never reached a message are dropped.
+  await services.recoverAttachments();
 }
 
 function start(): void {
@@ -171,6 +185,7 @@ function start(): void {
   }
   const pickFolder = createFolderPicker(parentPort);
   const pickAvatar = createAvatarPicker(parentPort);
+  const pickFiles = createFilePicker(parentPort);
   const confirmers = createConfirmers(parentPort);
   parentPort.on('message', async (event) => {
     const data = event.data as CoreHostControlMessage | null | undefined;
@@ -203,7 +218,7 @@ function start(): void {
       bridgePort = port;
       bridgePort.start();
       try {
-        await initialize(data.dbPath, port, secretsPort, pickFolder, confirmers, pickAvatar);
+        await initialize(data.dbPath, port, secretsPort, pickFolder, confirmers, pickAvatar, pickFiles);
       } catch (error) {
         // Only the app's own fixed texts are logged; a driver error may quote file content.
         const backup = error instanceof Error && error.message.startsWith('database backup failed');

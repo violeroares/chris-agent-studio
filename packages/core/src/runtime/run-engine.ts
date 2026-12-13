@@ -12,6 +12,7 @@ import type { LoopGuard } from './loop-guard';
 import { transportFailure } from '../transport-failure';
 import { decideRetry, MAX_RETRIES, type RetryCount } from './retry-policy';
 import { during, duringSync, writing } from './run-errors';
+import type { ModelMessagePart } from '@cas/protocol';
 
 /**
  * The model ↔ tool loop of one run (R3.1-DISENO §1). It reports how the run ended; the
@@ -100,6 +101,12 @@ export interface ActiveRunRecord {
   executing: boolean;
   /** Set while cancellation waits for that tool. */
   cancelTimer: ReturnType<typeof setTimeout> | null;
+  /**
+   * Attachments of the trigger message as model parts (0.0.8): they join the
+   * first request of the run and stay with it on retries, so the person's
+   * content is never dropped silently. Absent for runs without attachments.
+   */
+  readonly pendingParts?: readonly ModelMessagePart[];
 }
 
 function sum(a: number | null, b: number | null): number | null {
@@ -131,12 +138,14 @@ export function contextInput(
   modelRef: ModelRef,
   resolved: ResolvedProvider,
   offered: OfferedTools | null = null,
+  pendingParts?: readonly ModelMessagePart[],
 ): ContextPlanInput {
   return {
     threadId,
     model: { modelRef, provider: resolved.provider, modelInfo: resolved.modelInfo },
     userMaxOutput: resolved.settings?.maxOutputTokens,
     ...(offered !== null ? { tools: { preamble: offered.preamble, specTokens: offered.specTokens, note: offered.note } } : {}),
+    ...(pendingParts === undefined || pendingParts.length === 0 ? {} : { pendingParts }),
   };
 }
 
@@ -560,7 +569,15 @@ export class RunEngine {
       record.noteScope = noteScope;
     }
     record.offered = offered === null ? null : { ...offered, note: record.planNote };
-    return contextInput(record.threadId, record.modelRef, record.resolved, record.offered);
+    // 0.0.8: the attachments of the trigger message travel with the first
+    // request of the run and stay on its retries (E6: never dropped silently).
+    return contextInput(
+      record.threadId,
+      record.modelRef,
+      record.resolved,
+      record.offered,
+      record.turn === 0 ? record.pendingParts : undefined,
+    );
   }
 
   private currentPlan(record: ActiveRunRecord, lastResort = false): ContextPlan {

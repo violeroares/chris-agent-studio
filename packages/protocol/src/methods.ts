@@ -167,6 +167,20 @@ import {
   contextCompactParamsSchema,
   contextGetParamsSchema,
 } from './context';
+import {
+  ATTACHMENTS_STAGE_METHOD,
+  ATTACHMENTS_CONFIRM_METHOD,
+  ATTACHMENTS_REMOVE_METHOD,
+  ATTACHMENTS_READ_METHOD,
+  ATTACHMENTS_LIST_BY_MESSAGE_METHOD,
+  ATTACHMENTS_IMAGE_METHOD,
+  attachmentsStageParamsSchema,
+  attachmentsConfirmParamsSchema,
+  attachmentsRemoveParamsSchema,
+  attachmentsReadParamsSchema,
+  attachmentsListByMessageParamsSchema,
+  attachmentsImageDataParamsSchema,
+} from './attachments';
 
 export const APP_INFO_METHOD = 'app.info';
 export const SETTINGS_GET_METHOD = 'settings.get';
@@ -226,6 +240,16 @@ export const CONTEXT_GET_METHOD = 'context.get';
 export const CONTEXT_COMPACT_METHOD = 'context.compact';
 export const CONTEXT_CANCEL_COMPACT_METHOD = 'context.cancelCompact';
 export const COMPACTIONS_LIST_METHOD = 'compactions.list';
+
+// 0.0.8: conversation attachments (methods and schemas live in ./attachments).
+export {
+  ATTACHMENTS_STAGE_METHOD,
+  ATTACHMENTS_CONFIRM_METHOD,
+  ATTACHMENTS_REMOVE_METHOD,
+  ATTACHMENTS_READ_METHOD,
+  ATTACHMENTS_LIST_BY_MESSAGE_METHOD,
+  ATTACHMENTS_IMAGE_METHOD,
+};
 
 // R3 methods (tools, approvals, journal and checkpoints are in tools.ts).
 export const MODELS_SET_TOOL_CALLING_METHOD = 'models.setToolCalling';
@@ -537,6 +561,12 @@ export const METHOD_PARAMS_SCHEMAS = {
   [PRIVACY_CLEANUP_METHOD]: privacyCleanupParamsSchema,
   [PRIVACY_DELETE_BACKUP_METHOD]: privacyDeleteBackupParamsSchema,
   [PRIVACY_CLEAR_REJECTIONS_METHOD]: privacyClearRejectionsParamsSchema,
+  [ATTACHMENTS_STAGE_METHOD]: attachmentsStageParamsSchema,
+  [ATTACHMENTS_CONFIRM_METHOD]: attachmentsConfirmParamsSchema,
+  [ATTACHMENTS_REMOVE_METHOD]: attachmentsRemoveParamsSchema,
+  [ATTACHMENTS_READ_METHOD]: attachmentsReadParamsSchema,
+  [ATTACHMENTS_LIST_BY_MESSAGE_METHOD]: attachmentsListByMessageParamsSchema,
+  [ATTACHMENTS_IMAGE_METHOD]: attachmentsImageDataParamsSchema,
 } as const satisfies Record<string, z.ZodType>;
 
 export type KnownMethod = keyof typeof METHOD_PARAMS_SCHEMAS;

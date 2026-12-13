@@ -79,6 +79,8 @@ import {
 } from '@cas/persistence';
 import type { SecretChannel } from '../shared/secrets';
 import type { ProviderFetch } from '@cas/providers';
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- attachments wiring not finished yet (0.0.8)
+import { dirname, join } from 'node:path';
 import { createLocalModels } from './local-models';
 import { createProviderRegistry, toolCallingSupport, type ProviderFactory } from './provider-registry';
 import { createGitHandlers } from './git-handlers';
@@ -86,8 +88,39 @@ import { createProfileHandlers, type AvatarPicker } from './profile';
 import { createToolsService, type PermissionConfirmer, type WriteAccessConfirmer } from './tools-service';
 import { createPrivacyService } from './privacy-service';
 import { createSecretResolver } from './secrets';
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- attachments wiring not finished yet (0.0.8)
+import { createAttachmentService, type AttachmentFileInput, type AttachmentService } from './attachments-service';
+import { extractAttachment } from './attachment-extraction';
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- attachments wiring not finished yet (0.0.8)
+import { AttachmentRepository } from '@cas/persistence';
+import { Buffer } from 'node:buffer';
+import {
+  ATTACHMENTS_CONFIRM_METHOD,
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- attachments wiring not finished yet (0.0.8)
+  ATTACHMENTS_STAGE_METHOD,
+  ATTACHMENTS_LIST_BY_MESSAGE_METHOD,
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- attachments wiring not finished yet (0.0.8)
+  attachmentsStageParamsSchema,
+  type AttachmentDTO,
+} from '@cas/protocol';
+import type { AttachmentPart } from '@cas/core';
 import type { FolderPicker } from './folders';
 import { createWorkspace , type TrustConfirmer } from './workspace-handlers';
+
+/**
+ * Native file picker for attachments (0.0.8, ADR-107): main opens the dialog
+ * and answers with content, never with paths. Null = no picker available.
+ */
+export type FilePicker = () => Promise<readonly AttachmentFileInput[] | null>;
+
+/** Ready attachments of one message ([] when the service is absent or there are none). */
+function attachmentDtos(attachments: AttachmentService | null, messageId: string): AttachmentDTO[] {
+  if (attachments === null) return [];
+  const result = attachments.handlers[ATTACHMENTS_LIST_BY_MESSAGE_METHOD]?.({ messageId }) as
+    | { attachments?: AttachmentDTO[] }
+    | undefined;
+  return result?.attachments ?? [];
+}
 
 /**
  * Core Host composition (pure: no electron, no process globals). Builds the
@@ -167,6 +200,16 @@ export interface CoreHostServicesOptions {
   /** Where the avatar lives and how it is chosen; without it the profile has no picture. */
   readonly profile?: { readonly dir: string; readonly pickAvatar: AvatarPicker };
   /**
+   * Native file picker for attachments (0.0.8, ADR-107). Without it the
+   * stage handler only accepts content that arrives through the bridge.
+   */
+  readonly pickFiles?: FilePicker;
+  /**
+   * Attachment staging, content and extraction (0.0.8, ADR-107). Built by
+   * the entry point when there is a database; the composition only wires it.
+   */
+  readonly attachments?: AttachmentService;
+  /**
    * R3 tools. Without it no tool is ever offered to a model (tests that do not
    * need them, and builds where the app data directory is unknown).
    */
@@ -183,11 +226,15 @@ export interface CoreHostServices {
   readonly bus: StudioEventBus;
   readonly runtime: ConversationRuntime;
   readonly handlers: Record<string, RequestHandler>;
+  /** Attachment service (0.0.8); null when the app data directory is unknown. */
+  readonly attachments: AttachmentService | null;
   readonly dispose: () => void;
   /** Orderly close: `closeStorage` is called once what is known has been stored. */
   readonly shutdown: (closeStorage: () => void) => Promise<void>;
   /** Startup recovery of tool calls, approvals and the operation journal. */
   readonly recoverTools: () => Promise<void>;
+  /** Startup recovery of attachments: pending copies of a crash are dropped. */
+  readonly recoverAttachments: () => Promise<void>;
 }
 
 /**
@@ -240,6 +287,9 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     transaction: <T>(work: () => T): T => withTransaction(driver, work),
   };
   const workspace = createWorkspace(driver);
+  // 0.0.8 attachments: the service (blob store, metadata, extraction) is built
+  // by the entry point; the composition only wires what it receives.
+  const attachments = options.attachments ?? null;
   const toolsService =
     options.tools === undefined
       ? null
@@ -280,6 +330,81 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     uow,
     bus,
     transcripts,
+    // 0.0.8: the host resolves staged attachment ids into model parts; images
+    // travel only when the model declares vision, documents as extracted text.
+    ...(attachments === null
+      ? {}
+      : {
+          attachments: {
+            partsFor: async (
+              threadId: string,
+              attachmentIds: readonly string[],
+              modelRef: { readonly providerId: string; readonly modelId: string },
+            ): Promise<AttachmentPart[]> => {
+              const stored = modelsRepo.get(modelRef.providerId, modelRef.modelId);
+              // E5: capabilities confirmed by the catalog or by an explicit
+              // override; unknown (nothing declared) is treated as unsupported
+              // for sending, with an honest note instead of the image.
+              const vision =
+                stored !== null && stored.capabilities.includes('vision') ? 'supported' : 'unknown';
+              const parts: AttachmentPart[] = [];
+              for (const id of attachmentIds) {
+                const record = attachments.record(id);
+                if (record === null || record.threadId !== threadId) {
+                  throw new DomainError('VALIDATION', `attachment "${id}" does not belong to this conversation`);
+                }
+                if (record.status !== 'ready') {
+                  throw new DomainError('VALIDATION', `attachment "${id}" is not ready`);
+                }
+                const bytes = await attachments.content(id);
+                if (record.kind === 'image') {
+                  if (vision === 'supported') {
+                    parts.push({
+                      kind: 'image',
+                      mimeType: record.mimeType,
+                      data: Buffer.from(bytes).toString('base64'),
+                      attachmentId: record.id,
+                    });
+                  } else {
+                    // Never dropped silently (E5): the model cannot receive the image.
+                    parts.push({
+                      kind: 'text',
+                      attachmentId: record.id,
+                      name: record.name,
+                      mimeType: record.mimeType,
+                      text:
+                        `[the image "${record.name}" was not sent: the selected model does not declare ` +
+                        `image support (vision: ${vision}). Choose a vision-capable model to send it.]`,
+                      reason: 'model_without_vision',
+                    });
+                  }
+                  continue;
+                }
+                const extracted = extractAttachment(record, bytes);
+                if (extracted.text !== null) {
+                  parts.push({
+                    kind: 'text',
+                    attachmentId: record.id,
+                    name: record.name,
+                    mimeType: record.mimeType,
+                    text: extracted.text,
+                    ...(extracted.transformed ? { transformed: true } : {}),
+                  });
+                } else {
+                  parts.push({
+                    kind: 'text',
+                    attachmentId: record.id,
+                    name: record.name,
+                    mimeType: record.mimeType,
+                    text: `[no content could be extracted from "${record.name}" (${record.mimeType}): ${extracted.reason ?? 'unsupported_format'}]`,
+                    ...(extracted.reason === undefined ? {} : { reason: extracted.reason }),
+                  });
+                }
+              }
+              return parts;
+            },
+          },
+        }),
     ...(options.logger !== undefined ? { logger: options.logger } : {}),
     ...(options.clock !== undefined ? { clock: options.clock } : {}),
     ...(options.shutdownSignal !== undefined ? { shutdownSignal: options.shutdownSignal } : {}),
@@ -394,19 +519,56 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
       runtime.deleteThread(parsed.threadId, { approvedMemories: parsed.approvedMemories });
       toolsService?.host.rules.forgetThread(parsed.threadId);
       if (parsed.restorePoints === 'delete') await toolsService?.removeThreadCheckpoints(parsed.threadId);
+      // 0.0.8: the cascade removed the thread's attachment rows; the cleanup
+      // pass removes their blobs when nothing references them anymore.
+      await attachments?.cleanup();
       return { ok: true };
     },
+    // 0.0.8 attachments: staging, confirmation, removal and reads (ADR-107).
+    ...(attachments !== null ? attachments.handlers : {}),
     [MESSAGES_LIST_METHOD]: (params) => {
       const parsed = messagesListParamsSchema.parse(params ?? {});
-      return runtime.readConversation(
+      const conversation = runtime.readConversation(
         parsed.threadId,
         parsed.limit !== undefined ? { limit: parsed.limit } : {},
       );
+      // 0.0.8: attach each message's stored attachments (older conversations have none).
+      if (attachments === null) {
+        return conversation;
+      }
+      const byMessage = new Map<string, ReturnType<typeof attachmentDtos>>();
+      const attach = (id: string): void => {
+        if (!byMessage.has(id)) byMessage.set(id, attachmentDtos(attachments, id));
+      };
+      for (const message of conversation.messages) attach(message.id);
+      for (const cancellation of conversation.cancellations) attach(cancellation.triggerMessageId);
+      return {
+        ...conversation,
+        messages: conversation.messages.map((message) =>
+          message.role === 'user'
+            ? { ...message, attachments: byMessage.get(message.id) ?? [] }
+            : message,
+        ),
+      };
     },
 
     [CHAT_SEND_METHOD]: async (params) => {
       const parsed = chatSendParamsSchema.parse(params ?? {});
-      return runtime.sendChat(parsed);
+      const result = await runtime.sendChat({
+        threadId: parsed.threadId,
+        text: parsed.text,
+        modelRef: parsed.modelRef,
+        ...(parsed.attachmentIds === undefined ? {} : { attachmentIds: parsed.attachmentIds }),
+      });
+      // 0.0.8: attachments staged for this thread belong to the new message.
+      if (attachments !== null && parsed.attachmentIds !== undefined && parsed.attachmentIds.length > 0) {
+        await attachments.handlers[ATTACHMENTS_CONFIRM_METHOD]?.({
+          threadId: parsed.threadId,
+          messageId: result.userMessageId,
+          ids: parsed.attachmentIds,
+        });
+      }
+      return result;
     },
     [RUN_CANCEL_METHOD]: (params) => {
       const parsed = runCancelParamsSchema.parse(params ?? {});
@@ -621,6 +783,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     bus,
     runtime,
     handlers,
+    attachments,
     dispose: () => {
       localRuntime.dispose();
       runtime.dispose();
@@ -641,6 +804,18 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
         const outcome = await toolsService.recover();
         options.logger?.log('debug', 'tool recovery finished', { ...outcome });
       }
+    },
+    /**
+     * 0.0.8: pending attachments of a thread mean the person staged them but
+     * never sent them (crash or cancelled send). The rows go; the cleanup pass
+     * removes their blobs when nothing references them anymore.
+     */
+    recoverAttachments: async () => {
+      if (attachments === null) return;
+      for (const thread of threadsRepo.list()) {
+        await attachments.discardPending(thread.id);
+      }
+      await attachments.cleanup();
     },
   };
 }

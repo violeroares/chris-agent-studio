@@ -2156,6 +2156,23 @@ button.art-it:disabled {
   border-radius: 2px;
 }
 
+.perm-rules {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 0;
+  border: 0;
+}
+
+.perm-rules label {
+  display: grid;
+  gap: 4px;
+}
+
+.perm-rules textarea {
+  resize: vertical;
+}
+
 .perm-targets {
   gap: var(--s6);
   margin-bottom: var(--s3);

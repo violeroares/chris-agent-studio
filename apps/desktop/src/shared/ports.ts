@@ -97,3 +97,18 @@ export type CoreHostControlMessage =
 /** Avatar picker (V2.5 E10): main opens the dialog and answers with a small PNG, never a path. */
 export const CORE_HOST_PICK_AVATAR_TYPE = 'pick-avatar';
 export const CORE_HOST_AVATAR_PICKED_TYPE = 'avatar-picked';
+
+/**
+ * Attachment round trip (CAS 0.0.8, ADR-107): the Core Host asks main to open
+ * the native file picker and main answers with the chosen files' metadata and
+ * content over the control channel. The renderer never touches the filesystem.
+ */
+export const CORE_HOST_PICK_FILES_TYPE = 'pick-files';
+export const CORE_HOST_FILES_PICKED_TYPE = 'files-picked';
+
+export interface CoreHostFilesPickedData {
+  readonly type: typeof CORE_HOST_FILES_PICKED_TYPE;
+  readonly id: number;
+  /** null = the person closed the dialog. */
+  readonly files: ReadonlyArray<{ readonly name: string; readonly sizeBytes: number; readonly data: string }> | null;
+}

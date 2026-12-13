@@ -6,8 +6,6 @@ import type {
   GrantedFolder,
   JournalEntryDTO,
   OperationView,
-  PermissionRuleDTO,
-  RulePattern,
   ToolCallDTO,
   ToolCallStatus,
   ToolEffect,
@@ -16,7 +14,12 @@ import type {
   AgentToolPolicy,
   PermissionLayers,
 } from '@cas/protocol';
-import type { PriorOperation } from './repeat-guard';
+/** An operation with effects already started in a conversation, as far as recovery needs it. */
+export interface PriorOperation {
+  readonly canonicalJson: string | null;
+  readonly outcome: 'succeeded' | 'failed' | 'unknown' | null;
+  readonly resolution: string | null;
+}
 
 /**
  * Ports of the tool host. The persistence repositories satisfy the stores
@@ -50,6 +53,8 @@ export interface ToolCallStorePort {
       readonly resultTruncated?: boolean;
       readonly errorCode?: ToolErrorCode | null;
       readonly approvalId?: string | null;
+      /** What let it run or stopped it: the mode, a rule or the user's answer. */
+      readonly authorizedBy?: string;
       /** The plan task in progress when the operation started. */
       readonly planId?: string;
       readonly planTask?: string;
@@ -75,7 +80,7 @@ export interface ApprovalStorePort {
     readonly view: OperationView;
     readonly operationDigest: string;
     readonly dataLeavesDevice: boolean;
-    readonly rulePattern: RulePattern | null;
+    readonly rule: string | null;
     readonly expiresAt: number;
   }): ApprovalDTO;
   get(id: string): ApprovalDTO | null;
@@ -108,12 +113,11 @@ export interface JournalStorePort {
   resolve(toolCallId: string, resolution: 'marked_done' | 'dismissed' | 'reconciled'): JournalEntryDTO | null;
 }
 
+/** Where "always allow" answers go: the allow rules of the project's permission settings. */
 export interface RuleStorePort {
-  create(projectId: string, pattern: RulePattern): PermissionRuleDTO;
-  find(projectId: string, pattern: RulePattern): PermissionRuleDTO | null;
-  get(id: string): PermissionRuleDTO | null;
-  list(projectId?: string): PermissionRuleDTO[];
-  delete(id: string): void;
+  addAllow(projectId: string, rule: string): void;
+  removeAllow(projectId: string, rule: string): boolean;
+  allowRules(): { readonly projectId: string; readonly rule: string }[];
 }
 
 export interface CheckpointCapture {

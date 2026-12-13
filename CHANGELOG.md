@@ -2,6 +2,25 @@
 
 Versiones de la aplicación de escritorio (`apps/desktop/package.json`). Los paquetes internos del monorepo no se publican y no se versionan con ella.
 
+## 0.0.8 — permisos, autonomía y disposición de la conversación (candidato, 2026-12-13)
+
+Sin publicar y sin firma. Migraciones 0029 (adjuntos, sin interfaz) y 0030 (modos de permiso), con copia de la base antes de aplicarlas. Desarrollado por Claude. Sin verificación por un agente distinto. La aceptación del sistema de permisos queda para una sesión real de desarrollo.
+
+### Permisos y autonomía (ADR-108)
+
+- Sistema de permisos reemplazado: tres modos (Manual, Aceptar ediciones, Acceso completo) y reglas `Read`, `Edit` y `Terminal` para denegar, preguntar o permitir.
+- En Acceso completo solo detienen las reglas propias y el borrado de una unidad, el perfil, el sistema o la carpeta de trabajo entera. Repetir una operación ya no pide permiso.
+- Eliminados Repeat Guard, la matriz por capacidad, las reglas recordadas anteriores y las listas de comandos destructivos.
+- Al actualizar, un proyecto en el acceso completo anterior queda en «Aceptar ediciones» con un aviso para activar el nuevo: no se amplían permisos en silencio.
+
+### Conversación
+
+- Un solo desplazamiento vertical en el área central; el composer y sus selectores quedan anclados abajo.
+
+### Adjuntos
+
+- Trabajo parcial conservado en el código y la base de datos. No está disponible en la interfaz.
+
 ## 0.0.7 — composer refinado y plan de tareas dinámico (candidato, 2026-12-13)
 
 Sin publicar y sin firma. Sin migraciones nuevas. Desarrollado por CAS (primera pasada del composer) y Claude (corrección visual y plan de tareas). Sin verificación por un agente distinto.

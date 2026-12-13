@@ -27,7 +27,7 @@ describe('fs.read_file', () => {
     const { prepared, output } = await run('fs.read_file', { path: 'src/a.ts' });
     expect(output.text).toContain(sha256Hex(readFileSync(file)));
     expect(output.text).toContain('line2');
-    expect(prepared.classification).toMatchObject({ needsWrite: false, sensitive: false, rule: { kind: 'fs_read' } });
+    expect(prepared.classification).toMatchObject({ needsWrite: false, protected: false, access: 'read' });
     expect(prepared.canonical['path']).toBe(file);
   });
 
@@ -46,11 +46,10 @@ describe('fs.read_file', () => {
     await expect(run('fs.read_file', { path: 'big.txt' })).rejects.toThrow(/limit/);
   });
 
-  it('marks .env as sensitive: never covered by a rule', async () => {
+  it('marks .env as sensitive: never covered by a standing rule', async () => {
     sb.write('.env', 'TOKEN=abc');
     const prepared = await (tools['fs.read_file'] as ToolDefinition).prepare({ path: '.env' }, sb.context());
-    expect(prepared.classification.sensitive).toBe(true);
-    expect(prepared.classification.rule).toBeNull();
+    expect(prepared.classification.protected).toBe(true);
     expect(prepared.view.warnings).toContain('sensitive_file');
   });
 
@@ -145,7 +144,7 @@ describe('fs.write_file', () => {
     expect(readFileSync(join(sb.root, 'new.txt'), 'utf8')).toBe('hello');
     expect(output.effectHash).toBe(sha256Hex('hello'));
     expect(readdirSync(sb.root).filter((n) => n.includes('.tmp'))).toEqual([]);
-    expect(prepared.classification).toMatchObject({ needsWrite: true, rule: { kind: 'fs_write' }, checkpoint: { mode: 'files' } });
+    expect(prepared.classification).toMatchObject({ needsWrite: true, access: 'edit', checkpoint: { mode: 'files' } });
     expect(prepared.view.warnings).toContain('creates_file');
   });
 
@@ -220,7 +219,7 @@ describe('fs.write_file', () => {
     }
     const tool = tools['fs.write_file'] as ToolDefinition;
     const prepared = await tool.prepare({ path: 'hard.txt', content: 'x', expectedSha256: sha256Hex('shared') }, sb.context());
-    expect(prepared.classification.sensitive).toBe(true);
+    expect(prepared.classification.protected).toBe(true);
     expect(prepared.view.warnings).toContain('hardlink');
     await tool.execute(prepared, { ...sb.context(), checkpointId: null });
     expect(readFileSync(shared, 'utf8')).toBe('shared');

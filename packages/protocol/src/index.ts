@@ -24,4 +24,5 @@ export * from './providers';
 export * from './events';
 export * from './methods';
 export * from './client';
+export * from './attachments';
 export * from './transport-security';export * from './privacy';

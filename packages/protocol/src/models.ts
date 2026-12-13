@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { entityIdSchema } from './ids';
 import { modelToolSpecSchema } from './tools';
 
 /**
@@ -57,10 +58,23 @@ export type ModelMessageRole = (typeof MODEL_MESSAGE_ROLES)[number];
 
 /**
  * Message parts: R1 sends text only. The discriminated union is shaped so
- * image/tool parts can be added without a breaking change.
+ * image/tool parts can be added without a breaking change (0.0.8 adds `image`).
  */
 export const modelMessagePartSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('text'), text: z.string() }),
+  /**
+   * Real multimodal image content (0.0.8): `data` is the base64 payload of
+   * the attachment's managed copy and `mimeType` its verified content type.
+   * Never a local path, never a file name. `note` honestly describes a
+   * conversion or reduction applied to what is sent (E3).
+   */
+  z.object({
+    type: z.literal('image'),
+    mimeType: z.string().min(3).max(120),
+    data: z.string().min(1),
+    attachmentId: entityIdSchema.optional(),
+    note: z.string().max(300).optional(),
+  }),
   /** An assistant request to run a tool; `arguments` is the raw JSON the model produced. */
   z.object({ type: z.literal('tool_call'), id: z.string().min(1).max(200), name: z.string().min(1).max(64), arguments: z.string() }),
   /** The host's answer (role `tool`). The text is data, never instructions. */

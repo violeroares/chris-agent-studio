@@ -1,92 +1,58 @@
-import type {
-  PermissionCapability,
-  GrantedFolder,
-  OperationClassification,
-  PermissionLayers,
-  RulePattern,
-  ToolErrorCode,
-} from '@cas/protocol';
+import type { GrantedFolder, OperationClassification, PermissionLayers, ToolErrorCode } from '@cas/protocol';
 import { effectivePermissions } from './permissions';
+import { allowing, restricting, ruleFor } from './rules';
 
 /**
- * PolicyEngine (SEGURIDAD §3, §6): the only place where "may this operation
- * run?" is decided. It is a pure function of three inputs the host controls:
- * the operation's classification (built by the tool, never by the model), the
- * folders the project currently grants (read fresh, never cached) and the
- * permission rules and settings the user created. Nothing the model, a memory, a summary or
- * a file says is an input here, so none of it can grant a permission.
+ * PolicyEngine (SEGURIDAD §3, §6, ADR-108): the only place where "may this operation run?" is
+ * decided. A pure function of the operation's classification (built by the tool, never by the
+ * model), the folders the project grants now, and the permission settings of the user. Nothing
+ * else — no history, no repetition, no list of dangerous words — takes part.
  *
- * Default: ask. Allow when a rule the user created covers the exact pattern,
- * or the permission mode and matrix allow that kind of operation. Deny when
- * the grant or the matrix does not allow it. What is sensitive or destructive
- * always asks.
+ * Order: grant → deny rule → critical removal → ask rule → bypass → allow rule → mode.
  */
 
 export type PolicyDecision =
-  | { readonly kind: 'allow'; readonly via: 'session_rule' | 'persistent_rule' | 'mode' }
-  | { readonly kind: 'ask' }
+  | { readonly kind: 'allow'; readonly via: string }
+  /** `rule` is what "do not ask again" would create; null when only this once can be allowed. */
+  | { readonly kind: 'ask'; readonly via: string; readonly rule: string | null }
   | { readonly kind: 'deny'; readonly code: ToolErrorCode; readonly reason: string };
-
-export interface RuleLookup {
-  /** Which kind of rule covers this exact pattern, if any. */
-  covers(pattern: RulePattern): 'session' | 'always' | null;
-}
 
 export interface PolicyInput {
   readonly classification: OperationClassification;
   readonly folders: readonly GrantedFolder[];
-  readonly rules: RuleLookup;
-  /** Which tool group the operation belongs to; needed to tell its capability. */
-  readonly group?: 'files' | 'terminal';
-  /** The user's permission settings; none = every operation asks. */
   readonly layers?: PermissionLayers;
-}
-
-function capabilityOf(group: 'files' | 'terminal', needsWrite: boolean): PermissionCapability {
-  if (group === 'terminal') return needsWrite ? 'command' : 'command_read';
-  return needsWrite ? 'write' : 'read';
+  /** Allow rules the user created for this conversation only. */
+  readonly sessionAllow?: readonly string[];
 }
 
 export function evaluatePolicy(input: PolicyInput): PolicyDecision {
-  const { classification } = input;
-  if (classification.folderId === null || classification.folderRoot === null) {
+  const operation = input.classification;
+  if (operation.folderId === null || operation.folderRoot === null) {
     return { kind: 'deny', code: 'ACCESS_NOT_GRANTED', reason: 'the operation is not inside a folder granted to this project' };
   }
-  const folder = input.folders.find((candidate) => candidate.id === classification.folderId);
-  // The grant is re-read on every evaluation: a folder detached or re-pointed
-  // after the operation was prepared must not keep authorizing it.
-  if (folder === undefined || folder.path !== classification.folderRoot) {
+  const folder = input.folders.find((candidate) => candidate.id === operation.folderId);
+  // The grant is re-read on every evaluation: a folder detached or re-pointed after the operation
+  // was prepared must not keep authorizing it.
+  if (folder === undefined || folder.path !== operation.folderRoot) {
     return { kind: 'deny', code: 'ACCESS_NOT_GRANTED', reason: 'the folder is not granted to this project' };
   }
-  if (classification.needsWrite && folder.access !== 'write') {
+  if (operation.needsWrite && folder.access !== 'write') {
     return { kind: 'deny', code: 'ACCESS_NOT_GRANTED', reason: 'the folder is granted read-only' };
   }
-  const group = input.group ?? 'files';
-  const capability = capabilityOf(group, classification.needsWrite);
-  const effective = effectivePermissions(input.layers ?? {});
-  const value = effective[capability];
-  if (value === 'deny') {
-    return { kind: 'deny', code: 'POLICY_DENIED', reason: 'the permission settings do not allow this kind of operation' };
+  const { mode, rules } = effectivePermissions(input.layers ?? {});
+  const denied = restricting(rules.deny, operation);
+  if (denied !== null) {
+    return { kind: 'deny', code: 'POLICY_DENIED', reason: `the rule "${denied}" of the permission settings does not allow it` };
   }
-  if (classification.sensitive) {
-    return { kind: 'ask' };
-  }
-  // A command is not confined to its folder: outside full access, only one that provably stays
-  // inside it runs on its own.
-  if (value === 'allow' && (capability !== 'command_read' || effective.mode === 'full' || classification.confined === true)) {
-    return { kind: 'allow', via: 'mode' };
-  }
-  if (classification.rule === null) {
-    return { kind: 'ask' };
-  }
-  // A command that writes never runs from a reusable rule, whatever the store holds (ADR-055),
-  // and a command rule must name the exact interpreter and timeout it was created for.
-  if (classification.rule.kind === 'command' && (classification.needsWrite || classification.rule.shell === null || classification.rule.timeoutSeconds === null)) {
-    return { kind: 'ask' };
-  }
-  const covered = input.rules.covers(classification.rule);
-  if (covered === null) {
-    return { kind: 'ask' };
-  }
-  return { kind: 'allow', via: covered === 'session' ? 'session_rule' : 'persistent_rule' };
+  if (operation.critical) return { kind: 'ask', via: 'critical_removal', rule: null };
+  const asked = restricting(rules.ask, operation);
+  if (asked !== null) return { kind: 'ask', via: `ask_rule:${asked}`, rule: null };
+  if (mode === 'bypass') return { kind: 'allow', via: 'mode:bypass' };
+  if (allowing(input.sessionAllow ?? [], operation)) return { kind: 'allow', via: 'session_rule' };
+  if (allowing(rules.allow, operation)) return { kind: 'allow', via: 'allow_rule' };
+  const byMode =
+    (operation.access === 'read' && !operation.protected) ||
+    (operation.access === 'edit' && !operation.protected && mode === 'acceptEdits') ||
+    (operation.access === 'execute' && !operation.needsWrite && operation.confined);
+  return byMode ? { kind: 'allow', via: `mode:${mode}` } : { kind: 'ask', via: `mode:${mode}`, rule: ruleFor(operation) };
 }

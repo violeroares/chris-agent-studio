@@ -202,3 +202,15 @@ Incorporar opciones seleccionables debajo de las respuestas del agente, similare
 | Elemento | Nota |
 |---|---|
 | Aviso «Generación detenida» duplicado | Mejora menor. Al detener, aparece en la respuesta y otra vez debajo del plan |
+
+## 0.0.8 — Permisos, autonomía y disposición de la conversación
+
+**Implementado y verificado con pruebas; falta la aceptación en dogfooding.** Sistema de permisos reemplazado (ADR-108); Repeat Guard y detección de comandos destructivos como autorización, eliminados. Doble desplazamiento del área central corregido: los elementos absolutos de los mensajes escapaban a `.main` (`e2e/conversation-layout.test.ts`).
+
+Pendiente:
+
+- Modos Auto (requiere un modelo clasificador) y Plan.
+- Aislamiento del sistema operativo para la terminal (N3).
+- Límite actual de 500 llamadas al modelo por ejecución (`round_fuse`): revisar si basta para trabajos de horas.
+- Observado en las capturas E2E: el plan puede mostrar «Finalizado con pendientes» mientras otra ejecución sigue generando (no investigado).
+- Adjuntos: el trabajo parcial compila, sin interfaz ni habilitación.
