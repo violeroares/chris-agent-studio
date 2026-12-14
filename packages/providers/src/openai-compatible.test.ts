@@ -3,7 +3,7 @@ import { DomainError, modelEventSchema } from '@cas/protocol';
 import type { ModelEvent, ModelRequest } from '@cas/protocol';
 import { defineModelProviderContract } from '@cas/testing';
 import type { ByteStream, ProviderFetch, ProviderFetchInit } from './http';
-import { OpenAICompatibleProvider } from './openai-compatible';
+import { OpenAICompatibleProvider } from './openai-compatible.fixture';
 
 /**
  * Parity port of the experimental core's test/openai-adapter.test.ts

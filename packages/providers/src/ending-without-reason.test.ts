@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { ModelEvent, ModelProvider, ModelRequest } from '@cas/protocol';
 import type { ByteStream, ProviderFetch } from './http';
-import { AnthropicProvider } from './anthropic';
-import { OpenAICompatibleProvider } from './openai-compatible';
+import { AnthropicProvider } from './anthropic.fixture';
+import { OpenAICompatibleProvider } from './openai-compatible.fixture';
 
 /**
  * R3.1 PV-26, an accepted compatibility: a reply that ends properly by the provider contract but

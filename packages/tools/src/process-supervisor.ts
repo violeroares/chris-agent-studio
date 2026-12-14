@@ -28,6 +28,12 @@ export interface SupervisedRun {
   /** Concurrency bucket (project or folder). */
   readonly bucket: string;
   readonly verbatimArguments?: boolean;
+  /**
+   * Streams each raw output chunk as it arrives (stdout + stderr), before the
+   * capture cap. Used by the Pi engine's supervised terminal tools, which need
+   * the live stream; the captured `output` above stays capped regardless.
+   */
+  readonly onData?: (data: Buffer) => void;
 }
 
 export interface SupervisedResult {
@@ -120,6 +126,9 @@ export class ProcessSupervisor {
     let captured = 0;
     let discarded = 0;
     const onData = (data: Buffer): void => {
+      // The live stream goes to the caller uncapped (the engine truncates for
+      // the model); the captured `output` below is still bounded by the cap.
+      request.onData?.(data);
       if (captured >= this.maxCaptured) {
         discarded += data.length;
         return;

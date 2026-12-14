@@ -13,6 +13,7 @@ import type {
   TrustLevel,
   AgentToolPolicy,
   PermissionLayers,
+  TranscriptScope,
 } from '@cas/protocol';
 /** An operation with effects already started in a conversation, as far as recovery needs it. */
 export interface PriorOperation {
@@ -154,4 +155,17 @@ export interface ToolScope {
 
 export interface ToolScopePort {
   resolve(threadId: string): ToolScope;
+}
+
+/**
+ * The transcript scope a scope grants: what content the answers of a call may
+ * repeat (E11.1 §4). Planning obtains no data, so content never depends on it.
+ */
+export function transcriptScope(scope: ToolScope): TranscriptScope {
+  return {
+    projectId: scope.projectId,
+    agentId: scope.agentId,
+    folderIds: scope.folders.map((folder) => folder.id),
+    toolGroups: Object.entries(scope.policy).flatMap(([group, allowed]) => (allowed && group !== 'planning' ? [group] : [])),
+  };
 }

@@ -1,7 +1,7 @@
 {
   "name": "@cas/desktop",
   "productName": "Chris Agent Studio",
-  "version": "0.0.9",
+  "version": "0.0.10",
   "private": true,
   "license": "UNLICENSED",
   "description": "Chris Agent Studio desktop app: thin main, sandboxed preload, React renderer and Core Host in utilityProcess.",
@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@cas/core": "workspace:*",
+    "@cas/pi-engine": "workspace:*",
     "@cas/persistence": "workspace:*",
     "@cas/protocol": "workspace:*",
     "@cas/providers": "workspace:*",

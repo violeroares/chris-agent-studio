@@ -17,7 +17,7 @@ async function scenario(script: ReturnType<typeof useTool>[], confirm = true) {
   return { ctx, folder, project, thread, approvals };
 }
 
-const write = useTool('c1', 'fs__write_file', { path: 'new.txt', content: 'x' });
+const write = useTool('c1', 'write', { path: 'new.txt', content: 'x' });
 const set = (ctx: Awaited<ReturnType<typeof scenario>>['ctx'], projectId: string, layer: unknown) =>
   ctx.call('permissions.setSettings', { scope: 'project', targetId: projectId, layer });
 
@@ -29,7 +29,7 @@ describe('permission modes end to end', () => {
   });
 
   it('acceptEdits mode writes without asking, and still asks for a sensitive file', async () => {
-    const { ctx, folder, project, thread, approvals } = await scenario([write, useTool('c2', 'fs__read_file', { path: '.env' })]);
+    const { ctx, folder, project, thread, approvals } = await scenario([write, useTool('c2', 'read', { path: '.env' })]);
     await set(ctx, project.id, { mode: 'acceptEdits' });
     await ctx.runUntilSettled(thread.id, 'go');
     expect(readFileSync(join(folder, 'new.txt'), 'utf8')).toBe('x');

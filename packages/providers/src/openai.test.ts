@@ -3,7 +3,7 @@ import { DomainError, modelEventSchema } from '@cas/protocol';
 import type { ModelEvent, ModelRequest } from '@cas/protocol';
 import { defineModelProviderContract } from '@cas/testing';
 import type { ByteStream, ProviderFetch, ProviderFetchInit } from './http';
-import { OpenAIProvider } from './openai';
+import { OpenAIProvider } from './openai.fixture';
 
 /**
  * OpenAI Responses API adapter tests (block 2b). Same scaffolding as

@@ -10,9 +10,9 @@ async function run(mode: string, command: string, decision: 'deny' | 'allow_sess
   const ctx = await setup({
     confirmPermissions: true,
     script: [
-      () => useTool('t1', 'terminal__run', { command }),
+      () => useTool('t1', 'bash', { command }),
       () => say('ok'),
-      () => useTool('t2', 'terminal__run', { command }),
+      () => useTool('t2', 'bash', { command }),
       () => say('ok'),
     ],
   });

@@ -20,7 +20,7 @@ async function scenario(mode: 'acceptEdits' | 'bypass', commands: readonly strin
   const folder = tempDir();
   writeFileSync(join(folder, 'a.txt'), 'needle');
   execFileSync('git', ['init', '-q'], { cwd: folder });
-  const script = commands.map((command, i) => () => useTool(`c${String(i)}`, 'terminal__run', { command }));
+  const script = commands.map((command, i) => () => useTool(`c${String(i)}`, 'bash', { command }));
   const ctx = await setup({ confirmPermissions: true, script: [...script, () => say('done')] });
   const { project, thread } = await ctx.project(folder, 'write');
   await ctx.call('permissions.setSettings', { scope: 'project', targetId: project.id, layer: { mode } });

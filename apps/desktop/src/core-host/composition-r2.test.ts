@@ -15,6 +15,7 @@ import {
 } from '@cas/protocol';
 import { FakeProvider } from '@cas/testing';
 import { createCoreHostServices, type CoreHostServices } from './composition';
+import { buildProviderRuntime } from './scripted-model';
 import { budgetRows } from '../renderer/src/components/workspace/budget-rows';
 
 const cleanups: Array<() => void> = [];
@@ -35,16 +36,19 @@ async function setup(options: { pick?: () => Promise<string | null> } = {}) {
   const driver: SqlDriver = await createSqlDriver({ path: ':memory:' });
   migrate(driver);
   const requests: ModelRequest[] = [];
+  // Inference runs through the Pi engine; the fake provider's stream drives it,
+  // so the requests these tests inspect are the ones the model really received.
+  const fake = new FakeProvider({
+    responseFor: (request) => {
+      requests.push(request);
+      return 'respuesta';
+    },
+  });
   const services: CoreHostServices = createCoreHostServices({
     driver,
     secretChannel: { encrypt: async (v) => v, decrypt: async (v) => v, close: () => undefined },
-    providerFactory: () =>
-      new FakeProvider({
-        responseFor: (request) => {
-          requests.push(request);
-          return 'respuesta';
-        },
-      }),
+    modelRuntime: await buildProviderRuntime(fake),
+    providerFactory: () => fake,
     ...(options.pick ? { pickFolder: options.pick } : {}),
     confirmFolderTrust: async () => true,
   });
@@ -74,6 +78,8 @@ async function withModel(ctx: Awaited<ReturnType<typeof setup>>) {
     location: 'local',
     baseUrl: 'http://127.0.0.1:1/v1',
   });
+  // Discovery registers the fake provider's model, so the run can resolve it.
+  await ctx.call('models.refresh', { providerId: provider.id });
   return { providerId: provider.id, modelId: 'fake-model' };
 }
 

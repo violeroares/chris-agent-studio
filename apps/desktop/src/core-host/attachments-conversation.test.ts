@@ -1,8 +1,9 @@
 import { createSqlDriver, migrate } from '@cas/persistence';
-import type { ModelMessage, ModelProvider, ModelRequest } from '@cas/protocol';
+import type { ModelEvent, ModelMessage, ModelProvider, ModelRequest } from '@cas/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createAttachmentService } from './attachments-service';
 import { createCoreHostServices } from './composition';
+import { buildProviderRuntime, type ScriptableProvider } from './scripted-model';
 import { runCleanups, tempDir } from './tools-test-harness';
 
 /** The whole path of an attachment, as the interface drives it: stage, send, and go on talking. */
@@ -13,7 +14,10 @@ afterEach(() => {
   runCleanups();
 });
 
-const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex').toString('base64');
+// A real, decodable 1x1 PNG: the Pi engine runs staged images through its
+// inline-image pipeline, which decodes them; anything below the resize limits
+// travels on byte for byte (the contract these tests assert).
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 const TEXT = Buffer.from('MARK-IN-DOCUMENT').toString('base64');
 
 async function app(capabilities: ('vision' | 'streaming')[]) {
@@ -21,20 +25,30 @@ async function app(capabilities: ('vision' | 'streaming')[]) {
   migrate(driver);
   const attachments = createAttachmentService({ driver, blobsDir: tempDir() });
   const requests: ModelRequest[] = [];
+  // Inference runs through the Pi engine: the scripted runtime drives a
+  // provider stream that records every CAS ModelRequest, as the old engine's
+  // factory stream did.
+  const scriptable: ScriptableProvider = {
+    async *stream(request: ModelRequest): AsyncGenerator<ModelEvent> {
+      requests.push(request);
+      yield { type: 'text_delta', text: 'seen' };
+      yield { type: 'stop', reason: 'end_turn' };
+    },
+  };
   const services = createCoreHostServices({
     driver,
     attachments,
     secretChannel: { encrypt: async (v) => v, decrypt: async (v) => v, close: () => undefined },
+    modelRuntime: await buildProviderRuntime(scriptable),
     providerFactory: (): ModelProvider => ({
       id: 'scripted',
       kind: 'openai',
       location: 'cloud',
       listModels: async () => [{ id: 'm', displayName: 'm', contextWindow: 100_000, maxOutputTokens: 1024, capabilities, source: 'provider_api' }],
       healthCheck: async () => ({ ok: true }),
-      async *stream(request: ModelRequest) {
-        requests.push(request);
-        yield { type: 'text_delta', text: 'seen' } as const;
-        yield { type: 'stop', reason: 'end_turn' } as const;
+      // Never called: inference runs through the scripted provider above.
+      stream(): AsyncIterable<ModelEvent> {
+        throw new Error('inference is scripted through the Pi engine in tests');
       },
     }),
   });
@@ -71,7 +85,9 @@ describe('attachments across a conversation', () => {
     const ids = [await t.stage('notes.txt', TEXT), await t.stage('shot.png', PNG)];
     const first = await t.send('look at these', ids);
     const sent = userMessages(first)[0]!;
-    expect(sent.parts.map((part) => part.type)).toEqual(['text', 'text', 'image']);
+    // The Pi engine folds extracted document content into the prompt text
+    // (one text block), so the message is the text plus the image.
+    expect(sent.parts.map((part) => part.type)).toEqual(['text', 'image']);
     expect(JSON.stringify(sent)).toContain('MARK-IN-DOCUMENT');
     const second = await t.send('and now?');
     expect(userMessages(second)[0]).toEqual(sent);

@@ -9,6 +9,7 @@
     "paths": {
       "@cas/protocol": ["../../packages/protocol/src"],
       "@cas/core": ["../../packages/core/src"],
+      "@cas/pi-engine": ["../../packages/pi-engine/src"],
       "@cas/persistence": ["../../packages/persistence/src"],
       "@cas/providers": ["../../packages/providers/src"],
       "@cas/tools": ["../../packages/tools/src"],

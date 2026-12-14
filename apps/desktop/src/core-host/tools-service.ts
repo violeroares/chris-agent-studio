@@ -1,6 +1,15 @@
-import { createHash } from 'node:crypto';
 import { rm } from 'node:fs/promises';
-import { PlanService, ToolHost, effectivePermissions, wideningChanges, type CheckpointPort, type ToolScope, type ToolScopePort, type LoggerPort, type ClockPort, type StudioEventBus } from '@cas/core';
+import {
+  PlanService,
+  SessionRules,
+  effectivePermissions,
+  wideningChanges,
+  type ToolScope,
+  type ToolScopePort,
+  type LoggerPort,
+  type ClockPort,
+  type StudioEventBus,
+} from '@cas/core';
 import {
   APPROVALS_CONTENT_METHOD,
   APPROVALS_DECIDE_METHOD,
@@ -54,6 +63,7 @@ import {
   type EffectivePermissions,
   type GrantedFolder,
   type ModelRef,
+  type ToolInfo,
   type ToolsStatus,
   type ToolsUnavailableReason,
 } from '@cas/protocol';
@@ -68,12 +78,13 @@ import {
   ProjectRepository,
   ThreadRepository,
   ToolCallRepository,
+  TranscriptRepository,
   type SqlDriver,
-  withTransaction,
 } from '@cas/persistence';
-import { CheckpointService, ProcessSupervisor, createFileTools, createTerminalTool } from '@cas/tools';
+import { CheckpointService } from '@cas/tools';
 import type { RequestHandler } from './composition';
 import type { ToolCallingSupport } from './provider-registry';
+import { PiOperationAuthorizer, nodeHash } from './pi-authorization';
 
 /** Checkpoints kept per project; older ones are deleted with their snapshot files. */
 export const CHECKPOINT_RETENTION = 50;
@@ -111,7 +122,84 @@ export interface ToolsServiceOptions {
 const writesOf = ({ mode, rules }: EffectivePermissions): 'allow' | 'ask' | 'deny' =>
   rules.deny.includes('Edit') ? 'deny' : rules.ask.includes('Edit') || mode === 'manual' ? 'ask' : 'allow';
 
-const sha256Hex = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
+/**
+ * The tools the UI lists (ADR-111 §8): the Pi native tools CAS runs, under
+ * their CAS names and audit metadata. The model sees Pi's own names, schemas
+ * and descriptions; this list is what the user sees, and it mirrors the gate's
+ * PATH_TOOLS/COMMAND_TOOLS metadata one-for-one.
+ */
+const NATIVE_TOOLS: readonly ToolInfo[] = [
+  {
+    name: 'fs.read_file',
+    version: '1.0.0',
+    description: 'Read a text file from the folders granted to the conversation.',
+    trustLevel: 'N1',
+    effects: ['read_fs'],
+    idempotent: true,
+    group: 'files',
+    source: 'native',
+  },
+  {
+    name: 'fs.list',
+    version: '1.0.0',
+    description: 'List the entries of a directory in the granted folders.',
+    trustLevel: 'N1',
+    effects: ['read_fs'],
+    idempotent: true,
+    group: 'files',
+    source: 'native',
+  },
+  {
+    name: 'fs.find',
+    version: '1.0.0',
+    description: 'Find files by name pattern under the granted folders.',
+    trustLevel: 'N1',
+    effects: ['read_fs'],
+    idempotent: true,
+    group: 'files',
+    source: 'native',
+  },
+  {
+    name: 'fs.search',
+    version: '1.0.0',
+    description: 'Search file contents with ripgrep inside the granted folders.',
+    trustLevel: 'N1',
+    effects: ['read_fs'],
+    idempotent: true,
+    group: 'files',
+    source: 'native',
+  },
+  {
+    name: 'fs.edit',
+    version: '1.0.0',
+    description: 'Edit a file in place with exact replacements, all or nothing.',
+    trustLevel: 'N1',
+    effects: ['write_fs'],
+    idempotent: false,
+    group: 'files',
+    source: 'native',
+  },
+  {
+    name: 'fs.write_file',
+    version: '1.0.0',
+    description: 'Create or overwrite a file in the granted folders.',
+    trustLevel: 'N1',
+    effects: ['write_fs'],
+    idempotent: false,
+    group: 'files',
+    source: 'native',
+  },
+  {
+    name: 'terminal.run',
+    version: '1.0.0',
+    description: 'Run a command in a granted folder under process supervision.',
+    trustLevel: 'N2',
+    effects: ['exec', 'write_fs', 'network'],
+    idempotent: false,
+    group: 'terminal',
+    source: 'native',
+  },
+];
 
 export function createToolsService(options: ToolsServiceOptions) {
   const { driver } = options;
@@ -119,6 +207,7 @@ export function createToolsService(options: ToolsServiceOptions) {
   const agents = new AgentRepository(driver);
   const threads = new ThreadRepository(driver);
   const toolCalls = new ToolCallRepository(driver);
+  const transcripts = new TranscriptRepository(driver);
   const approvals = new ApprovalRepository(driver);
   const journal = new JournalRepository(driver);
   const plans = new PlanService(new PlanRepository(driver), { now: () => Date.now() }, () => newEntityId('pln'));
@@ -136,7 +225,6 @@ export function createToolsService(options: ToolsServiceOptions) {
   });
   const checkpointRepo = new CheckpointRepository(driver);
   const snapshots = new CheckpointService(options.checkpointsDir);
-  const supervisor = new ProcessSupervisor();
   const protectedRoots = [...options.protectedRoots, options.checkpointsDir];
 
   const scopes: ToolScopePort = {
@@ -153,6 +241,36 @@ export function createToolsService(options: ToolsServiceOptions) {
       };
     },
   };
+
+  /**
+   * The single authorization authority of the app (ADR-111 §12): every tool
+   * call of every Pi session passes through it. The old `ToolHost` and its
+   * decision machinery are gone; this authorizer keeps the audit trail
+   * (tool_calls, approvals, journal), the approval round-trip and the restore
+   * points, over the same CAS services. `capture` is hoisted: restore points
+   * go through the same service + repository row path the UI handlers use.
+   */
+  const authorizer = new PiOperationAuthorizer({
+    scopes,
+    toolCalls,
+    approvals,
+    journal,
+    ruleStore: settings,
+    checkpoints: {
+      capture: (input) => capture({ ...input, threadId: input.threadId, runId: input.runId }),
+      recordAfter: (checkpointId, absolutePath, sha256) => snapshots.recordAfter(checkpointId, absolutePath, sha256),
+      get: (checkpointId) => checkpointRepo.get(checkpointId),
+    },
+    hash: nodeHash,
+    bus: options.bus,
+    sessionRules: new SessionRules(),
+    protectedRoots,
+    artifactsEnabled: true,
+    plans: { activeTask: (threadId) => plans.activeTask(threadId) },
+    transcripts,
+    ...(options.logger !== undefined ? { logger: options.logger } : {}),
+    ...(options.clock !== undefined ? { clock: options.clock } : {}),
+  });
 
   /** Removes a point and its copies; what cannot be removed now stays recorded and is retried. */
   async function removeFiles(id: string): Promise<boolean> {
@@ -208,68 +326,19 @@ export function createToolsService(options: ToolsServiceOptions) {
     return { id, ...result };
   }
 
-  const checkpointPort: CheckpointPort = {
-    capture: (input) => capture({ ...input, threadId: input.threadId, runId: input.runId }),
-    recordAfter: (checkpointId, absolutePath, sha256) => snapshots.recordAfter(checkpointId, absolutePath, sha256),
-    get: (checkpointId) => checkpointRepo.get(checkpointId),
-  };
-
-  const definitions = [
-    ...createFileTools({ protectedRoots }),
-    createTerminalTool({ supervisor, protectedRoots }),
-  ];
-  const host = new ToolHost({
-    tools: definitions,
-    scopes,
-    toolCalls,
-    approvals,
-    journal,
-    ruleStore: settings,
-    plans,
-    artifacts,
-    checkpoints: checkpointPort,
-    hash: { sha256Hex },
-    bus: options.bus,
-    uow: { transaction: <T>(work: () => T): T => withTransaction(options.driver, work) },
-    ...(options.logger !== undefined ? { logger: options.logger } : {}),
-    ...(options.clock !== undefined ? { clock: options.clock } : {}),
-  });
-
   /**
    * Startup recovery (SEGURIDAD §10): nothing can still be waiting for a
-   * decision; calls that were running have an uncertain outcome. N1 operations
-   * are settled by inspecting the real state; N2 ones are never guessed or
-   * repeated — the user decides.
+   * decision; calls that were running have an uncertain outcome. Pending
+   * approvals are cancelled and interrupted calls recovered; operations whose
+   * outcome is uncertain stay in the journal for the user to resolve (the old
+   * engine reconciled N1 reads by inspecting real state through its own tool
+   * definitions, which the Pi engine does not carry).
    */
   async function recover(): Promise<{ cancelled: number; unknown: number; reconciled: number }> {
     const cancelledApprovals = approvals.cancelAllPending();
     const recovered = toolCalls.recoverInterrupted();
-    let reconciled = 0;
     for (const id of checkpointRepo.pendingFileDeletions()) await removeFiles(id);
-    for (const { entry, canonicalJson } of journal.uncertain()) {
-      const tool = definitions.find((candidate) => candidate.name === entry.toolName);
-      const call = toolCalls.get(entry.toolCallId);
-      if (tool?.reconcile === undefined || canonicalJson === null || call === null || tool.trustLevel !== 'N1') {
-        continue;
-      }
-      try {
-        const settled = await tool.reconcile(JSON.parse(canonicalJson) as { [key: string]: never }, scopes.resolve(call.threadId).folders);
-        if (settled === 'unknown') {
-          continue;
-        }
-        journal.appendOutcome(entry.toolCallId, settled);
-        journal.resolve(entry.toolCallId, 'reconciled');
-        toolCalls.update(entry.toolCallId, {
-          status: settled === 'succeeded' ? 'succeeded' : 'failed',
-          errorCode: settled === 'succeeded' ? null : 'TOOL_FAILED',
-          endedAt: Date.now(),
-        });
-        reconciled += 1;
-      } catch {
-        options.logger?.log('warn', 'journal reconcile failed', { toolCallId: entry.toolCallId });
-      }
-    }
-    return { cancelled: cancelledApprovals.length + recovered.cancelled, unknown: recovered.unknown, reconciled };
+    return { cancelled: cancelledApprovals.length + recovered.cancelled, unknown: recovered.unknown, reconciled: 0 };
   }
 
   function requireFolder(projectId: string, folderId: string) {
@@ -328,7 +397,7 @@ export function createToolsService(options: ToolsServiceOptions) {
         artifacts.remove(artifactIdParamsSchema.parse(params).id);
         return {};
       },
-      [TOOLS_LIST_METHOD]: () => ({ tools: host.list() }),
+      [TOOLS_LIST_METHOD]: () => ({ tools: [...NATIVE_TOOLS] }),
       [TOOLS_STATUS_METHOD]: (params) => {
         const input = toolsStatusParamsSchema.parse(params ?? {});
         return status(input.threadId, input.modelRef);
@@ -346,16 +415,16 @@ export function createToolsService(options: ToolsServiceOptions) {
           }),
         };
       },
-      [APPROVALS_CONTENT_METHOD]: (params) => ({ content: host.approvalContent(approvalsContentParamsSchema.parse(params ?? {}).approvalId) }),
+      [APPROVALS_CONTENT_METHOD]: (params) => ({ content: authorizer.approvalContent(approvalsContentParamsSchema.parse(params ?? {}).approvalId) }),
       [APPROVALS_DECIDE_METHOD]: (params) => {
         const input = approvalsDecideParamsSchema.parse(params ?? {});
-        return { approval: host.decideApproval(input.approvalId, input.decision) };
+        return { approval: authorizer.decide(input.approvalId, input.decision) };
       },
       [PERMISSIONS_LIST_METHOD]: (params) => ({
-        rules: host.rules.list(permissionsListParamsSchema.parse(params ?? {}).projectId),
+        rules: authorizer.listRules(permissionsListParamsSchema.parse(params ?? {}).projectId),
       }),
       [PERMISSIONS_REVOKE_METHOD]: (params) => {
-        if (!host.rules.revoke(permissionsRevokeParamsSchema.parse(params ?? {}))) {
+        if (!authorizer.revokeRule(permissionsRevokeParamsSchema.parse(params ?? {}))) {
           throw new DomainError('VALIDATION', 'rule not found');
         }
         return { ok: true };
@@ -512,22 +581,24 @@ export function createToolsService(options: ToolsServiceOptions) {
   }
 
   return {
-    host,
+    authorizer,
     handlers,
     recover,
     checkpoints: checkpointRepo,
+    /** The protected roots in force (app data + checkpoints); the Pi I/O uses the same list. */
+    protectedRoots,
+    /** The product services the model's plan/artifact tools run over. */
+    plans,
+    artifacts,
+    scopes,
     removeCheckpoint,
     /** The points taken for a conversation, removed with their copies when the user asks. */
     removeThreadCheckpoints: async (threadId: string): Promise<void> => {
       for (const id of checkpointRepo.idsOfThread(threadId)) await removeCheckpoint(id);
     },
     dispose: async (): Promise<void> => {
-      try {
-        host.dispose();
-      } catch {
-        // With the store already closed, waiting approvals are settled by the next start.
-      }
-      await supervisor.dispose();
+      // With the store already closed, waiting approvals are settled by the next start.
+      authorizer.settleAll();
     },
     /** Test seam: remove snapshot files. */
     removeSnapshots: async (): Promise<void> => {

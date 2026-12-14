@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { version as desktopVersion } from '../../package.json';
 import {
   createSqlDriver,
   MessageRepository,
@@ -44,6 +45,7 @@ import {
 } from '@cas/protocol';
 import { FakeProvider, type FakeProviderOptions } from '@cas/testing';
 import type { SecretChannel } from '../shared/secrets';
+import { buildProviderRuntime } from './scripted-model';
 import type { ProviderFactoryOptions } from './provider-registry';
 import {
   createCoreHostServices,
@@ -108,6 +110,10 @@ async function createHarness(
   const services = createCoreHostServices({
     driver,
     secretChannel: channel,
+    // Inference runs through the Pi engine; the fake provider's stream (latency,
+    // chunking, failures, usage, reasoning) drives it, so these tests keep
+    // scripting the model the way the old engine's provider did.
+    modelRuntime: await buildProviderRuntime(fake),
     providerFactory: (options: ProviderFactoryOptions) => {
       factoryOptions.push(options);
       return fake;
@@ -218,7 +224,7 @@ describe('core host composition', () => {
     const harness = await createHarness();
     try {
       const info = call<{ name: string; version: string; protocol: number }>(harness.services, APP_INFO_METHOD);
-      expect(info).toEqual({ name: 'Chris Agent Studio', version: '0.0.8', protocol: ENVELOPE_VERSION });
+      expect(info).toEqual({ name: 'Chris Agent Studio', version: desktopVersion, protocol: ENVELOPE_VERSION });
       call(harness.services, SETTINGS_SET_METHOD, { key: 'theme', value: 'dark' });
       const got = call<{ key: string; value: unknown }>(harness.services, SETTINGS_GET_METHOD, { key: 'theme' });
       expect(got).toEqual({ key: 'theme', value: 'dark' });
@@ -430,7 +436,10 @@ describe('core host composition', () => {
       expect(listed.providers[0]).toMatchObject({ id: providerId, credentialId: result.credentialId, credentialHint: '9876' });
       expect(JSON.stringify(listed.providers)).not.toContain('sk-secret-9876');
 
-      // The runtime decrypts through the same channel when resolving the provider.
+      // The app decrypts through the same channel when it resolves the provider
+      // for an adapter call (inference runs through the scripted Pi runtime, so
+      // providers.test — the adapter path discovery and the health probe use —
+      // is what decrypts here). The key never leaves the channel as ciphertext.
       addModel(harness, providerId);
       const threadId = createThread(harness);
       await callAsync<ChatSendResult>(harness.services, CHAT_SEND_METHOD, {
@@ -439,6 +448,8 @@ describe('core host composition', () => {
         modelRef: { providerId, modelId: 'm1' },
       });
       await waitFor(() => listMessages(harness, threadId).length === 2);
+      const health = await callAsync<{ ok: boolean }>(harness.services, PROVIDERS_TEST_METHOD, { providerId });
+      expect(health.ok).toBe(true);
       expect(harness.channel.decryptCalls.length).toBeGreaterThan(0);
       expect(harness.factoryOptions[0]?.apiKey).toBe('sk-secret-9876');
       expect(JSON.stringify(harness.factoryOptions)).not.toContain('enc-');
@@ -547,6 +558,7 @@ describe('core host composition', () => {
     const harness = await createHarness({ latencyMs: 50_000 });
     try {
       const providerId = addProvider(harness);
+      addModel(harness, providerId);
       const threadId = createThread(harness);
       const placement = {
         runtime: { location: 'local' as const },
@@ -561,10 +573,13 @@ describe('core host composition', () => {
       });
       harness.runs.markStreaming(stuck.id);
 
-      // Simulated restart: a fresh composition over the same database.
+      // Simulated restart: a fresh composition over the same database. The
+      // resumed run infers through the Pi engine, so the second composition
+      // scripts its model the same way the first one does.
       const services2 = createCoreHostServices({
         driver: harness.driver,
         secretChannel: createFakeSecretChannel(),
+        modelRuntime: await buildProviderRuntime(new FakeProvider({ responseFor: () => FAKE_REPLY })),
         providerFactory: () => new FakeProvider({ responseFor: () => FAKE_REPLY }),
       });
       try {

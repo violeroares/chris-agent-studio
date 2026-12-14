@@ -1,6 +1,6 @@
 export { PathGuard, PathDeniedError, assertSafeSyntax, identityOf } from './path-guard';
 export type { PathGuardOptions, PathDeniedReason, ResolvedPath, ResolveOptions } from './path-guard';
-export { createFileTools, createListTool, createReadTool, createSearchTool, createWriteTool, createEditTool } from './fs-tools';
+export { atomicWrite,createFileTools, createListTool, createReadTool, createSearchTool, createWriteTool, createEditTool } from './fs-tools';
 export type { FileToolsOptions } from './fs-tools';
 export { createTerminalTool, childEnvironment, DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS } from './terminal-tool';
 export type { TerminalToolOptions } from './terminal-tool';

@@ -1,6 +1,8 @@
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { resolveProfileDirectory } from './profile';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { preparePiProfile, resolveProfileDirectory } from './profile';
 
 const appData = resolve('/users/someone/AppData/Roaming');
 const installed = join(appData, 'Chris Agent Studio');
@@ -36,4 +38,22 @@ describe('resolveProfileDirectory', () => {
     expect(resolveProfileDirectory({ ...base, isPackaged: true, switchValue: temporary })).toBe(temporary);
     expect(resolveProfileDirectory({ ...base, isPackaged: true, envValue: temporary })).toBe(installed);
   });
+});
+
+it('refuses existing databases without modifying them and reopens a clean Pi profile', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cas-profile-'));
+  try {
+    const db = join(dir, 'studio.db');
+    writeFileSync(db, 'legacy');
+    expect(preparePiProfile(dir, false)).toBe(false);
+    expect(readFileSync(db, 'utf8')).toBe('legacy');
+    expect(existsSync(join(dir, 'cas-session-format'))).toBe(false);
+    const clean = join(dir, 'new');
+    expect(preparePiProfile(clean, false)).toBe(true);
+    writeFileSync(join(clean, 'studio.db'), 'new');
+    expect(preparePiProfile(clean, true)).toBe(false);
+    expect(preparePiProfile(clean, false)).toBe(true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

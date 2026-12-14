@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, readdir, lstat, open, rename, rm, stat } from 'node:fs/promises';
+import { link, mkdir, readdir, lstat, open, rename, rm, stat } from 'node:fs/promises';
 import * as nodePath from 'node:path';
 import { z } from 'zod';
 import {
@@ -370,7 +370,8 @@ export function createSearchTool(options: FileToolsOptions): ToolDefinition {
 
 // ----------------------------------------------- atomic replacement helper
 
-interface AtomicWriteInput {
+export interface AtomicWriteInput {
+  readonly assertCurrent?:()=>void;
   readonly guard: PathGuard;
   readonly resolved: ResolvedPath;
   readonly data: Buffer;
@@ -385,7 +386,7 @@ interface AtomicWriteInput {
  * only step that changes the destination, so a failure or cancellation before
  * it leaves the original untouched.
  */
-async function atomicWrite(input: AtomicWriteInput): Promise<string> {
+export async function atomicWrite(input: AtomicWriteInput): Promise<string> {
   const { guard, resolved, data, expectedExistingSha256, signal } = input;
   for (const directory of resolved.missingDirs) {
     // Created one level at a time: each parent was verified not to be a link.
@@ -430,7 +431,17 @@ async function atomicWrite(input: AtomicWriteInput): Promise<string> {
       const now = await stat(fresh.absolute, { bigint: true });
       if (identityOf(now) !== fresh.identity) throw new PathDeniedError('changed', 'the file was replaced while it was being written');
     }
-    await rename(temp, fresh.absolute);
+    if (fresh.exists && sha256Hex(await readWhole(guard,fresh))!==expectedExistingSha256)
+      throw new PathDeniedError('changed','The content changed before replacement');
+    input.assertCurrent?.();
+    if(signal.aborted) throw new DomainError('CANCELLED','Write cancelled');
+    if (fresh.exists) {
+      await rename(temp, fresh.absolute);
+    } else {
+      // A concurrent creator wins. Linking never replaces an existing name.
+      await link(temp, fresh.absolute);
+      await rm(temp, { force: true });
+    }
   } catch (error) {
     await rm(temp, { force: true });
     throw error;

@@ -3,9 +3,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { describe, expect, it } from 'vitest';
 import { DomainError } from '@cas/protocol';
 import type { ModelEvent, ModelRequest } from '@cas/protocol';
-import { OpenAICompatibleProvider } from './openai-compatible';
-import { OpenAIProvider } from './openai';
-import { AnthropicProvider } from './anthropic';
+import { OpenAICompatibleProvider } from './openai-compatible.fixture';
+import { OpenAIProvider } from './openai.fixture';
+import { AnthropicProvider } from './anthropic.fixture';
 import { MAX_SSE_FRAME_CHARS } from './sse';
 
 /**

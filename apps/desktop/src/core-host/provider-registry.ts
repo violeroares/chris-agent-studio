@@ -52,7 +52,8 @@ export interface ProviderFactoryOptions {
  * Test seam (R1-D14): apps/desktop injects FakeProvider-backed factories in
  * integration tests. Production uses OpenAICompatibleProvider + nodeFetch.
  */
-export type ProviderFactory = (options: ProviderFactoryOptions) => ModelProvider;
+type CatalogProvider=Omit<ModelProvider,'stream'>;
+export type ProviderFactory = (options: ProviderFactoryOptions) => CatalogProvider;
 
 export interface ProviderRegistryDeps {
   readonly providers: ProviderRepository;
@@ -64,7 +65,7 @@ export interface ProviderRegistryDeps {
 
 export interface ProviderRegistry extends ProviderRegistryPort {
   /** Builds the configured adapter for a provider (discovery, health probe). */
-  adapter(providerId: string): Promise<ModelProvider>;
+  adapter(providerId: string): Promise<CatalogProvider>;
   invalidate(providerId: string): void;
   /** Connectivity probe for the Settings UI ("Probar conexión"). */
   healthCheck(providerId: string, signal: AbortSignal): Promise<HealthResult>;
@@ -79,7 +80,7 @@ interface CacheEntry {
 /** Kinds wired in this build (block 2b); ollama/llamacpp arrive in a later stage. */
 const IMPLEMENTED_KINDS: readonly ProviderKind[] = ['openai-compatible', 'anthropic', 'openai'];
 
-function defaultProviderFactory(options: ProviderFactoryOptions): ModelProvider {
+function defaultProviderFactory(options: ProviderFactoryOptions): CatalogProvider {
   const shared = {
     timeouts: providerTimeouts(options.location, options.responseTimeoutSeconds),
     baseUrl: options.baseUrl,
@@ -232,7 +233,7 @@ export function createProviderRegistry(deps: ProviderRegistryDeps): ProviderRegi
     }
   }
 
-  function buildProvider(provider: ProviderDTO, apiKey: string | undefined): ModelProvider {
+  function buildProvider(provider: ProviderDTO, apiKey: string | undefined): CatalogProvider {
     if (!IMPLEMENTED_KINDS.includes(provider.kind)) {
       // Honest failure, never a simulated provider: the kind is not wired yet.
       throw new DomainError('INVALID_REQUEST', `provider kind "${provider.kind}" is not implemented yet`);
@@ -310,7 +311,7 @@ export function createProviderRegistry(deps: ProviderRegistryDeps): ProviderRegi
     return resolved;
   }
 
-  async function adapter(providerId: string): Promise<ModelProvider> {
+  async function adapter(providerId: string): Promise<CatalogProvider> {
     const provider = deps.providers.get(providerId);
     if (provider === null) {
       throw new DomainError('VALIDATION', `provider "${providerId}" not found`);

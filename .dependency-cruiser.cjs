@@ -17,6 +17,7 @@
 const INTERNAL_PACKAGES = [
   'protocol',
   'core',
+  'pi-engine',
   'providers',
   'engines',
   'persistence',
@@ -37,7 +38,7 @@ const internalExcept = (exceptList) => {
 };
 
 /** One rule per feature package: depends only on @cas/protocol internally. */
-const featureOnlyProtocolRules = ['providers', 'engines', 'persistence', 'tools', 'ui'].map((pkg) => ({
+const featureOnlyProtocolRules = ['providers', 'engines', 'persistence', 'tools', 'ui', 'pi-engine'].map((pkg) => ({
   name: `${pkg}-depends-only-on-protocol`,
   comment: `@cas/${pkg} depends only on @cas/protocol among internal packages.`,
   severity: 'error',

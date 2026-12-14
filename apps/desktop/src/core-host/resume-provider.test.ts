@@ -5,10 +5,20 @@ import { runCleanups, say, setup, tempDir, useTool } from './tools-test-harness'
 /** E2: what continuing a paused run does with the provider, and what a closed run leaves behind. */
 afterEach(runCleanups);
 
-const down = (): (ModelEvent | Error)[] => [new DomainError('CONNECTIVITY', 'down', { retryable: true })];
+// Pi's native auto-retry classifies a failure by its message (the old engine
+// classified by code): a transient provider failure reads like this, and the
+// harness's fast retry seam keeps the backoff out of the test's way.
+const down = (): (ModelEvent | Error)[] => [new DomainError('CONNECTIVITY', 'connection refused', { retryable: true })];
+const fastRetry = { baseDelayMs: 1 };
 
 async function paused() {
-  const ctx = await setup({ script: [down, down, down, down] });
+  // The chosen model must exist as a discovered row: the run resolves it and
+  // the engine registers it like any other model.
+  const ctx = await setup({
+    script: [down, down, down, down],
+    retry: fastRetry,
+    extraModels: [{ id: 'other-model', displayName: 'other', contextWindow: null, maxOutputTokens: null, capabilities: [], source: 'provider_api' }],
+  });
   const { thread } = await ctx.project(tempDir(), 'write');
   const run = await ctx.runUntilSettled(thread.id, 'go');
   expect(run.status).toBe('interrupted');
@@ -44,7 +54,7 @@ describe('resuming with another model', () => {
 
 describe('a closed run', () => {
   it('leaves no operation in progress and no approval waiting', async () => {
-    const ctx = await setup({ script: [() => useTool('c1', 'terminal__run', { command: 'Set-Content x y' }), () => say('done')] });
+    const ctx = await setup({ script: [() => useTool('c1', 'powershell', { command: 'Set-Content x y' }), () => say('done')] });
     const { thread } = await ctx.project(tempDir(), 'write');
     const asked = new Promise<void>((resolve) => ctx.services.bus.on('approval.requested', () => resolve()));
     const { runId } = await ctx.call<{ runId: string }>('chat.send', { threadId: thread.id, text: 'go', modelRef: ctx.modelRef });

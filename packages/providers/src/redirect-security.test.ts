@@ -2,7 +2,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { nodeFetch, type ProviderFetch, type ProviderFetchInit } from './http';
-import { OpenAICompatibleProvider } from './openai-compatible';
+import { OpenAICompatibleProvider } from './openai-compatible.fixture';
 
 /**
  * R1-UX.1 audit P1: "Probar con claves ficticias que una redirección entre

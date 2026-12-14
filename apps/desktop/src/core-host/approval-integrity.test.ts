@@ -9,7 +9,7 @@ const COMMAND = `Set-Content out.txt "${'x'.repeat(4_700)}"`;
 
 describe('approval of a long command', () => {
   it('shows the whole command, can be decided and leaves nothing pending', async () => {
-    const ctx = await setup({ script: [() => useTool('c1', 'terminal__run', { command: COMMAND }), () => say('done')] });
+    const ctx = await setup({ script: [() => useTool('c1', 'bash', { command: COMMAND }), () => say('done')] });
     const { thread } = await ctx.project(tempDir(), 'write');
     const asked = ctx.answerApprovals('deny');
     const run = await ctx.runUntilSettled(thread.id, 'go');
