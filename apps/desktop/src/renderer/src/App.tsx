@@ -164,6 +164,7 @@ export function App() {
   const [langPref, setLangPref] = useState<LangPreference>('auto');
   const [mode, setMode] = useState<Mode>('chat');
   const [route, setRoute] = useState<Route>('inicio');
+  const [openProjectId, setOpenProjectId] = useState<string | null>(null);
   // In-app navigation history (NAVEGACION.md §7): back/forward buttons,
   // Alt+←/Alt+→ and the conversation title menu at the minimum header level.
   const [navHistory, setNavHistory] = useState<NavHistory>(() =>
@@ -1067,6 +1068,13 @@ export function App() {
   );
 
   const [codeTabRequest, setCodeTabRequest] = useState<{ tab: RpCodeTabId; nonce: number } | null>(null);
+  // In a project the top «Context and usage» button opens the project's own usage
+  // panel (which replaces the threads/context rail) instead of the global right panel.
+  const [projectUsageNonce, setProjectUsageNonce] = useState(0);
+  const openProjectUsage = useCallback(() => {
+    closeRp();
+    setProjectUsageNonce((current) => current + 1);
+  }, [closeRp]);
 
   /** Opens the right panel on the mode content, optionally on a given Code tab. */
   const openWorkspacePanel = useCallback(
@@ -1092,6 +1100,7 @@ export function App() {
     (next: Route): void => {
       advanceDraft();
       setRoute(next);
+      if (next === 'projects') setOpenProjectId(null);
       setProjectRequest(null);
       setAgentDraftNonce(0);
       setConversationDialog(null);
@@ -1126,9 +1135,16 @@ export function App() {
       navigate('projects');
       searchRequestSeq.current += 1;
       setProjectRequest({ id: projectId, nonce: searchRequestSeq.current });
+      setOpenProjectId(projectId);
+      setNavHistory((current) => pushHistory(current, { route: 'projects', threadId: null, projectId }));
     },
     [navigate],
   );
+  // The catalog reports the open project so it becomes part of the history.
+  const onOpenProjectChange = useCallback((id: string | null): void => {
+    setOpenProjectId(id);
+    setNavHistory((current) => pushHistory(current, { route: 'projects', threadId: null, projectId: id }));
+  }, []);
 
   // ---- Navigation history (V2.4 B.2): apply an entry to the live state ----
   // Mirrors the prototype `restore()`: route and conversation identity come
@@ -1138,6 +1154,7 @@ export function App() {
       advanceDraft();
       setRoute(entry.route);
       setActiveThreadId(entry.threadId);
+      setOpenProjectId(entry.projectId ?? null);
       setConversationDialog(null);
       if (entry.threadId !== null) {
         const thread = allThreads?.find((candidate) => candidate.id === entry.threadId);
@@ -1671,7 +1688,7 @@ export function App() {
             contextPanelOpen={rpVisible}
             contextPanelAtEdge={rpVisible && !rpFullscreen}
             onToggleBottomPanel={toggleBp}
-            onToggleContextPanel={toggleRp}
+            onToggleContextPanel={route === 'projects' ? openProjectUsage : toggleRp}
           />
           <div
             ref={workspaceRef}
@@ -1724,8 +1741,11 @@ export function App() {
                   <ProjectedPage
                     key={`${route}-${projectRequest?.nonce ?? 0}-${agentDraftNonce}`}
                     initialProjectId={projectRequest?.id}
+                    openProjectId={openProjectId}
+                    onOpenProjectChange={onOpenProjectChange}
                     startNewAgent={agentDraftNonce > 0}
                     route={route}
+                    openUsageNonce={projectUsageNonce}
                     openProviders={openProvidersSettings}
                     openSearch={openSearchModal}
                     client={client}

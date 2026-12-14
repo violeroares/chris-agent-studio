@@ -85,7 +85,7 @@ test('the V2.2 shell renders and the bridge reaches ready', async () => {
 });
 
 test('core host answers app.info through the full bridge', async () => {
-  await expect(page.getByTestId('status')).toContainText('Chris Agent Studio v0.0.11');
+  await expect(page.getByTestId('status')).toContainText('Chris Agent Studio v0.0.12');
   await expect(page.getByTestId('status')).toContainText('protocol 1');
 });
 

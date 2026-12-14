@@ -2,6 +2,16 @@
 
 Versiones de la aplicación de escritorio (`apps/desktop/package.json`). Los paquetes internos del monorepo no se publican y no se versionan con ella.
 
+## 0.0.12 — proyectos, navegación y encabezado
+
+Instalador de Windows x64 por usuario y sin firma. Sin migraciones ni cambios de perfil: actualiza sobre 0.0.11 conservando proyectos, conversaciones, proveedores y configuración. Desarrollado por CAS con Qwen local; verificación y publicación por Claude.
+
+- **Proyectos:** nuevo catálogo y vista de proyecto, con hilos agrupados por estado, panel de contexto y uso, y alineación del encabezado.
+- **Navegación:** el proyecto abierto forma parte del historial de atrás y adelante.
+- **Encabezado en ventanas angostas:** el selector Chat/Work/Code pasa a un menú desplegable.
+- **Cola de mensajes:** «Enviar ahora» envía el mensaje aunque la ejecución en curso no termine como completada.
+- **Iconos:** nuevo icono de ajustes (engranaje).
+
 ## 0.0.11 — proyectos y experiencia de conversación
 
 - Reorganiza Proyectos con catálogo, conversación, hilos, contexto y artefactos. La configuración del proyecto reúne las opciones existentes y la administración de carpetas locales.

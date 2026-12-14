@@ -60,7 +60,7 @@ Aplicación Windows Desktop (Electron + React + Vite + TypeScript + Node + SQLit
 
 - Fuente única: `docs/diseno/recursos-graficos/` (`manifest.json` + SVG oficiales, Icon System 1.0.0). Prohibido redibujar o sustituir recursos oficiales y no empaquetar catálogos, históricos ni alternativas.
 - La app nunca lee `docs/` en runtime ni en build: `pnpm graphics:generate` (`tools/scripts/generate-graphics.mjs`) genera `apps/desktop/src/renderer/src/components/{icons,illustrations}.generated.ts` (con Prettier aplicado) y copia el `.ico` oficial a `apps/desktop/build/icon.ico`. Los generados se versionan y nunca se editan a mano; tras tocar recursos: regenerar y `pnpm graphics:check` (integrado en `pnpm check`).
-- Iconos: solo nombres vigentes del tipo `IconName` (101). Los alias obsoletos (`memory`, `puzzle`, `work`) y el reservado (`inbox`) no se usan ni se envían. Un nombre desconocido lanza en desarrollo/pruebas; en producción se registra el error y se pinta un `<svg>` vacío con `data-icon-missing` — sin fallback silencioso.
+- Iconos: solo nombres vigentes del tipo `IconName` (102). Los alias obsoletos (`memory`, `puzzle`, `work`) y el reservado (`inbox`) no se usan ni se envían. Un nombre desconocido lanza en desarrollo/pruebas; en producción se registra el error y se pinta un `<svg>` vacío con `data-icon-missing` — sin fallback silencioso.
 - Identidad Windows: `app.setAppUserModelId('dev.chrisagentstudio.desktop')` en main; icono de ventana solo en desarrollo (`build/icon.ico`); `electron-builder.yml` usa `buildResources`/`win.icon`/`nsis.*Icon` con el `.ico` oficial. `verify-packaged.mjs` exige que el asar excluya `docs/` y recursos gráficos.
 
 ## Entorno y comandos

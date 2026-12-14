@@ -247,11 +247,6 @@ export function TopBar({
   const modeEntries = useMemo<MenuEntry[]>(
     () => [
       { kind: 'header', id: 'mode-head', label: t('mode') },
-      ...(!hasConversation ? [
-        { id: 'mode-back', label: t('back'), icon: 'chevL' as const, disabled: !canBack, onSelect: onBack },
-        { id: 'mode-forward', label: t('forward'), icon: 'chevR' as const, disabled: !canForward, onSelect: onForward },
-        { kind: 'divider' as const, id: 'mode-nav-divider' },
-      ] : []),
       ...MODES.map((item, index) => ({
         kind: 'item' as const,
         id: `mode-${item.value}`,

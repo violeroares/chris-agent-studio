@@ -509,6 +509,9 @@ export function ChatView({
   const sendPending = useRef(false);
   const runIdRef = useRef<string | null>(null);
   const released = useRef(false);
+  // "Send now" was requested: the queued message must follow even if the live
+  // run does not settle with a `completed` status (e.g. it yields at a boundary).
+  const sendNowRequested = useRef(false);
   const terminalRunId = useRef<string | null>(null);
   // Guards message ordering (R1-UX1-D9): only the latest issued load may
   // write `messages`, so a terminal-event refresh racing the mount fetch
@@ -1045,6 +1048,9 @@ export function ChatView({
     }
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
+    // Visual only: once the text outgrows the single compact line, the shell
+    // docks the controls to the bottom row instead of centring them.
+    shellRef.current?.classList.toggle('cmp-tall', el.scrollHeight > 44);
   }, [draft, hasMessages]);
 
   const { items: queuedMessages, add: enqueue, remove: dequeue, prioritize } = useMessageQueue(thread?.id ?? null);
@@ -1301,11 +1307,14 @@ export function ChatView({
     }
   }, [client, phase, selected, draft, onCreateThread, reloadMessages, t, unconfirmedRun, enqueue, dequeue, threadProject, yieldRun, staged, attachBusy, reasoningChoice]);
 
-  // Only a run that finished well releases the next message: after a stop, a pause, a failure
-  // or a restart the queue stays until the person sends it.
+  // The next message is released when the live run settles to idle after a well-finished run
+  // (`released`) or after an explicit "send now" that yielded the run (`sendNowRequested`).
+  // After a stop, a pause, a failure or a restart the queue stays until the person sends it.
   useEffect(() => {
-    if (!released.current || phase !== 'idle') return;
+    if (phase !== 'idle') return;
+    if (!released.current && !sendNowRequested.current) return;
     released.current = false;
+    sendNowRequested.current = false;
     const next = queuedMessages[0];
     if (next !== undefined && next.projectId === threadProject) void Promise.resolve().then(() => send(next));
   }, [phase, queuedMessages, send, threadProject]);
@@ -1318,6 +1327,8 @@ export function ChatView({
     if (runId === null || (phase !== 'streaming' && phase !== 'sending')) {
       return;
     }
+    // A cancel leaves the queue in place: drop any pending "send now" request.
+    sendNowRequested.current = false;
     setPhase('cancelling');
     try {
       const result = runCancelResultSchema.parse(await client.request(RUN_CANCEL_METHOD, { runId }));
@@ -2243,6 +2254,9 @@ export function ChatView({
             onSend={(item) => {
               if (phase !== 'streaming') return void send(item);
               prioritize(item.id);
+              // The request waits for Pi's next safe point: the live run yields
+              // and the message follows; the queue stays visible until it is sent.
+              sendNowRequested.current = true;
               yieldRun();
             }}
             onEdit={(item) => {

@@ -404,6 +404,26 @@
    "size": "13 · 15 · 16 · 18 · 20 · 24 · 32 px (mínimo 13)"
   },
   {
+   "name": "gear",
+   "cats": [
+    "nav",
+    "config"
+   ],
+   "purpose": "Configuración y ajustes (engranaje)",
+   "cls": "S",
+   "status": "vigente",
+   "version": "1.0.0",
+   "cambio": "nuevo",
+   "adop": "al-dia",
+   "file": "recursos-graficos/icons/gear.svg",
+   "rev": "U",
+   "revlab": "Nuevo: engranaje de ajustes",
+   "note": "Engranaje estándar para configuración (referencia Claude Desktop).",
+   "ronda": 0,
+   "origin": "Ajustes visuales de encabezado/menús",
+   "location": "recursos-graficos/icons/gear.svg"
+  },
+  {
    "name": "sliders",
    "cats": [
     "nav",

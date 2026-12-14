@@ -31,11 +31,15 @@ export interface ProjectedPageProps {
   readonly onOpenThread?: (threadId: string) => void;
   /** Project to show when the projects page opens. */
   readonly initialProjectId?: string | undefined;
+  readonly openProjectId?: string | null | undefined;
+  readonly onOpenProjectChange?: ((id: string | null) => void) | undefined;
   readonly onOpenPermissions?: (projectId: string) => void;
   /** Start a new conversation with this text already written. */
   readonly onCreate?: (draft: string) => void;
   /** Open the agent creation dialog on arrival (global search action). */
   readonly startNewAgent?: boolean | undefined;
+  /** Increments to open the project's «Context and usage» panel from the top bar. */
+  readonly openUsageNonce?: number | undefined;
   readonly onNewConversation?: (projectId: string) => void;
   readonly renderProjectChat?: ProjectChatRenderer | undefined;
 }
@@ -55,7 +59,10 @@ export function ProjectedPage({
   modelRef = null,
   onOpenThread = noop,
   initialProjectId,
+  openProjectId,
+  onOpenProjectChange,
   startNewAgent = false,
+  openUsageNonce = 0,
   onNewConversation = noop,
   renderProjectChat,
   onOpenPermissions = noop,
@@ -65,7 +72,7 @@ export function ProjectedPage({
     switch (route) {
       case 'projects':
         return (
-          <ProjectsPage initialProjectId={initialProjectId} client={client} navigate={navigate} onOpenThread={onOpenThread} onNewConversation={onNewConversation} onOpenPermissions={onOpenPermissions} modelRef={modelRef} renderProjectChat={renderProjectChat} />
+          <ProjectsPage initialProjectId={initialProjectId} openProjectId={openProjectId} onOpenProjectChange={onOpenProjectChange} client={client} navigate={navigate} onOpenThread={onOpenThread} onNewConversation={onNewConversation} onOpenPermissions={onOpenPermissions} modelRef={modelRef} renderProjectChat={renderProjectChat} openUsageNonce={openUsageNonce} />
         );
       case 'artifacts':
         return <ArtifactsPage client={client as WorkspaceClient | null} openSearch={openSearch} onOpenThread={onOpenThread} onCreate={onCreate} />;

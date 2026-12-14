@@ -61,8 +61,8 @@ const reservedIcons = manifest.iconos.filter((entry) => entry.status !== 'vigent
 
 describe('generate-graphics parity (HANDOFF-ICON-SYSTEM §5)', () => {
   it('generates every vigente icon with markup identical to its SVG', () => {
-    expect(vigenteIcons).toHaveLength(101);
-    expect(ICON_NAMES).toHaveLength(101);
+    expect(vigenteIcons).toHaveLength(102);
+    expect(ICON_NAMES).toHaveLength(102);
     for (const entry of vigenteIcons) {
       expect(ICON_PATHS[entry.name]).toBe(innerOf(readSvg(entry.file)));
     }
