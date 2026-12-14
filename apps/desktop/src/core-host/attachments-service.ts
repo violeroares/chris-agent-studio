@@ -347,7 +347,8 @@ export function createAttachmentService(deps: AttachmentServiceDeps): Attachment
     [ATTACHMENTS_IMAGE_METHOD]: async (params) => {
       const parsed = attachmentsImageDataParamsSchema.parse(params ?? {});
       const item = repo.get(parsed.id);
-      if (item === null || item.status !== 'ready' || !IMAGE_MIME.has(item.mimeType)) {
+      // Pending (staged, not sent yet) attachments must also preview in the composer.
+      if (item === null || !IMAGE_MIME.has(item.mimeType) || (item.status !== 'ready' && item.status !== 'pending')) {
         return { dataUrl: null };
       }
       const bytes = await blobs.get(item.sha256);

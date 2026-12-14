@@ -33,6 +33,8 @@ function useImageDataUrls(client: ChatClient | null, ids: readonly string[]): Re
     for (const id of key === '' ? [] : key.split(',')) {
       if (inflight.current.has(id)) continue;
       inflight.current.add(id);
+      // `attachments.image` now also serves pending (staged) attachments, so the
+      // composer preview shows the real image before sending.
       void client
         .request(ATTACHMENTS_IMAGE_METHOD, { id })
         .then((result) => {
@@ -78,7 +80,7 @@ export function AttachmentChips({
         const dataUrl = image && record !== null ? urls[record.id] : undefined;
         const openable = image && dataUrl !== undefined && dataUrl !== null && onOpenImage !== undefined;
         return (
-          <span className="file-chip" data-testid={`cmp-att-${item.key}`} key={item.key}>
+          <span className={image ? 'file-chip file-chip-img' : 'file-chip'} data-testid={`cmp-att-${item.key}`} key={item.key}>
             {image && record !== null ? (
               openable ? (
                 <button

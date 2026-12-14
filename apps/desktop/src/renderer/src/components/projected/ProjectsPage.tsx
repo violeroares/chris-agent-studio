@@ -579,17 +579,28 @@ function ProjectWorkspace({
   );
   const refreshThreads = threads.reload;
   const refreshArtifacts = artifacts.reload;
+  const refreshRuns = runs.reload;
   useEffect(() => {
     const events = client as WorkspaceClient & {
       onEvent?: (event: string, handler: () => void) => () => void;
     };
     const offThread = events.onEvent?.('thread.updated', refreshThreads);
     const offRun = events.onEvent?.('run.completed', refreshArtifacts);
+    // Keep the thread groups' states and counters in real time: any run state
+    // change re-reads the runs so a working thread is not shown as inactive.
+    const offRunState = events.onEvent?.('run.state', refreshRuns);
+    const offRunCreated = events.onEvent?.('run.created', refreshRuns);
+    const offRunDone = events.onEvent?.('run.completed', refreshRuns);
+    const offRunFailed = events.onEvent?.('run.failed', refreshRuns);
     return () => {
       offThread?.();
       offRun?.();
+      offRunState?.();
+      offRunCreated?.();
+      offRunDone?.();
+      offRunFailed?.();
     };
-  }, [client, refreshThreads, refreshArtifacts]);
+  }, [client, refreshThreads, refreshArtifacts, refreshRuns]);
   const own = (threads.data?.threads ?? []).filter((thread) => thread.projectId === project.id);
   const results = (artifacts.data?.artifacts ?? [])
     .filter((item) => item.projectId === project.id)
@@ -721,16 +732,6 @@ function ProjectWorkspace({
                   }}
                 >
                   <Icon name="plus" size="sm" />
-                </button>
-                <div className="grow" />
-                <button
-                  type="button"
-                  className="ib sm"
-                  aria-label={t('contextPanel')}
-                  title={t('contextPanel')}
-                  onClick={() => setRightPanel(null)}
-                >
-                  <Icon name="panelR" size="sm" />
                 </button>
               </div>
               {railTab === 'threads' ? (

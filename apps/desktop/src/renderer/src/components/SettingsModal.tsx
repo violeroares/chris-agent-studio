@@ -362,6 +362,8 @@ interface SettingsModalProps {
   readonly onOpenDiagnostics?: () => void;
   readonly initialProviderId?: string | undefined;
   readonly initialCategory?: SettingsCategoryId | undefined;
+  /** Installed CAS version from real app metadata (APP_INFO); null/undefined hides it. */
+  readonly appVersion?: string | null;
 }
 
 /**
@@ -408,6 +410,7 @@ export function SettingsModal({
   onLanguage,
   onNavigate,
   onOpenDiagnostics,
+  appVersion,
 }: SettingsModalProps) {
   const { t } = useTranslation();
   const categories = SETTINGS_CATEGORIES;
@@ -517,6 +520,11 @@ export function SettingsModal({
             <h2 className="set-title serif" id="settings-title">
               {t('settings')}
             </h2>
+            {appVersion !== undefined && appVersion !== null && appVersion !== '' && (
+              <span className="set-version" data-testid="settings-version">
+                CAS {appVersion}
+              </span>
+            )}
             <button
               type="button"
               className="ib sm set-close"

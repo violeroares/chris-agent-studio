@@ -1,5 +1,5 @@
 import { ARTIFACTS_SAVE_METHOD } from '@cas/protocol';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactElement } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   effortLevels,
@@ -297,6 +297,7 @@ function ReasoningFold({
     <div className={`rsn${open ? ' open' : ''}`}>
       <button
         type="button"
+        className={live ? ' live' : undefined}
         aria-expanded={open}
         aria-controls={regionId}
         onClick={() => setOpen((current) => !current)}
@@ -341,28 +342,49 @@ function TimelineBody({
     ...plans.map((plan) => ({ id: plan.id, offset: plan.anchor.textOffset })),
     ...(boundaries ?? []).map((boundary, index) => ({ id: 'part-' + index, offset: boundary.textOffset, at: boundary.at, afterCallId: boundary.afterCallId })),
   ];
+  const boundaryList = boundaries ?? [];
+  const reasoningSlice = (id: string): string | null => {
+    const index = Number(id.slice(5));
+    const boundary = boundaryList[index];
+    if (boundary?.part !== 'reasoning' || !reasoning) return null;
+    const next = boundaryList.slice(index + 1).find((item) => item.part === 'reasoning');
+    return reasoning.slice(boundary.offset, next?.offset);
+  };
   const renderMark = (id: string) => {
     const plan = plans.find((item) => item.id === id);
     if (plan) return <PlanCard key={id} plan={plan} facts={facts} />;
+    const slice = reasoningSlice(id);
+    if (slice === null) return null;
     const index = Number(id.slice(5));
-    const boundary = boundaries?.[index];
-    if (boundary?.part !== 'reasoning' || !reasoning) return null;
-    const next = boundaries?.slice(index + 1).find((item) => item.part === 'reasoning');
-    return <ReasoningFold key={id} text={reasoning.slice(boundary.offset, next?.offset)} live={thinking && index === boundaries!.length - 1} />;
+    return <ReasoningFold key={id} text={slice} live={thinking && index === boundaryList.length - 1} />;
   };
-  return (
-    <>
-      {timeline(text, calls, marks).map((segment) =>
-        segment.kind === 'text' ? (
-          <MarkdownBody key={`text-${segment.from}`} text={segment.text} />
-        ) : segment.kind === 'mark' ? (
-          renderMark(segment.id)
-        ) : (
-          <ToolCallGroup key={`calls-${segment.calls[0]!.id}`} calls={segment.calls} />
-        ),
-      )}
-    </>
-  );
+  // Consecutive reasoning blocks are grouped into a single fold so a long run does not
+  // repeat one line per block; the content stays fully expandable and in order.
+  const segments = timeline(text, calls, marks);
+  const drawn: ReactNode[] = [];
+  for (let index = 0; index < segments.length; ) {
+    const segment = segments[index]!;
+    const firstReasoningId = segment.kind === 'mark' && reasoningSlice(segment.id) !== null ? segment.id : null;
+    if (firstReasoningId !== null) {
+      let combined = '';
+      let live = false;
+      let cursor = index;
+      while (cursor < segments.length && segments[cursor]!.kind === 'mark' && reasoningSlice((segments[cursor] as { id: string }).id) !== null) {
+        const id = (segments[cursor] as { id: string }).id;
+        combined += reasoningSlice(id) ?? '';
+        live = thinking === true && Number(id.slice(5)) === boundaryList.length - 1;
+        cursor += 1;
+      }
+      drawn.push(<ReasoningFold key={`rsn-${firstReasoningId}`} text={combined} live={live} />);
+      index = cursor;
+    } else {
+      if (segment.kind === 'text') drawn.push(<MarkdownBody key={`text-${segment.from}`} text={segment.text} />);
+      else if (segment.kind === 'mark') drawn.push(renderMark(segment.id));
+      else drawn.push(<ToolCallGroup key={`calls-${segment.calls[0]!.id}`} calls={segment.calls} />);
+      index += 1;
+    }
+  }
+  return <>{drawn}</>;
 }
 
 /**
@@ -399,21 +421,21 @@ function UserText({
   const long = text.length > 700 || text.split('\n').length > 10;
   const hasText = text !== '';
   return (
-    <div className="bubble">
+    <>
       {attachments !== undefined && attachments.length > 0 && (
         <MessageAttachments client={client ?? null} attachments={attachments} onOpenImage={onOpenImage} />
       )}
       {hasText && (
-        <>
+        <div className="bubble">
           <div className={long && !open ? 'bubble-clamp' : undefined}>{text}</div>
           {long && (
             <button type="button" className="bubble-more" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
               {t(open ? 'conv_showLess' : 'conv_showMore')}
             </button>
           )}
-        </>
+        </div>
       )}
-    </div>
+    </>
   );
 }
 
@@ -1997,14 +2019,12 @@ export function ChatView({
               >
                 {!stream.boundaries?.length && stream.reasoning !== '' && <ReasoningFold text={stream.reasoning} live={reasoningNow} />}
                 <TimelineBody text={stream.text} reasoning={stream.reasoning} boundaries={stream.boundaries} thinking={reasoningNow && !liveCalls.some((call) => call.status === 'running' || call.status === 'pending_approval')} calls={liveCalls} plans={livePlans} facts={facts} />
-                {tailPlans.length === 0 && activityLine}
               </article>
             )}
             {/* One element whether a run is going or not: the plan in force is never drawn anew. */}
             {tailPlans.map((plan) => (
               <PlanCard key={plan.id} plan={plan} facts={facts} />
             ))}
-            {tailPlans.length > 0 && activityLine !== null && <div className="run-tail">{activityLine}</div>}
             {/* UX-05: a plan that ended complete steps out of the way; its data
                 stays, and this discreet option brings its card back. */}
             {endedHidden.length > 0 && (
@@ -2100,6 +2120,8 @@ export function ChatView({
 
       <div className="composer-dock">
         <div className="dock-col">
+          {/* Single activity indicator, pinned above the composer for the whole run. */}
+          {activityLine !== null && <div className="run-dock">{activityLine}</div>}
           {suggestions.length > 0 && (
             <div className="suggestions" role="group" aria-label={t('suggestionsLabel')} data-testid="suggestions">
               {suggestions.map((suggestion) => (
@@ -2275,6 +2297,16 @@ export function ChatView({
             // In a conversation: one line to write, and the choices underneath (E8).
             <>
               <div className="cmp compact" data-testid="chat-composer" ref={shellRef}>
+            <AttachmentChips client={client} items={staged} onRemove={removeStaged} onOpenImage={(item) => setLightbox(item)} />
+            {attachError !== null && (
+              <p className="cmp-atts-error" role="alert" data-testid="cmp-atts-error">
+                <Icon name="alert" size="xs" />
+                <span className="grow">{attachError}</span>
+                <button type="button" className="ib sm" aria-label={t('delete')} title={t('delete')} onClick={() => setAttachError(null)}>
+                  <Icon name="x" size="xs" />
+                </button>
+              </p>
+            )}
             <label className="sr" htmlFor="cmp-input">
               {t('message')}
             </label>
@@ -2353,16 +2385,6 @@ export function ChatView({
                 </button>
               )}
               </div>
-              <AttachmentChips client={client} items={staged} onRemove={removeStaged} onOpenImage={(item) => setLightbox(item)} />
-              {attachError !== null && (
-                <p className="cmp-atts-error" role="alert" data-testid="cmp-atts-error">
-                  <Icon name="alert" size="xs" />
-                  <span className="grow">{attachError}</span>
-                  <button type="button" className="ib sm" aria-label={t('delete')} title={t('delete')} onClick={() => setAttachError(null)}>
-                    <Icon name="x" size="xs" />
-                  </button>
-                </p>
-              )}
               <div className="cmp-under in-thread">
                 {pills}
               </div>
@@ -2370,6 +2392,16 @@ export function ChatView({
           ) : (
             <>
             <div className="cmp" data-testid="chat-composer" ref={shellRef}>
+            <AttachmentChips client={client} items={staged} onRemove={removeStaged} onOpenImage={(item) => setLightbox(item)} />
+            {attachError !== null && (
+              <p className="cmp-atts-error" role="alert" data-testid="cmp-atts-error">
+                <Icon name="alert" size="xs" />
+                <span className="grow">{attachError}</span>
+                <button type="button" className="ib sm" aria-label={t('delete')} title={t('delete')} onClick={() => setAttachError(null)}>
+                  <Icon name="x" size="xs" />
+                </button>
+              </p>
+            )}
             <label className="sr" htmlFor="cmp-input">
               {t('message')}
             </label>
@@ -2452,16 +2484,6 @@ export function ChatView({
               )}
               </div>
             </div>
-            <AttachmentChips client={client} items={staged} onRemove={removeStaged} onOpenImage={(item) => setLightbox(item)} />
-            {attachError !== null && (
-              <p className="cmp-atts-error" role="alert" data-testid="cmp-atts-error">
-                <Icon name="alert" size="xs" />
-                <span className="grow">{attachError}</span>
-                <button type="button" className="ib sm" aria-label={t('delete')} title={t('delete')} onClick={() => setAttachError(null)}>
-                  <Icon name="x" size="xs" />
-                </button>
-              </p>
-            )}
             <div className="cmp-under">
               {pills}
             </div>
