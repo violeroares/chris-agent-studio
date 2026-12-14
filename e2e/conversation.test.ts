@@ -113,7 +113,7 @@ interface RecordedRequest {
   path: string;
   body: {
     model?: string;
-    messages?: { role: string; content: string }[];
+    messages?: { role: string; content: string | { type: string; text: string }[] }[];
     stream?: boolean;
   } | null;
 }
@@ -184,9 +184,7 @@ function startFakeOpenAI(): Promise<FakeOpenAI> {
             'content-type': 'application/json',
             ...(state.failRetryAfter === null ? {} : { 'retry-after': state.failRetryAfter }),
           });
-          res.end(
-            JSON.stringify({ error: { message: state.failDetail, type: 'api_error' } }),
-          );
+          res.end(JSON.stringify({ error: { message: state.failDetail, type: 'api_error' } }));
           return;
         }
         res.writeHead(200, {
@@ -376,7 +374,13 @@ test.describe('R1 conversation flow (fake provider, isolated profile)', () => {
     expect(completion).toBeDefined();
     expect(
       completion?.body?.messages?.some(
-        (message) => message.role === 'user' && message.content === 'Primer mensaje de prueba',
+        (message) =>
+          message.role === 'user' &&
+          (message.content === 'Primer mensaje de prueba' ||
+            (Array.isArray(message.content) &&
+              message.content.length === 1 &&
+              message.content[0]?.type === 'text' &&
+              message.content[0].text === 'Primer mensaje de prueba')),
       ),
     ).toBe(true);
 
@@ -465,7 +469,12 @@ test.describe('R1 conversation flow (fake provider, isolated profile)', () => {
     // (The fake's log is shared across tests, so requests are identified by
     // their message content, not by the model.)
     const followUp = fake.state.requests.filter((entry) =>
-      entry.body?.messages?.some((message) => message.content === 'Segundo mensaje tras cancelar'),
+      entry.body?.messages?.some(
+        (message) =>
+          (typeof message.content === 'string'
+            ? message.content
+            : message.content.map((part) => part.text).join('')) === 'Segundo mensaje tras cancelar',
+      ),
     );
     expect(followUp).toHaveLength(1);
     const secondRoles = followUp[0]?.body?.messages?.map((message) => message.role) ?? [];
@@ -612,13 +621,24 @@ test.describe('R1 conversation flow (fake provider, isolated profile)', () => {
       fake.state.failDetail = '';
       fake.state.failRetryAfter = null;
     }
-    await expect(page.locator('.msg')).toHaveCount(2);
+    await expect
+      .poll(async () => {
+        const { runs } = (await callViaBridge(page, 'runs.list', { threadId })) as { runs: RunLike[] };
+        return runs.map((run) => run.status);
+      })
+      .toEqual(['completed']);
 
     fake.state.failStatus = 429;
     fake.state.failRetryAfter = '600';
     try {
       await typeAndSend('Mensaje que queda en pausa');
       await expect(page.getByTestId('chat-interrupted')).toContainText('pide esperar');
+      await expect
+        .poll(async () => {
+          const { runs } = (await callViaBridge(page, 'runs.list', { threadId })) as { runs: RunLike[] };
+          return runs.find((run) => run.status === 'interrupted');
+        })
+        .toMatchObject({ stopReason: 'provider_wait' });
     } finally {
       fake.state.failStatus = null;
       fake.state.failRetryAfter = null;
@@ -733,10 +753,7 @@ test.describe('R1 conversation flow (fake provider, isolated profile)', () => {
     await page.keyboard.press('Enter');
     await expect(modal).toHaveCount(0);
     await expect(page.getByTestId('chat')).toBeVisible();
-    await expect(page.getByTestId(`thread-${created.thread.id}`)).toHaveAttribute(
-      'aria-current',
-      'true',
-    );
+    await expect(page.getByTestId(`thread-${created.thread.id}`)).toHaveAttribute('aria-current', 'true');
 
     // Reopening shows the opened thread first (recents), Escape closes.
     await page.keyboard.press('Control+k');

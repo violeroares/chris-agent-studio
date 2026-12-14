@@ -13,7 +13,7 @@ import {
 } from '@cas/protocol';
 import type { SqlDriver } from './driver';
 import { withTransaction } from './transaction';
-import { cleanEvidenceSql, parseAccess, toIso } from './row-helpers';
+import { parseAccess, toIso } from './row-helpers';
 
 interface MemoryRow {
   readonly id: string;
@@ -166,20 +166,12 @@ export class MemoryRepository {
       .map(toDto);
   }
 
-  /**
-   * The same memories with what each derived one depends on. Without a record that is nothing only
-   * with evidence of it; otherwise it is unknown.
-   */
-  listForContext(filter: MemoryListFilter = {}): (MemoryDTO & { access: TranscriptAccess | null })[] {
-    return this.list(filter).map((memory) => {
-      if (memory.source === 'user') return { ...memory, access: { folderIds: [], toolGroups: [] } };
-      const row = this.driver.get<{ access_json: string | null; clean: number }>(
-        `SELECT m.access_json, (m.source_thread_id IS NOT NULL AND ${cleanEvidenceSql('m.source_thread_id', 'm.created_at', 'm.id')}) AS clean
-         FROM memories m WHERE m.id = ?`,
-        [memory.id],
-      );
-      const stored = parseAccess(row?.access_json ?? null);
-      return { ...memory, access: stored ?? (row?.clean === 1 ? { folderIds: [], toolGroups: [] } : null) };
+  /** An absent dependency record never authorizes agent-derived memory. */
+  listForContext(filter:MemoryListFilter={}):(MemoryDTO & {access:TranscriptAccess|null})[]{
+    return this.list({...filter,status:'active'}).map(memory=>{
+      if(memory.source==='user')return {...memory,access:{folderIds:[],toolGroups:[]}};
+      const row=this.driver.get<{access_json:string|null}>('SELECT access_json FROM memories WHERE id=?',[memory.id]);
+      return {...memory,access:parseAccess(row?.access_json??null)??null};
     });
   }
 

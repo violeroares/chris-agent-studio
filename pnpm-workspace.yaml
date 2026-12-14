@@ -28,3 +28,7 @@ allowBuilds:
   electron: true
   electron-winstaller: true
   esbuild: true
+  # Transitive of @earendil-works/pi-coding-agent (pi-mcp/pi-telemetry). Its
+  # postinstall (scripts/postinstall) only prints a version-scheme warning:
+  # no compilation, no download (verified 2026-12-13 against 7.6.6).
+  protobufjs: true

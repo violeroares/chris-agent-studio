@@ -15,7 +15,7 @@ import {
   type TranscriptAccess,
   type TranscriptScope,
 } from '@cas/protocol';
-import { mergeWithin, scopeAllows, withinOf } from '../context/history';
+import { mergeWithin, scopeAllows, withinOf } from '../context/access-scope';
 import { EMPTY_PLAN, applyEvent, orderedTasks, planOrigins, replay, type PlanData, type PlanTaskState } from './plan-model';
 
 /** A stored plan and what its events add up to. */

@@ -79,7 +79,11 @@ export class TranscriptRepository {
   constructor(private readonly driver: SqlDriver) {}
 
   /** Opens the transcript of a run and records the scope it starts in. */
-  start(run: { readonly runId: string; readonly projectId: string | null; readonly agentId: string | null }): void {
+  start(run: {
+    readonly runId: string;
+    readonly projectId: string | null;
+    readonly agentId: string | null;
+  }): void {
     this.driver.run('UPDATE runs SET project_id = ?, agent_id = ?, transcript_version = ? WHERE id = ?', [
       run.projectId,
       run.agentId,
@@ -89,18 +93,28 @@ export class TranscriptRepository {
   }
 
   runInfo(runId: string): RunTranscriptInfo | null {
-    const row = this.driver.get<{ project_id: string | null; agent_id: string | null; transcript_version: number | null; stop_reason: string | null }>(
-      'SELECT * FROM runs WHERE id = ?',
-      [runId],
-    );
+    const row = this.driver.get<{
+      project_id: string | null;
+      agent_id: string | null;
+      transcript_version: number | null;
+      stop_reason: string | null;
+    }>('SELECT * FROM runs WHERE id = ?', [runId]);
     return row === undefined
       ? null
-      : { projectId: row.project_id, agentId: row.agent_id, transcriptVersion: row.transcript_version, stopReason: row.stop_reason };
+      : {
+          projectId: row.project_id,
+          agentId: row.agent_id,
+          transcriptVersion: row.transcript_version,
+          stopReason: row.stop_reason,
+        };
   }
 
   /** Cumulative usage, saved with every model turn so it survives a shutdown. */
   setUsage(runId: string, usage: RunUsage): void {
-    this.driver.run('UPDATE runs SET usage_json = ? WHERE id = ?', [JSON.stringify(runUsageSchema.parse(usage)), runId]);
+    this.driver.run('UPDATE runs SET usage_json = ? WHERE id = ?', [
+      JSON.stringify(runUsageSchema.parse(usage)),
+      runId,
+    ]);
   }
 
   setStopReason(runId: string, reason: string | null): void {
@@ -109,7 +123,9 @@ export class TranscriptRepository {
 
   /** Appends at the end of the run. Nothing is written for a conversation that was deleted. */
   append(input: TranscriptAppendInput, now: number = Date.now()): number {
-    const content = JSON.stringify(transcriptContentSchema.parse({ schemaVersion: TRANSCRIPT_VERSION, parts: input.parts }));
+    const content = JSON.stringify(
+      transcriptContentSchema.parse({ schemaVersion: TRANSCRIPT_VERSION, parts: input.parts }),
+    );
     const toolCallId = input.toolCallId ?? null;
     this.driver.run(
       `INSERT INTO run_entries (id, run_id, thread_id, seq, kind, turn, content_json, tool_call_id, created_at)
@@ -139,7 +155,11 @@ export class TranscriptRepository {
    * Transcripts of the runs started by these messages; runs without entries are left out. With
    * `after`, only what each run added since.
    */
-  load(threadId: string, triggerMessageIds: readonly string[], after?: ReadonlyMap<string, number>): StoredRunTranscript[] {
+  load(
+    threadId: string,
+    triggerMessageIds: readonly string[],
+    after?: ReadonlyMap<string, number>,
+  ): StoredRunTranscript[] {
     const runs: StoredRunTranscript[] = [];
     for (let start = 0; start < triggerMessageIds.length; start += TRIGGERS_PER_QUERY) {
       const ids = triggerMessageIds.slice(start, start + TRIGGERS_PER_QUERY);
@@ -177,11 +197,19 @@ export class TranscriptRepository {
   }
 
   size(runId: string): number {
-    return this.driver.get<{ n: number }>('SELECT COALESCE(SUM(LENGTH(content_json)), 0) AS n FROM run_entries WHERE run_id = ?', [runId])?.n ?? 0;
+    return (
+      this.driver.get<{ n: number }>(
+        'SELECT COALESCE(SUM(LENGTH(content_json)), 0) AS n FROM run_entries WHERE run_id = ?',
+        [runId],
+      )?.n ?? 0
+    );
   }
 
   setAccess(toolCallId: string, access: TranscriptAccess): void {
-    this.driver.run('UPDATE tool_calls SET access_json = ? WHERE id = ?', [JSON.stringify(access), toolCallId]);
+    this.driver.run('UPDATE tool_calls SET access_json = ? WHERE id = ?', [
+      JSON.stringify(access),
+      toolCallId,
+    ]);
   }
 
   operations(threadId: string, toolNames: readonly string[]): StoredOperation[] {
@@ -223,6 +251,14 @@ export class TranscriptRepository {
       }));
   }
 
+  recordedAccess(runId: string, threadId: string): TranscriptAccess | null {
+    const row = this.driver.get<{ access_json: string | null }>(
+      'SELECT access_json FROM runs WHERE id=? AND thread_id=?',
+      [runId, threadId],
+    );
+    return row ? (parseAccess(row.access_json) ?? null) : null;
+  }
+
   setAnswerAccess(runId: string, access: TranscriptAccess): void {
     this.driver.run('UPDATE runs SET access_json = ? WHERE id = ?', [JSON.stringify(access), runId]);
   }
@@ -232,7 +268,12 @@ export class TranscriptRepository {
    * the project it ran in may have been in front of it, so it stays in that project.
    */
   answerAccess(threadId: string): Map<string, TranscriptAccess | null> {
-    const rows = this.driver.all<{ id: string; access_json: string | null; project: string | null; clean: number }>(
+    const rows = this.driver.all<{
+      id: string;
+      access_json: string | null;
+      project: string | null;
+      clean: number;
+    }>(
       `SELECT r.id, r.access_json, COALESCE(r.project_id, t.project_id) AS project,
          ${cleanEvidenceSql('r.thread_id', 'COALESCE(r.ended_at, r.started_at)')} AS clean
        FROM runs r JOIN threads t ON t.id = r.thread_id
@@ -241,9 +282,14 @@ export class TranscriptRepository {
     );
     return new Map(
       rows.map((row) => {
-        const unrecorded = row.clean === 1
-          ? { folderIds: [], toolGroups: [], ...(row.project === null ? {} : { projectIds: [row.project] }) }
-          : null;
+        const unrecorded =
+          row.clean === 1
+            ? {
+                folderIds: [],
+                toolGroups: [],
+                ...(row.project === null ? {} : { projectIds: [row.project] }),
+              }
+            : null;
         return [row.id, parseAccess(row.access_json) ?? unrecorded];
       }),
     );
@@ -261,7 +307,12 @@ export class TranscriptRepository {
   }
 
   lastTurn(runId: string): number {
-    return this.driver.get<{ turn: number }>('SELECT COALESCE(MAX(turn), 0) AS turn FROM run_entries WHERE run_id = ?', [runId])?.turn ?? 0;
+    return (
+      this.driver.get<{ turn: number }>(
+        'SELECT COALESCE(MAX(turn), 0) AS turn FROM run_entries WHERE run_id = ?',
+        [runId],
+      )?.turn ?? 0
+    );
   }
 
   /** Calls of a transcript run that have no result entry (recovery, R3.1-DISENO §4). */

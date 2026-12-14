@@ -1,11 +1,22 @@
 import { version as desktopVersion } from '../../package.json';
-import type { ClockPort, LoggerPort, MetricsSink, UnitOfWorkPort } from '@cas/core';
-import { ConversationRuntime, StudioEventBus, type ConversationRuntimeOptions } from '@cas/core';
+import type { ClockPort, LoggerPort, MetricsSink, ToolScopePort, UnitOfWorkPort } from '@cas/core';
+import { StudioEventBus, transcriptScope } from '@cas/core';
+import {
+  buildProviderConfig,
+  createCredentialStore,
+  loadPiModules,
+  mapKindToApi,
+  refreshCasProvider,
+  type GateAuthorizer,
+  type ModelRuntime,
+  type ProviderWithModels,
+} from '@cas/pi-engine';
 import {
   type AttachmentRecord,
   APP_INFO_METHOD,
   CHAT_SEND_METHOD,
   CREDENTIAL_TRANSPORT_MESSAGE,
+  DEFAULT_AGENT_TOOL_POLICY,
   DomainError,
   ENVELOPE_VERSION,
   MESSAGES_LIST_METHOD,
@@ -13,6 +24,7 @@ import {
   MODELS_REFRESH_METHOD,
   MODELS_SET_TOOL_CALLING_METHOD,
   newEntityId,
+  PLAN_GET_TOOL,
   PROVIDERS_DELETE_METHOD,
   PROVIDERS_LIST_METHOD,
   PROVIDERS_REMOVE_CREDENTIAL_METHOD,
@@ -39,6 +51,7 @@ import {
   THREADS_SEARCH_METHOD,
   chatSendParamsSchema,
   isSecureEndpoint,
+  type ModelRef,
   messagesListParamsSchema,
   modelsListParamsSchema,
   modelsRefreshParamsSchema,
@@ -62,15 +75,16 @@ import {
   threadsListParamsSchema,
   threadsRenameParamsSchema,
   threadsSearchParamsSchema,
+  toWireToolName,
   type EventEnvelope,
 } from '@cas/protocol';
 import {
   CredentialRepository,
+  JournalRepository,
   MessageRepository,
   ModelRepository,
   ProviderRepository,
   RunRepository,
-  RunStepRepository,
   SecretRepository,
   TranscriptRepository,
   SettingsRepository,
@@ -80,16 +94,32 @@ import {
 } from '@cas/persistence';
 import type { SecretChannel } from '../shared/secrets';
 import type { ProviderFetch } from '@cas/providers';
+import { ProcessSupervisor } from '@cas/tools';
 import { createLocalModels } from './local-models';
-import { createProviderRegistry, keepReasoningSettings, toolCallingSupport, type ProviderFactory } from './provider-registry';
+import {
+  createProviderRegistry,
+  keepReasoningSettings,
+  toolCallingSupport,
+  type ProviderFactory,
+} from './provider-registry';
 import { createGitHandlers } from './git-handlers';
 import { createProfileHandlers, type AvatarPicker } from './profile';
 import { createToolsService, type PermissionConfirmer, type WriteAccessConfirmer } from './tools-service';
+import { PiConversationRuntime, type ResolvedModel } from './pi-runtime';
+import { createProductToolRunner, productToolDescriptors } from './product-tools';
+import { createRipgrepResolver } from './pi-io';
 import { createPrivacyService } from './privacy-service';
 import { createSecretResolver } from './secrets';
-import type { AttachmentFileInput, AttachmentService, AttachmentServiceWithPicker } from './attachments-service';
+import type {
+  AttachmentFileInput,
+  AttachmentService,
+  AttachmentServiceWithPicker,
+} from './attachments-service';
 import { extractAttachment } from './attachment-extraction';
 import { Buffer } from 'node:buffer';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import {
   ATTACHMENTS_CONFIRM_METHOD,
   ATTACHMENTS_LIST_BY_MESSAGE_METHOD,
@@ -97,7 +127,7 @@ import {
 } from '@cas/protocol';
 import type { AttachmentPart } from '@cas/core';
 import type { FolderPicker } from './folders';
-import { createWorkspace , type TrustConfirmer } from './workspace-handlers';
+import { createWorkspace, type TrustConfirmer } from './workspace-handlers';
 
 /**
  * Native file picker for attachments (0.0.8, ADR-107): main opens the dialog
@@ -109,8 +139,7 @@ export type FilePicker = () => Promise<readonly AttachmentFileInput[] | null>;
 function attachmentDtos(attachments: AttachmentService | null, messageId: string): AttachmentDTO[] {
   if (attachments === null) return [];
   const result = attachments.handlers[ATTACHMENTS_LIST_BY_MESSAGE_METHOD]?.({ messageId }) as
-    | { attachments?: AttachmentDTO[] }
-    | undefined;
+    { attachments?: AttachmentDTO[] } | undefined;
   return result?.attachments ?? [];
 }
 
@@ -164,10 +193,6 @@ export interface CoreHostServicesOptions {
   readonly driver: SqlDriver;
   /** How long cancellation waits for a running tool; tests shorten it. */
   readonly cancelGraceMs?: number;
-  /** Transcript characters one run may keep; tests lower it. */
-  readonly maxTranscriptChars?: number;
-  /** How retries of failed inferences wait; tests replace it. */
-  readonly retry?: ConversationRuntimeOptions['retry'];
   /** Private main↔Core Host secret channel (R1-D7). */
   readonly secretChannel: SecretChannel;
   readonly appName?: string;
@@ -181,16 +206,32 @@ export interface CoreHostServicesOptions {
   /** Aborting it cancels every in-flight run (app shutdown). */
   readonly shutdownSignal?: AbortSignal;
   readonly cancelRetryMs?: number;
+  /**
+   * Test seam: Pi's native auto-retry budget/delay with fast waits (the old
+   * engine's injected `retry.sleep`). Omitted in production: Pi's defaults.
+   */
+  readonly retry?: { readonly maxRetries?: number; readonly baseDelayMs?: number };
   /** Test seam (R1-D14); production builds OpenAI-compatible adapters. */
   /** Test seam: the HTTP client of the local engine's own API. */
   readonly ollamaFetch?: ProviderFetch | undefined;
   readonly providerFactory?: ProviderFactory;
+  /**
+   * Test seam (ADR-111): use this Pi model runtime instead of building one
+   * from SQLite on first use (integration tests script the model stream).
+   */
+  readonly modelRuntime?: ModelRuntime;
   /** Native folder dialog (main). Without it no folder can be granted. */
   readonly pickFolder?: FolderPicker;
   /** `main` asking the user to trust a folder; without it nothing is ever trusted. */
   readonly confirmFolderTrust?: TrustConfirmer;
   /** The profile database file; without it there are no copies to manage nor cleanup. */
   readonly dbPath?: string;
+  /**
+   * The application data directory (the parent of `dbPath`): Pi sessions,
+   * checkpoints and the protected roots live under it. Required in production;
+   * when absent (bare tests) a process-private temporary directory stands in.
+   */
+  readonly dataDir?: string;
   /** Where the avatar lives and how it is chosen; without it the profile has no picture. */
   readonly profile?: { readonly dir: string; readonly pickAvatar: AvatarPicker };
   /**
@@ -220,11 +261,12 @@ export interface CoreHostServicesOptions {
 const MAX_BUILT_PARTS = 64;
 
 /** The order they were staged in, the same whoever asks. */
-const byStaging = (a: AttachmentRecord, b: AttachmentRecord): number => a.createdAt - b.createdAt || a.id.localeCompare(b.id);
+const byStaging = (a: AttachmentRecord, b: AttachmentRecord): number =>
+  a.createdAt - b.createdAt || a.id.localeCompare(b.id);
 
 export interface CoreHostServices {
   readonly bus: StudioEventBus;
-  readonly runtime: ConversationRuntime;
+  readonly runtime: PiConversationRuntime;
   readonly handlers: Record<string, RequestHandler>;
   /** Attachment service (0.0.8); null when the app data directory is unknown. */
   readonly attachments: AttachmentService | null;
@@ -249,10 +291,7 @@ export interface CoreHostServices {
  * Forwards bus events to the bridge as Studio Protocol event envelopes with
  * their per-topic `seq` (R1-D2). Returns the unsubscribe function.
  */
-export function forwardBusEvents(
-  bus: StudioEventBus,
-  post: (envelope: EventEnvelope) => void,
-): () => void {
+export function forwardBusEvents(bus: StudioEventBus, post: (envelope: EventEnvelope) => void): () => void {
   return bus.onAny((event) => {
     const envelope: EventEnvelope = {
       v: ENVELOPE_VERSION,
@@ -274,16 +313,16 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
   const threadsRepo = new ThreadRepository(driver);
   const messagesRepo = new MessageRepository(driver);
   const runsRepo = new RunRepository(driver);
-  const runStepsRepo = new RunStepRepository(driver);
   const transcripts = new TranscriptRepository(driver);
+  // The operation journal: the runtime's resume guard reads it (a run whose
+  // operations changed something can only be continued from a record).
+  const journalRepo = new JournalRepository(driver);
   const providersRepo = new ProviderRepository(driver);
   const modelsRepo = new ModelRepository(driver);
   const credentialsRepo = new CredentialRepository(driver);
   const secretsRepo = new SecretRepository(driver);
 
-  const bus = new StudioEventBus(
-    options.logger !== undefined ? { logger: options.logger } : {},
-  );
+  const bus = new StudioEventBus(options.logger !== undefined ? { logger: options.logger } : {});
   const registry = createProviderRegistry({
     providers: providersRepo,
     models: modelsRepo,
@@ -311,8 +350,12 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
           bus,
           checkpointsDir: options.tools.checkpointsDir,
           protectedRoots: options.tools.protectedRoots,
-          ...(options.tools.confirmWriteAccess !== undefined ? { confirmWriteAccess: options.tools.confirmWriteAccess } : {}),
-          ...(options.tools.confirmPermissions !== undefined ? { confirmPermissions: options.tools.confirmPermissions } : {}),
+          ...(options.tools.confirmWriteAccess !== undefined
+            ? { confirmWriteAccess: options.tools.confirmWriteAccess }
+            : {}),
+          ...(options.tools.confirmPermissions !== undefined
+            ? { confirmPermissions: options.tools.confirmPermissions }
+            : {}),
           ...(options.logger !== undefined ? { logger: options.logger } : {}),
           ...(options.clock !== undefined ? { clock: options.clock } : {}),
           toolSupport: async (modelRef) => {
@@ -333,7 +376,10 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
   ): AttachmentPart => {
     // E5: capabilities confirmed by the catalog or by an explicit override; unknown (nothing
     // declared) is treated as unsupported for sending, with an honest note instead of the image.
-    const vision = modelsRepo.get(modelRef.providerId, modelRef.modelId)?.capabilities.includes('vision') === true ? 'supported' : 'unknown';
+    const vision =
+      modelsRepo.get(modelRef.providerId, modelRef.modelId)?.capabilities.includes('vision') === true
+        ? 'supported'
+        : 'unknown';
     const key = `${record.id}|${vision}`;
     const known = builtParts.get(key);
     if (known !== undefined) return known;
@@ -401,7 +447,10 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
             .map((id) => {
               const record = attachments.record(id);
               if (record === null || record.threadId !== threadId) {
-                throw new DomainError('VALIDATION', `attachment "${id}" does not belong to this conversation`);
+                throw new DomainError(
+                  'VALIDATION',
+                  `attachment "${id}" does not belong to this conversation`,
+                );
               }
               // Staged until the message exists: that is what a send carries.
               if (record.status !== 'pending' && record.status !== 'ready') {
@@ -411,7 +460,10 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
             })
             .sort(byStaging)
             .map((record) => partOf(attachments, record, modelRef));
-  const attachmentPartsOfMessage = (messageId: string, modelRef: { readonly providerId: string; readonly modelId: string }): readonly AttachmentPart[] => {
+  const attachmentPartsOfMessage = (
+    messageId: string,
+    modelRef: { readonly providerId: string; readonly modelId: string },
+  ): readonly AttachmentPart[] => {
     if (attachments === null) return [];
     return [...attachments.ofMessage(messageId)].sort(byStaging).map((record) => {
       try {
@@ -429,30 +481,268 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     });
   };
 
-  const runtime = new ConversationRuntime({
+  // --- the Pi engine wiring (ADR-111) ----------------------------------------
+  //
+  // The model runtime is built once, lazily: building it is async (the
+  // credential store resolves through the secret channel), so the composition
+  // stays synchronous and the first session awaits it. Providers are
+  // registered from SQLite; a provider change re-registers it on the runtime
+  // (and drops cached sessions, whose models would be stale). Credentials are
+  // resolved on demand by the store, so a key change needs no rebuild.
+
+  /** Builds where no tools service exists: every tool call is denied, nothing granted. */
+  const deniedAuthorizer: GateAuthorizer = async () => ({
+    kind: 'deny',
+    code: 'TOOL_DISABLED',
+    reason: 'tools are not available in this build',
+  });
+  const noScopes: ToolScopePort = {
+    resolve: () => ({
+      projectId: null,
+      agentId: null,
+      folders: [],
+      policy: DEFAULT_AGENT_TOOL_POLICY,
+    }),
+  };
+
+  const dataDir =
+    options.dataDir ??
+    (options.dbPath !== undefined ? dirname(options.dbPath) : mkdtempSync(join(tmpdir(), 'cas-core-host-')));
+  const supervisor = new ProcessSupervisor();
+  const secretResolver = createSecretResolver(options.secretChannel, credentialsRepo, secretsRepo);
+  const providerEntries = (): ProviderWithModels[] =>
+    providersRepo.list().map((provider) => ({ provider, models: modelsRepo.list(provider.id) }));
+
+  // A test seam may hand in a pre-built runtime (scripted model stream); it is
+  // used as-is instead of building one from SQLite on first use. The seam
+  // bypasses the build-time registration, so the providers in the store are
+  // registered on the injected runtime at first resolution — by then every
+  // provider and model the test set up is known, which keeps registration
+  // deterministic regardless of the awaits in between.
+  const injectedRuntime = options.modelRuntime;
+  let injectedRegistered = injectedRuntime === undefined;
+  let modelRuntimePromise: Promise<ModelRuntime> | undefined =
+    injectedRuntime !== undefined ? Promise.resolve(injectedRuntime) : undefined;
+  const resolveModelRuntime = (): Promise<ModelRuntime> => {
+    if (injectedRuntime !== undefined) {
+      if (!injectedRegistered) {
+        injectedRegistered = true;
+        registerPiProviders(injectedRuntime);
+      }
+      return Promise.resolve(injectedRuntime);
+    }
+    if (modelRuntimePromise === undefined) {
+      modelRuntimePromise = buildModelRuntime().catch((error: unknown) => {
+        // A failed build is retryable: the next session tries again.
+        modelRuntimePromise = undefined;
+        throw error;
+      });
+    }
+    return modelRuntimePromise;
+  };
+  const buildModelRuntime = async (): Promise<ModelRuntime> => {
+    const modules = await loadPiModules();
+    const runtime = await modules.ModelRuntime.create({
+      credentials: createCredentialStore({
+        resolveSecret: async (credentialId) => {
+          try {
+            return await secretResolver.resolveSecret(credentialId);
+          } catch {
+            // A missing or unreadable credential is "no key", never a crash.
+            return undefined;
+          }
+        },
+        anonymous: (id) => {
+          const row = providersRepo.get(id);
+          return (
+            row?.enabled === true &&
+            row.kind === 'openai-compatible' &&
+            row.location === 'local' &&
+            row.credentialId === null
+          );
+        },
+        lookupCredential: (id) => {
+          const row = providersRepo.get(id);
+          if (row?.credentialId && (!row.enabled || !isSecureEndpoint(row.baseUrl)))
+            throw new DomainError('INVALID_REQUEST', 'Credential destination refused');
+          return row?.credentialId ?? null;
+        },
+        providerIds: () => providersRepo.list().map((provider) => provider.id),
+      }),
+      // CAS is the only source of models (SQLite); Pi never reads a models file
+      // and never refreshes catalogs over the network on its own.
+      modelsPath: null,
+      refreshOnCreate: false,
+    });
+    registerPiProviders(runtime);
+    return runtime;
+  };
+  const registerPiProviders = (runtime: ModelRuntime): void => {
+    for (const entry of providerEntries()) {
+      const api = mapKindToApi(entry.provider.kind);
+      // The OpenAI-family APIs expect the key as `Authorization: Bearer`; the
+      // Anthropic API carries it in its own header, so no flag there.
+      const config = buildProviderConfig(entry, {
+        ...(api === 'openai-completions' || api === 'openai-responses' ? { authHeader: true } : {}),
+      });
+      if (config !== null) runtime.registerProvider(entry.provider.id, config);
+    }
+  };
+  const invalidatePiProvider = (providerId: string): void => {
+    registry.invalidate(providerId);
+    if (modelRuntimePromise === undefined) return;
+    void modelRuntimePromise
+      .then((runtime) => {
+        const provider = providersRepo.get(providerId);
+        if (provider === null) {
+          runtime.unregisterProvider(providerId);
+          return;
+        }
+        refreshCasProvider(runtime, {
+          provider,
+          models: modelsRepo.list(providerId),
+        });
+      })
+      .catch(() => undefined);
+    // Cached sessions hold models composed from the previous configuration.
+    runtime.invalidateCachedSessions();
+  };
+
+  const resolveModelForRun = async (modelRef: ModelRef): Promise<ResolvedModel> => {
+    const provider = providersRepo.get(modelRef.providerId);
+    if (provider === null) {
+      throw new DomainError('VALIDATION', `provider "${modelRef.providerId}" not found`);
+    }
+    if (!provider.enabled) {
+      throw new DomainError('INVALID_REQUEST', `provider "${provider.id}" is disabled`);
+    }
+    const model = modelsRepo.get(provider.id, modelRef.modelId);
+    if (model === null) {
+      throw new DomainError(
+        'VALIDATION',
+        `model "${modelRef.modelId}" not found for provider "${provider.id}"`,
+      );
+    }
+    return { providerId: provider.id, modelId: model.id, location: provider.location };
+  };
+
+  const runtime = new PiConversationRuntime({
+    ...(options.metrics?{metrics:options.metrics}:{}),
+    sampling:ref=>{
+      const row=modelsRepo.get(ref.providerId,ref.modelId);
+      const provider=providersRepo.get(ref.providerId);
+      const settings=provider?.settings;
+      const reasoning=keepReasoningSettings(provider?.kind,row,{
+        ...((row?.reasoningEffortOverride??settings?.reasoningEffort)?{effort:row?.reasoningEffortOverride??settings?.reasoningEffort}:{}),
+        ...(settings?.reasoningBudgetTokens?{budgetTokens:settings.reasoningBudgetTokens}:{})
+      });
+      return {temperature:row?.temperatureOverride??settings?.temperature,topP:row?.topPOverride??undefined,
+        maxTokens:row?.maxOutputTokensOverride??settings?.maxOutputTokens,
+        timeoutMs:settings?.responseTimeoutSeconds?settings.responseTimeoutSeconds*1000:undefined,
+        budget:reasoning?.budgetTokens,effort:reasoning?.effort};
+    },
+    transport: (id, baseUrl) => {
+      const provider = providersRepo.get(id);
+      if (!provider?.enabled || provider.baseUrl !== baseUrl)
+        throw new DomainError('INVALID_REQUEST', 'Provider changed');
+      return async (input, init) => {
+        const current = providersRepo.get(id);
+        const req = new Request(input, init);
+        if (
+          !current?.enabled ||
+          current.updatedAt !== provider.updatedAt ||
+          current.credentialId !== provider.credentialId ||
+          current.baseUrl !== baseUrl ||
+          !sameOrigin(req.url, baseUrl) ||
+          (current.credentialId && !isSecureEndpoint(req.url))
+        ) {
+          throw new DomainError('INVALID_REQUEST', 'Provider destination changed');
+        }
+        if (current.credentialId === null) {
+          req.headers.delete('authorization');
+          req.headers.delete('x-api-key');
+        }
+        const response=await fetch(req,{redirect:'error'});
+        if(response.ok)return response;
+        // Never persist a remote error body that may echo headers or user input.
+        await response.body?.cancel().catch(()=>undefined);
+        const retry=response.headers.get('retry-after');
+        const seconds=Number(retry);
+        const delay=retry && (response.status===429 || response.status===503)
+          ? (Number.isFinite(seconds)?seconds*1000:Date.parse(retry)-Date.now()):0;
+        const wait=delay>0?Math.min(Math.ceil(delay),8640000000000000-Date.now()-1000):0;
+        // Pi retries 429/503 unconditionally. Represent a long pause as a local
+        // non-retryable response and let the host persist the actual deadline.
+        const pause=wait>60000;
+        const message=pause?'CAS_WAIT_'+(Date.now()+wait):'Provider HTTP '+response.status+(wait?' CAS_DELAY_'+wait:'');
+        return new Response(JSON.stringify({error:{message}}),{status:pause?400:response.status,headers:{'Content-Type':'application/json',...(wait&&!pause?{'retry-after':String(wait/1000)}:{})}});
+      };
+    },
     compactions: workspace.compactions,
     contextSources: workspace.contextSources,
-    thresholdPercent: () => {
-      const value = settingsRepo.get('compactionThreshold');
-      return typeof value === 'number' ? value : undefined;
-    },
-    ...(toolsService !== null ? { tools: toolsService.host } : {}),
-    ...(options.cancelGraceMs === undefined ? {} : { cancelGraceMs: options.cancelGraceMs }),
-    ...(options.maxTranscriptChars === undefined ? {} : { maxTranscriptChars: options.maxTranscriptChars }),
-    ...(options.retry === undefined ? {} : { retry: options.retry }),
-    ...(options.metrics === undefined ? {} : { metrics: options.metrics }),
-    ...(options.cancelRetryMs === undefined ? {} : { cancelRetryMs: options.cancelRetryMs }),
     threads: threadsRepo,
     messages: messagesRepo,
     runs: runsRepo,
-    runSteps: runStepsRepo,
-    providers: registry,
+    // Access provenance (E11.1a): what each run's answer depended on, kept with
+    // the run so a later scope can tell what it may still repeat.
+    transcripts,
     uow,
     bus,
-    transcripts,
-    // 0.0.8: the host resolves staged attachment ids into model parts; images
-    // travel only when the model declares vision, documents as extracted text.
-    ...(attachmentPartsFor === undefined ? {} : { attachments: { partsFor: attachmentPartsFor, partsOfMessage: attachmentPartsOfMessage } }),
+    resolveModelRuntime,
+    resolveModel: resolveModelForRun,
+    authorize: toolsService?.authorizer.authorize ?? deniedAuthorizer,
+    scopes: toolsService?.scopes ?? noScopes,
+    // Sync mirror of the tools service's toolSupport: the same override →
+    // capability → kind rule, without the async resolve (the loadout is decided
+    // at run start, before any credential is touched).
+    toolSupport: (modelRef) => {
+      const provider = providersRepo.get(modelRef.providerId);
+      if (provider === null) return 'unknown';
+      return toolCallingSupport(provider.kind, modelsRepo.get(provider.id, modelRef.modelId));
+    },
+    supervisor,
+    protectedRoots: toolsService?.protectedRoots ?? [...(options.tools?.protectedRoots ?? [])],
+    resolveRgPath: createRipgrepResolver(),
+    dataDir,
+    resolveCwd: (threadId) => toolsService?.scopes.resolve(threadId).folders[0]?.path ?? dataDir,
+    productTools: productToolDescriptors(),
+    productToolRunner:
+      toolsService === null
+        ? async () => ({ text: 'the product tools are not available in this build', isError: true })
+        : createProductToolRunner({
+            plans: toolsService.plans,
+            artifacts: toolsService.artifacts,
+            scopes: toolsService.scopes,
+            threadExists: (threadId) => threadsRepo.get(threadId) !== null,
+            bus,
+          }),
+    ...(toolsService === null
+      ? {}
+      : {
+          recordToolOutcome: (toolCallId, outcome, info) =>
+            toolsService.authorizer.recordOutcome(toolCallId, outcome, info),
+          // The active-plan note (keys and states, never texts) put in front of a
+          // run; null when planning is off or there is no active plan.
+          planNote: (threadId: string): string | null => {
+            const scope = toolsService.scopes.resolve(threadId);
+            if (!scope.policy.planning) return null;
+            const summary = toolsService.plans.summary(threadId, transcriptScope(scope));
+            return summary === null
+              ? null
+              : `[Note from the app, not from the user: there is an active work ${summary}. Read it with ${toWireToolName(PLAN_GET_TOOL)} before going on with it.]`;
+          },
+        }),
+    ...(attachmentPartsFor === undefined
+      ? {}
+      : {
+          attachments: {
+            partsFor: attachmentPartsFor,
+            ...(attachmentPartsOfMessage === undefined ? {} : { partsOfMessage: attachmentPartsOfMessage }),
+          },
+        }),
+    hasSideEffects: (runId: string) => journalRepo.hasSideEffects(runId),
+    ...(options.cancelGraceMs === undefined ? {} : { cancelGraceMs: options.cancelGraceMs }),
+    ...(options.retry === undefined ? {} : { retry: options.retry }),
     ...(options.logger !== undefined ? { logger: options.logger } : {}),
     ...(options.clock !== undefined ? { clock: options.clock } : {}),
     ...(options.shutdownSignal !== undefined ? { shutdownSignal: options.shutdownSignal } : {}),
@@ -479,7 +769,11 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     };
     assertCurrent();
     const listed = await adapter.listModels(AbortSignal.timeout(PROVIDER_CALL_TIMEOUT_MS));
-    const discovered = await localRuntime.enrich(provider, listed, AbortSignal.timeout(PROVIDER_CALL_TIMEOUT_MS));
+    const discovered = await localRuntime.enrich(
+      provider,
+      listed,
+      AbortSignal.timeout(PROVIDER_CALL_TIMEOUT_MS),
+    );
     withTransaction(driver, () => {
       assertCurrent();
       for (const info of discovered) {
@@ -490,6 +784,8 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
         discovered.map((model) => model.id),
       );
     });
+    // The discovered models are part of the provider's Pi configuration now.
+    invalidatePiProvider(providerId);
     return modelsRepo.list(providerId);
   }
 
@@ -520,8 +816,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
 
     [THREADS_CREATE_METHOD]: (params) => {
       const parsed = threadsCreateParamsSchema.parse(params ?? {});
-      const project =
-        parsed.projectId === undefined ? null : workspace.requireProject(parsed.projectId);
+      const project = parsed.projectId === undefined ? null : workspace.requireProject(parsed.projectId);
       workspace.requireAgent(parsed.agentId);
       const agentId = parsed.agentId ?? project?.defaultAgentId ?? undefined;
       const thread = runtime.createThread({
@@ -536,9 +831,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     [THREADS_LIST_METHOD]: (params) => {
       const parsed = threadsListParamsSchema.parse(params ?? {});
       return {
-        threads: runtime.listThreads(
-          parsed.limit !== undefined ? { limit: parsed.limit } : {},
-        ),
+        threads: runtime.listThreads(parsed.limit !== undefined ? { limit: parsed.limit } : {}),
       };
     },
     [THREADS_SEARCH_METHOD]: (params) => {
@@ -564,8 +857,8 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     },
     [THREADS_DELETE_METHOD]: async (params) => {
       const parsed = threadsDeleteParamsSchema.parse(params ?? {});
-      runtime.deleteThread(parsed.threadId, { approvedMemories: parsed.approvedMemories });
-      toolsService?.host.rules.forgetThread(parsed.threadId);
+      await runtime.deleteThread(parsed.threadId, { approvedMemories: parsed.approvedMemories });
+      toolsService?.authorizer.forgetThread(parsed.threadId);
       if (parsed.restorePoints === 'delete') await toolsService?.removeThreadCheckpoints(parsed.threadId);
       // 0.0.8: the cascade removed the thread's attachment rows; the cleanup
       // pass removes their blobs when nothing references them anymore.
@@ -593,9 +886,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
       return {
         ...conversation,
         messages: conversation.messages.map((message) =>
-          message.role === 'user'
-            ? { ...message, attachments: byMessage.get(message.id) ?? [] }
-            : message,
+          message.role === 'user' ? { ...message, attachments: byMessage.get(message.id) ?? [] } : message,
         ),
       };
     },
@@ -630,7 +921,11 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     [RUN_CANCEL_METHOD]: (params) => {
       const parsed = runCancelParamsSchema.parse(params ?? {});
       const run = runtime.cancelRun(parsed.runId);
-      return { runId: run.id, status: run.status, ...(runtime.isCancelling(run.id) ? { cancelling: true } : {}) };
+      return {
+        runId: run.id,
+        status: run.status,
+        ...(runtime.isCancelling(run.id) ? { cancelling: true } : {}),
+      };
     },
     [RUN_YIELD_METHOD]: (params) => {
       const { runId, withdraw } = runYieldParamsSchema.parse(params ?? {});
@@ -688,7 +983,8 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
           if (existing === null) {
             throw new DomainError('VALIDATION', 'Provider no longer exists');
           }
-          const destinationChanged = parsed.kind !== existing.kind || !sameOrigin(parsed.baseUrl, existing.baseUrl);
+          const destinationChanged =
+            parsed.kind !== existing.kind || !sameOrigin(parsed.baseUrl, existing.baseUrl);
           if (destinationChanged && existing.credentialId !== null) {
             const updated = providersRepo.update(providerId, { ...fields, credentialId: null });
             credentialsRepo.delete(existing.credentialId);
@@ -696,10 +992,12 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
           }
           return providersRepo.update(providerId, fields);
         });
-        registry.invalidate(providerId);
+        invalidatePiProvider(providerId);
         return { provider };
       }
-      return { provider: providersRepo.create(fields) };
+      const created = providersRepo.create(fields);
+      invalidatePiProvider(created.id);
+      return { provider: created };
     },
     [PROVIDERS_DELETE_METHOD]: (params) => {
       const parsed = providersDeleteParamsSchema.parse(params ?? {});
@@ -716,7 +1014,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
           credentialsRepo.delete(credentialId);
         }
       });
-      registry.invalidate(parsed.providerId);
+      invalidatePiProvider(parsed.providerId);
       return { ok: true };
     },
     [PROVIDERS_SET_CREDENTIAL_METHOD]: async (params) => {
@@ -757,7 +1055,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
         providersRepo.update(provider.id, { credentialId: created.id });
         return created;
       });
-      registry.invalidate(provider.id);
+      invalidatePiProvider(provider.id);
       return { credentialId: record.id, hint: record.hint };
     },
     [PROVIDERS_REMOVE_CREDENTIAL_METHOD]: (params) => {
@@ -773,7 +1071,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
         credentialsRepo.delete(provider.credentialId);
         providersRepo.update(provider.id, { credentialId: null });
       });
-      registry.invalidate(parsed.providerId);
+      invalidatePiProvider(parsed.providerId);
       return { ok: true };
     },
     [PROVIDERS_TEST_METHOD]: async (params) => {
@@ -831,7 +1129,9 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
   const git = createGitHandlers({
     requireProject: (projectId) => workspace.requireProject(projectId),
     busy: (projectId) =>
-      threadsRepo.list().some((thread) => thread.projectId === projectId && runsRepo.findActiveByThread(thread.id) !== null),
+      threadsRepo
+        .list()
+        .some((thread) => thread.projectId === projectId && runsRepo.findActiveByThread(thread.id) !== null),
     pickFolder: options.pickFolder ?? (async () => null),
   });
   Object.assign(handlers, git.handlers);
@@ -859,6 +1159,7 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
       if (toolsService !== null) {
         void toolsService.dispose().catch(() => undefined);
       }
+      void supervisor.dispose().catch(() => undefined);
       bus.clear();
     },
     shutdown: async (closeStorage) => {
@@ -866,6 +1167,9 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
       runtime.shutdown(closeStorage);
       await git.dispose().catch(() => undefined);
       await toolsService?.dispose().catch(() => undefined);
+      // Every supervised command has been stopped by the runtime's shutdown;
+      // the supervisor itself is released last.
+      await supervisor.dispose();
     },
     recoverTools: async () => {
       if (toolsService !== null) {

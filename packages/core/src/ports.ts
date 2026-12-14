@@ -244,7 +244,7 @@ export interface ResolvedProvider {
   readonly providerId: string;
   readonly kind: ProviderKind;
   readonly location: ProviderLocation;
-  readonly provider: ModelProvider;
+  readonly provider: Omit<ModelProvider,'stream'>;
   readonly settings: ProviderDefaults | null;
   /** Catalog entry for the requested model, when known (null = unknown). */
   readonly modelInfo: ModelInfo | null;

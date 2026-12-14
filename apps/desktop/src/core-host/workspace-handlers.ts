@@ -1,4 +1,5 @@
-import type { ContextSourcePort, ConversationRuntime, StudioEventBus } from '@cas/core';
+import type { ContextSourcePort, StudioEventBus } from '@cas/core';
+import type { PiConversationRuntime } from './pi-runtime';
 import {
   AGENTS_CREATE_METHOD,
   AGENTS_DELETE_METHOD,
@@ -148,7 +149,7 @@ export function createWorkspace(driver: SqlDriver) {
       }
       for (const item of items) {
         const content = item.trim().slice(0, MEMORY_CONTENT_LENGTH);
-        if (content === '' || memories.isRejected('project', projectId, content)) {
+        if (content === '' || memories.isRejected('project', projectId, content) || memories.list({projectId}).some(m=>m.content===content)) {
           continue;
         }
         memories.create({
@@ -179,7 +180,7 @@ export function createWorkspace(driver: SqlDriver) {
   };
 
   function handlers(deps: {
-    readonly runtime: ConversationRuntime;
+    readonly runtime: PiConversationRuntime;
     readonly bus: StudioEventBus;
     readonly pickFolder: FolderPicker;
     readonly confirmTrust: TrustConfirmer;

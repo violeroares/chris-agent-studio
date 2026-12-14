@@ -49,7 +49,8 @@ import { CSP_DEV, CSP_PROD, mimeForPath, resolveRendererAsset } from './security
 import { APP_HOST, APP_SCHEME, DEV_ORIGIN_PREFIXES, validateIpcSender } from './ipc-auth';
 import { CHROME_OVERLAY_HEIGHT, resolveChrome, type ThemePreference } from './chrome';
 import { resolveZoomFactor } from './zoom';
-import { resolveProfileDirectory } from './profile';
+import { profileError } from './profile.i18n';
+import { preparePiProfile, resolveProfileDirectory } from './profile';
 import { createSecretBroker, type SecretCrypto } from './secrets';
 import {
   beginAttach,
@@ -753,6 +754,13 @@ function createWindow(): void {
 }
 
 void app.whenReady().then(() => {
+  let ready: boolean;
+  try { ready = preparePiProfile(app.getPath('userData'), app.isPackaged); } catch { ready = false; }
+  if (!ready) {
+    dialog.showErrorBox(app.name, profileError[app.getLocale().startsWith('es') ? 'es' : 'en']);
+    app.quit();
+    return;
+  }
   registerAppProtocol();
   // Dev-only CSP injection for the Vite server; packaged responses come from
   // the app:// handler with CSP_PROD already attached.

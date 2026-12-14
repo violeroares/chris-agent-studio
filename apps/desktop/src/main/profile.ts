@@ -1,3 +1,4 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 
 const INSTALLED_PROFILE = 'Chris Agent Studio';
@@ -33,4 +34,20 @@ export function resolveProfileDirectory(request: ProfileRequest): string {
   const asked = request.switchValue ?? request.envValue;
   if (asked === undefined || !isAbsolute(asked) || within(resolve(asked), installed)) return development;
   return resolve(asked);
+}
+
+/** Establish the session format before opening or upgrading any product database. */
+export function preparePiProfile(dir: string, packaged: boolean): boolean {
+  const format = packaged ? 'pi-v1:installed' : 'pi-v1:development';
+  const marker = join(dir, 'cas-session-format');
+  if (existsSync(marker)) return readFileSync(marker, 'utf8') === format;
+  if (
+    ['studio.db', 'studio.db-wal', 'pi-sessions', 'blobs', 'checkpoints'].some((name) =>
+      existsSync(join(dir, name)),
+    )
+  )
+    return false;
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(marker, format, { flag: 'wx' });
+  return true;
 }

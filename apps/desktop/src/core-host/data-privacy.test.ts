@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { PrivacyStatus } from '@cas/protocol';
@@ -18,7 +17,7 @@ const text = (ctx: Ctx) => JSON.stringify(ctx.driver.all('SELECT content_json FR
 async function deletedByAnEarlierVersion() {
   const ctx = await setup({
     script: [
-      () => useTool('c1', 'fs__write_file', { path: 'a.txt', content: 'MARK_NEW', expectedSha256: createHash('sha256').update('MARK_OLD').digest('hex') }),
+      () => useTool('c1', 'write', { path: 'a.txt', content: 'MARK_NEW' }),
       () => say('MARK_ANSWER'),
     ],
   });

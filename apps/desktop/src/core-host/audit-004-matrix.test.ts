@@ -9,12 +9,12 @@ afterEach(runCleanups);
 const OPERATIONS: Record<string, [string, unknown]> = {
   'plan.create': ['plan__create', { replaces: 0, title: 'P', tasks: [{ title: 'uno' }] }],
   'artifact.save': ['artifact__save', { title: 't', kind: 'document', content: 'c' }],
-  'fs.read': ['fs__read_file', { path: 'a.txt' }],
-  'fs.write': ['fs__write_file', { path: 'nuevo.txt', content: 'x' }],
-  'confined command': ['terminal__run', { command: 'type a.txt' }],
-  'writing command': ['terminal__run', { command: 'echo hola' + ' > salida.txt' }],
-  'sensitive read': ['fs__read_file', { path: '.env' }],
-  'sensitive command': ['terminal__run', { command: 'type .env' }],
+  'fs.read': ['read', { path: 'a.txt' }],
+  'fs.write': ['write', { path: 'nuevo.txt', content: 'x' }],
+  'confined command': ['bash', { command: 'type a.txt' }],
+  'writing command': ['bash', { command: 'echo hola' + ' > salida.txt' }],
+  'sensitive read': ['read', { path: '.env' }],
+  'sensitive command': ['bash', { command: 'type .env' }],
 };
 
 const ASKS: Record<string, string[]> = {

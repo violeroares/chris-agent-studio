@@ -417,6 +417,7 @@ describe('provider registry', () => {
       });
       const resolved = await registry.resolve({ providerId: provider.id, modelId: 'm1' });
       expect(resolved.provider).toBeInstanceOf(OpenAICompatibleProvider);
+      expect(resolved.provider).not.toHaveProperty('stream');
       expect(resolved.provider.kind).toBe('openai-compatible');
       expect(resolved.provider.location).toBe('local');
     } finally {
@@ -446,10 +447,12 @@ describe('provider registry', () => {
       });
       const resolvedAnthropic = await registry.resolve({ providerId: anthropic.id, modelId: 'm1' });
       expect(resolvedAnthropic.provider).toBeInstanceOf(AnthropicProvider);
+      expect(resolvedAnthropic.provider).not.toHaveProperty('stream');
       expect(resolvedAnthropic.provider.kind).toBe('anthropic');
       expect(resolvedAnthropic.provider.location).toBe('cloud');
       const resolvedOpenai = await registry.resolve({ providerId: openai.id, modelId: 'm1' });
       expect(resolvedOpenai.provider).toBeInstanceOf(OpenAIProvider);
+      expect(resolvedOpenai.provider).not.toHaveProperty('stream');
       expect(resolvedOpenai.provider.kind).toBe('openai');
     } finally {
       env.driver.close();

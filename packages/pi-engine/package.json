@@ -1,0 +1,15 @@
+{
+  "name": "@cas/pi-engine",
+  "version": "0.0.1",
+  "private": true,
+  "license": "UNLICENSED",
+  "description": "Pi-based agent engine for CAS: sessions, tools, permissions bridge and Studio Protocol event mapping on top of @earendil-works/pi-coding-agent and @earendil-works/pi-ai.",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "dependencies": {
+    "@cas/protocol": "workspace:*",
+    "@earendil-works/pi-agent-core": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-coding-agent": "1.10.0"
+  }
+}

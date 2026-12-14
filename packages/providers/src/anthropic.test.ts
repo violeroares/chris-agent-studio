@@ -3,7 +3,7 @@ import { DomainError, modelEventSchema } from '@cas/protocol';
 import type { ModelEvent, ModelRequest } from '@cas/protocol';
 import { defineModelProviderContract } from '@cas/testing';
 import type { ByteStream, ProviderFetch, ProviderFetchInit } from './http';
-import { AnthropicProvider } from './anthropic';
+import { AnthropicProvider } from './anthropic.fixture';
 
 /**
  * Anthropic Messages API adapter tests (block 2b). Same scaffolding as

@@ -2,6 +2,21 @@
 
 Versiones de la aplicación de escritorio (`apps/desktop/package.json`). Los paquetes internos del monorepo no se publican y no se versionan con ella.
 
+## 0.0.10 — motor único de agentes sobre Pi
+
+Instalador Windows por usuario, sin firma. Basalt y Qwen4-35B-A3B fueron validados manualmente en desarrollo. Ver [instalación limpia](docs/desarrollo/CAS-0.0.10-WINDOWS.md) y ADR-111.
+
+- **El motor de agentes es ahora Pi.** El runtime se construye sobre las bibliotecas oficiales de Pi (`@earendil-works/pi-coding-agent`, `pi-agent-core`, `pi-ai`, fijadas en `1.10.0`) a través del nuevo paquete `@cas/pi-engine`. Desaparecen el runtime propio, el `ContextManager`, las guardas de reintento/bucle, el `ToolHost` y los adaptadores HTTP de streaming. La sesión Pi (JSONL) es la única fuente de historial de la conversación; SQLite conserva los datos de producto. Se requiere un perfil limpio y se conservan los perfiles anteriores sin importarlos.
+- **Permisos en dos capas sobre un gate único.** Toda llamada de herramienta —nativa o de producto— pasa por el `PolicyEngine` de CAS (extensión inline sobre el evento `tool_call` de Pi); la seguridad de ejecución la garantizan los `Operations` de Pi (carpetas concedidas vía `PathGuard`, `ProcessSupervisor` con Job Object). `PiOperationAuthorizer` es la única autoridad de autorización; las aprobaciones se ligan al `operationDigest` de la operación exacta.
+- **Herramientas nativas de Pi con I/O de CAS.** Las fábricas oficiales (`read`, `edit`, `write`, `ls`, `find`, `grep`, `bash`, `powershell`) con operaciones seguras de CAS; `grep` bajo `ProcessSupervisor` (ripgrep vetado, nunca descargado). Las herramientas de producto que Pi no da (`plan.create/update/get`, `artifact.save`) se registran como herramientas personalizadas.
+- **Garantía de alcance cruzado (R3.1) reconstruida sobre Pi.** Lo recogido bajo un alcance que ya no se concede no viaja al modelo: marcadores de alcance (`cas-scope`) y la proyección validada en `agent.transformContext` sustituyen el contenido ajeno por líneas del host, sin borrar nada. La procedencia de accesos se sigue registrando por run y por operación.
+- **Proveedores por configuración SQLite.** El `ModelRuntime` de Pi se configura desde SQLite con los mismos guardas de endpoint; los secretos viajan por `SecretStore`/`SecretBroker` (Pi nunca los persiste ni los registra). Basalt y cualquier endpoint compatible entran como openai-compatible; el side client de Ollama se conserva.
+- **Eventos y protocolo sin cambios.** Los eventos de Pi se mapean al catálogo existente de Studio Protocol. La compactación es ahora la nativa de Pi.
+
+**Remediación R0–R5.** Perfil por entorno, transporte local anónimo, cesión segura, compactación con sugerencias y controles de procedencia. Ver [evidencia](docs/desarrollo/PI-REMEDIACION.md).
+
+**Nota de inferencia.** Servidores de concurrencia única como Basalt se verifican solo con pruebas de inferencia real secuenciales, que ejecuta Chris.
+
 ## 0.0.9 — interfaz, contexto y razonamiento (candidato)
 
 Sin publicar y sin firma. Migración 0031 (`runs.reasoning_settings_json`, aditiva), con copia de la base antes de aplicar. Desarrollado por Claude. Sin verificación por un agente distinto.

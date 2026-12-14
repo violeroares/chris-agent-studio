@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CheckpointDTO } from '@cas/protocol';
@@ -13,7 +12,7 @@ const list = async (ctx: Ctx) => (await ctx.call<{ checkpoints: CheckpointDTO[] 
 
 /** A conversation that changed one file, leaving the point taken before it. */
 async function written(choices: { restorePoints?: 'keep' | 'delete' } | null) {
-  const ctx = await setup({ script: [() => useTool('c1', 'fs__write_file', { path: 'a.txt', content: 'NEW', expectedSha256: createHash('sha256').update('OLD').digest('hex') }), () => say('ok')] });
+  const ctx = await setup({ script: [() => useTool('c1', 'write', { path: 'a.txt', content: 'NEW' }), () => say('ok')] });
   const folder = tempDir();
   writeFileSync(join(folder, 'a.txt'), 'OLD');
   const { project, thread } = await ctx.project(folder, 'write');

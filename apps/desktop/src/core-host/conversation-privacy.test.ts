@@ -25,7 +25,7 @@ export function placesHolding(ctx: Ctx, marker: string): string[] {
 async function deletedConversation() {
   const ctx = await setup({
     script: [
-      () => useTool('c1', 'fs__read_file', { path: 'secreto.txt' }),
+      () => useTool('c1', 'read', { path: 'secreto.txt' }),
       () => useTool('c2', 'plan__create', { replaces: 0, title: 'MARK_PLAN', tasks: [{ title: 'MARK_PLAN' }] }),
       () => say('MARK_ANSWER'),
     ],
@@ -80,7 +80,7 @@ describe('after a conversation is deleted (E11.1a)', () => {
   });
 
   it('stops a run waiting for approval and neither writes nor reverts any file', async () => {
-    const ctx = await setup({ script: [() => useTool('c1', 'fs__write_file', { path: 'nuevo.txt', content: 'MARK_PENDING' })] });
+    const ctx = await setup({ script: [() => useTool('c1', 'write', { path: 'nuevo.txt', content: 'MARK_PENDING' })] });
     const folder = tempDir();
     writeFileSync(join(folder, 'tuyo.txt'), 'intacto');
     const { thread } = await ctx.project(folder, 'write');

@@ -3,8 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { EngineMetrics } from '@cas/core';
 import { createSqlDriver, migrate, type SqlDriver } from '@cas/persistence';
-import type { ApprovalDTO, ModelEvent, ModelProvider, ModelRequest, ProjectDTO, ProviderDTO, RunDTO, ThreadSummary, ToolCallDTO } from '@cas/protocol';
+import type { ApprovalDTO, ModelEvent, ModelInfo, ModelProvider, ModelRequest, ProjectDTO, ProviderDTO, RunDTO, ThreadSummary, ToolCallDTO } from '@cas/protocol';
 import { createCoreHostServices, type CoreHostServices } from './composition';
+import { buildScriptedRuntime, say, useTool, type ScriptStep } from './scripted-model';
 
 /** Shared harness of the Core Host integration tests: scripted model, real tools, isolated profile. */
 export const cleanups: Array<() => void> = [];
@@ -18,65 +19,72 @@ export function tempDir(prefix = 'cas-r3-'): string {
   return dir;
 }
 
-/** An `Error` among the events is thrown when the stream reaches it. */
-export type Step = (request: ModelRequest) => (ModelEvent | Error)[];
-export const say = (text: string): ModelEvent[] => [{ type: 'text_delta', text }, { type: 'stop', reason: 'end_turn' }];
-export const useTool = (id: string, name: string, args: unknown): ModelEvent[] => [
-  { type: 'tool_call', id, name, arguments: JSON.stringify(args) },
-  { type: 'stop', reason: 'tool_use' },
-];
+/** The scripting vocabulary (ADR-111): one step per model request, replayed by the real Pi loop. */
+export type Step = ScriptStep;
+export { say, useTool };
 
-export async function setup(options: { metrics?: (entry: EngineMetrics) => void; confirmTrust?: boolean; confirmWrite?: boolean; confirmPermissions?: boolean; script?: Step[]; cancelGraceMs?: number; cancelRetryMs?: number; contextWindow?: number; maxOutputTokens?: number; providerKind?: ModelProvider['kind']; summary?: string; maxTranscriptChars?: number; sleep?: (ms: number, signal: AbortSignal) => Promise<void> } = {}) {
+export async function setup(
+  options: {
+    metrics?: (entry: EngineMetrics) => void;
+    confirmTrust?: boolean;
+    confirmWrite?: boolean;
+    confirmPermissions?: boolean;
+    script?: Step[];
+    cancelGraceMs?: number;
+    contextWindow?: number;
+    maxOutputTokens?: number;
+    providerKind?: ModelProvider['kind'];
+    summary?: string;
+    /** Pi's native auto-retry with fast waits (the old engine's injected retry sleep). */
+    retry?: { readonly maxRetries?: number; readonly baseDelayMs?: number };
+    /** Extra models discovery reports beside the scripted one (a second model to resume with). */
+    extraModels?: readonly ModelInfo[];
+  } = {},
+) {
   const driver: SqlDriver = await createSqlDriver({ path: ':memory:' });
   migrate(driver);
   const dataDir = tempDir('cas-r3-data-');
   const requests: ModelRequest[] = [];
-  /** Waits between retries: recorded, not spent. */
-  const waits: number[] = [];
   const script: Step[] = options.script ?? [];
+  const modelInfo = (id = 'scripted-model', displayName = 'scripted'): ModelInfo => ({
+    id,
+    displayName,
+    contextWindow: options.contextWindow ?? null,
+    maxOutputTokens: options.maxOutputTokens ?? null,
+    capabilities: [],
+    source: 'provider_api',
+  });
+  // The registry-side provider: discovery and health only. Inference runs
+  // through the scripted Pi runtime below, never through this stream.
   const provider = (): ModelProvider => ({
     id: 'scripted',
     kind: options.providerKind ?? 'openai',
     location: 'cloud',
-    listModels: async () =>
-      options.contextWindow === undefined
-        ? []
-        : [{ id: 'scripted-model', displayName: 'scripted', contextWindow: options.contextWindow, maxOutputTokens: options.maxOutputTokens ?? 1024, capabilities: [], source: 'provider_api' }],
+    listModels: async () => [modelInfo(), ...(options.extraModels ?? []).map((model) => model)],
     healthCheck: async () => ({ ok: true }),
-    async *stream(request, signal) {
-      requests.push(request);
-      // Summaries are the only requests without tools.
-      if (request.tools === undefined && options.summary !== undefined) {
-        yield* say(options.summary);
-        return;
-      }
-      const step = script.shift();
-      if (step === undefined) throw new Error('script exhausted');
-      for (const event of step(request)) {
-        if (signal.aborted) return;
-        if (event instanceof Error) throw event;
-        yield event;
-      }
+    // Never called: inference runs through the scripted Pi runtime, so the
+    // registry-side stream only has to exist and refuse honestly.
+    stream(): AsyncIterable<ModelEvent> {
+      throw new Error('inference is scripted through the Pi engine in tests');
     },
+  });
+  const runtime = await buildScriptedRuntime({
+    script,
+    requests,
+    ...(options.summary === undefined ? {} : { summary: options.summary }),
   });
   const create = (): CoreHostServices => createCoreHostServices({
     ...(options.metrics === undefined ? {} : { metrics: options.metrics }),
     ...(options.cancelGraceMs === undefined ? {} : { cancelGraceMs: options.cancelGraceMs }),
-    ...(options.cancelRetryMs === undefined ? {} : { cancelRetryMs: options.cancelRetryMs }),
-    ...(options.maxTranscriptChars === undefined ? {} : { maxTranscriptChars: options.maxTranscriptChars }),
+    ...(options.retry === undefined ? {} : { retry: options.retry }),
     driver,
-    retry: {
-      random: () => 0.5,
-      sleep: async (ms, signal) => {
-        waits.push(ms);
-        await options.sleep?.(ms, signal);
-      },
-    },
     secretChannel: { encrypt: async (v) => v, decrypt: async (v) => v, close: () => undefined },
     providerFactory: provider,
+    modelRuntime: runtime,
     pickFolder: async () => currentPick,
     confirmFolderTrust: async () => options.confirmTrust ?? true,
     dbPath: join(dataDir, 'studio.db'),
+    dataDir,
     tools: {
       checkpointsDir: join(dataDir, 'checkpoints'),
       protectedRoots: [dataDir],
@@ -105,13 +113,17 @@ export async function setup(options: { metrics?: (entry: EngineMetrics) => void;
     return (await handler(params)) as T;
   };
   const { provider: prv } = await call<{ provider: ProviderDTO }>('providers.upsert', {
-    kind: 'openai',
+    kind: options.providerKind ?? 'openai',
     name: 'cloud',
     location: 'cloud',
     baseUrl: 'https://api.example.test/v1',
   });
   const modelRef = { providerId: prv.id, modelId: 'scripted-model' };
-  if (options.contextWindow !== undefined) await call('models.refresh', { providerId: prv.id });
+  // The model row must exist for the run to resolve; discovery also refreshes
+  // the scripted runtime's provider registration from SQLite.
+  await call('models.refresh', { providerId: prv.id });
+  // Let the async provider refresh land before the first run.
+  await new Promise((resolve) => setTimeout(resolve, 0));
 
   async function addFolder(projectId: string, folder: string): Promise<ProjectDTO> {
     currentPick = folder;
@@ -167,7 +179,6 @@ export async function setup(options: { metrics?: (entry: EngineMetrics) => void;
       return services;
     },
     requests,
-    waits,
     script,
     modelRef,
     addFolder,

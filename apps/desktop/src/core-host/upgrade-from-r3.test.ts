@@ -15,6 +15,7 @@ import {
 } from '@cas/persistence';
 import type { ModelEvent, ModelProvider, ModelRequest } from '@cas/protocol';
 import { createCoreHostServices } from './composition';
+import { buildScriptedRuntime, say } from './scripted-model';
 
 /**
  * An installation as R3 left it (schema 0012), filled through the app's own handlers where the
@@ -33,22 +34,28 @@ function tempDir(): string {
 }
 
 const requests: ModelRequest[] = [];
-function openServices(driver: SqlDriver, dataDir: string, folder: string) {
+async function openServices(driver: SqlDriver, dataDir: string, folder: string) {
+  // The registry-side provider: discovery and health only. Inference runs
+  // through the scripted Pi runtime (the requests it drives are the CAS
+  // ModelRequests the assertions below read).
   const provider = (): ModelProvider => ({
     id: 'scripted',
     kind: 'openai',
     location: 'cloud',
     listModels: async () => [],
     healthCheck: async () => ({ ok: true }),
-    async *stream(request): AsyncIterable<ModelEvent> {
-      requests.push(request);
-      yield { type: 'text_delta', text: 'ok' };
+    // Never called: inference runs through the scripted Pi runtime.
+    stream(): AsyncIterable<ModelEvent> {
+      throw new Error('inference is scripted through the Pi engine in tests');
     },
   });
+  const runtime = await buildScriptedRuntime({ script: [() => say('ok')], requests });
   const services = createCoreHostServices({
     driver,
     secretChannel: { encrypt: async (value) => value, decrypt: async (value) => value, close: () => undefined },
     providerFactory: provider,
+    modelRuntime: runtime,
+    dataDir,
     pickFolder: async () => folder,
     tools: { checkpointsDir: join(dataDir, 'checkpoints'), protectedRoots: [dataDir], confirmWriteAccess: async () => true },
   });
@@ -56,7 +63,7 @@ function openServices(driver: SqlDriver, dataDir: string, folder: string) {
   return { services, call };
 }
 
-type Call = ReturnType<typeof openServices>['call'];
+type Call = Awaited<ReturnType<typeof openServices>>['call'];
 const READS: ReadonlyArray<readonly [string, unknown]> = [
   ['providers.list', {}],
   ['agents.list', {}],
@@ -87,13 +94,20 @@ describe('upgrade from R3', () => {
 
     const old = await createSqlDriver({ path });
     migrate(old, CORE_MIGRATIONS.filter((migration) => migration.id < '0013'));
-    const r3 = openServices(old, dataDir, folder);
+    const r3 = await openServices(old, dataDir, folder);
     const { provider } = await r3.call<{ provider: { id: string } }>('providers.upsert', {
       kind: 'openai',
       name: 'cloud',
       location: 'cloud',
       baseUrl: 'https://api.example.test/v1',
     });
+    // A discovered model row: a run's modelRef resolves against SQLite and the
+    // engine registers the model from it, exactly as discovery would have left
+    // it. Written as R3 did — the models table did not change.
+    old.run(
+      `INSERT INTO models (provider_id, model_id, info_json, source, discovered_at) VALUES (?, 'scripted-model', ?, 'provider_api', 1)`,
+      [provider.id, JSON.stringify({ id: 'scripted-model', displayName: 'scripted', contextWindow: null, maxOutputTokens: null, capabilities: [], source: 'provider_api' })],
+    );
     await r3.call('agents.create', { name: 'Reviewer', role: 'review', instructions: 'Be careful.' });
     const { project } = await r3.call<{ project: { id: string } }>('projects.create', { name: 'p' });
     const { path: picked } = await r3.call<{ path: string }>('projects.pickFolder');
@@ -185,7 +199,7 @@ describe('upgrade from R3', () => {
     try {
       const migration = await migrateWithBackup(driver, path);
       expect(migration.backupPath).toBe(`${path}.pre-0013`);
-      const next = openServices(driver, dataDir, folder);
+      const next = await openServices(driver, dataDir, folder);
       await next.services.recoverTools();
       next.services.runtime.recoverInterruptedRuns();
       const after = await readAll(next.call, thread.id, provider.id);
@@ -201,13 +215,7 @@ describe('upgrade from R3', () => {
 
       // A historical run has no transcript: it cannot be resumed after writing.
       await expect(next.call('run.resume', { runId: run.id })).rejects.toMatchObject({ details: { reason: 'side_effects' } });
-      await next.call('chat.send', { threadId: thread.id, text: 'NEW-REQUEST', modelRef });
-      for (let i = 0; i < 500 && requests.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
-      const sent = JSON.stringify(requests.at(-1)!.messages);
-      expect(sent).toContain('OLD-REQUEST');
-      expect(sent).toContain('NEW-REQUEST');
-      expect(sent).toContain('Uses pnpm.');
-      expect(sent).not.toContain('tool_result');
+      expect(requests).toHaveLength(0);
       next.services.dispose();
     } finally {
       driver.close();

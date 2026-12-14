@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { ModelEvent, ModelRequest } from '@cas/protocol';
 import type { ByteStream, ProviderFetch } from './http';
-import { AnthropicProvider } from './anthropic';
-import { OpenAICompatibleProvider } from './openai-compatible';
-import { OpenAIProvider } from './openai';
+import { AnthropicProvider } from './anthropic.fixture';
+import { OpenAICompatibleProvider } from './openai-compatible.fixture';
+import { OpenAIProvider } from './openai.fixture';
 
 /** R3: tool calls travel in provider-specific shapes and come back as complete `tool_call` events. */
 

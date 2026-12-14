@@ -13,8 +13,8 @@ const userMessages = async (ctx: Ctx, threadId: string) =>
 const note = (request: ModelRequest) => JSON.stringify(request.messages).match(/there is an active work (plan [^.]*)\./)?.[1] ?? null;
 const pause = () => new Promise((resolve) => setTimeout(resolve, 5));
 
-async function twoRuns(script: Step[] = []) {
-  const ctx = await setup({ script: [create, complete('c2', 1, 't1'), () => say('uno hecho'), complete('c3', 2, 't2'), () => say('dos hecho'), ...script] });
+async function twoRuns(script: Step[] = [], extra: Partial<Parameters<typeof setup>[0]> = {}) {
+  const ctx = await setup({ script: [create, complete('c2', 1, 't1'), () => say('uno hecho'), complete('c3', 2, 't2'), () => say('dos hecho'), ...script], ...extra });
   const { thread } = await ctx.call<{ thread: ThreadSummary }>('threads.create', {});
   await ctx.runUntilSettled(thread.id, 'primera');
   await pause();
@@ -50,7 +50,10 @@ describe('plans across the life of a conversation (E11.1e)', () => {
   });
 
   it('survives archiving and a restart, and stays with the conversation under another model', async () => {
-    const { ctx, threadId } = await twoRuns([() => useTool('c4', 'plan__get', {}), () => say('ok')]);
+    const { ctx, threadId } = await twoRuns([() => useTool('c4', 'plan__get', {}), () => say('ok')], {
+      // The conversation continues under a different model; it must keep its plan.
+      extraModels: [{ id: 'other-model', displayName: 'other', contextWindow: null, maxOutputTokens: null, capabilities: [], source: 'provider_api' }],
+    });
     const before = await plans(ctx, threadId);
     await ctx.call('threads.organize', { threadId, archived: true });
     await ctx.restart();

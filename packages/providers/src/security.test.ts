@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { CREDENTIAL_TRANSPORT_MESSAGE, DomainError } from '@cas/protocol';
-import { AnthropicProvider } from './anthropic';
-import { OpenAICompatibleProvider } from './openai-compatible';
-import { OpenAIProvider } from './openai';
+import { AnthropicProvider } from './anthropic.fixture';
+import { OpenAICompatibleProvider } from './openai-compatible.fixture';
+import { OpenAIProvider } from './openai.fixture';
 import { assertCredentialTransport } from './security';
 
 const INSECURE = 'http://10.0.0.5:8080/v1';

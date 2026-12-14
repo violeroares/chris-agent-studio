@@ -19,7 +19,7 @@ describe('agent work plans (E11.1)', () => {
       script: [
         () => useTool('c1', 'plan__create', create),
         () => useTool('c2', 'plan__update', { plan: 1, v: 1, changes: [{ task: 't1', status: 'in_progress' }] }),
-        () => useTool('c3', 'fs__list', { path: '.' }),
+        () => useTool('c3', 'ls', { path: '.' }),
         () => say('listo'),
         () => useTool('c4', 'plan__get', {}),
         () => say('sigo'),
