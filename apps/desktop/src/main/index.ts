@@ -693,8 +693,9 @@ function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 800,
-    // R0-UX: 960 px blocked usable narrow windows; the adaptive sidebar
-    // (overlay under ~945 px) keeps the layout valid down to 500 px.
+    // R0-UX: the adaptive sidebar (overlay under ~945 px) plus the responsive
+    // right panel / project rail keep the layout valid down to Claude
+    // Desktop's minimum width (~500 px) without shrinking type or icons.
     minWidth: 500,
     minHeight: 600,
     show: false,

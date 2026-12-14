@@ -5,7 +5,7 @@ import {
   projectColors,
   type ProjectPresentation,
 } from './project-presentation';
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   MEMORY_LIST_METHOD,
@@ -14,6 +14,8 @@ import {
   ARTIFACTS_LIST_METHOD,
   artifactsGetResultSchema,
   artifactsListResultSchema,
+  RUNS_LIST_METHOD,
+  runsListResultSchema,
   type ThreadSummary,
   type ModelRef,
   PROJECTS_SET_FOLDER_ACCESS_METHOD,
@@ -55,7 +57,7 @@ import {
   useThreads,
   type WorkspaceClient,
 } from '../workspace/data';
-import { EmptyState, Note, ProjectedDialog } from './ui';
+import { EmptyState, Note, PageHeader, ProjectedDialog } from './ui';
 
 async function pickFolder(client: WorkspaceClient): Promise<string | null> {
   return projectsPickFolderResultSchema.parse(await pickFolderPath(client)).path;
@@ -217,7 +219,7 @@ function ProjectDialog({
   );
   const sections = [
     { id: 'general', label: 'projectGeneral', icon: 'sliders' },
-    { id: 'memory', label: 'v24_projectMemory', icon: 'brain' },
+    { id: 'memory', label: 'memory', icon: 'brain' },
     { id: 'environment', label: 'ctxp_environment', icon: 'laptop' },
     { id: 'permissions', label: 'projectedPermissions', icon: 'shield' },
   ] as const;
@@ -444,6 +446,35 @@ export type ProjectChatRenderer = (props: {
   onAgentChange: (agentId: string | null | undefined) => void;
 }) => ReactNode;
 
+/* Right-rail width: persisted per workspace so a resize survives close/reopen and restarts.
+ * Clamped so the conversation column is never squeezed below a usable width. */
+const RAIL_MIN_W = 246;
+const RAIL_DEFAULT_W = 340;
+const RAIL_MAX_W = 480;
+const RAIL_STORAGE_KEY = 'cas.project.railWidth';
+
+function readRailWidth(): number {
+  try {
+    const value = Number(globalThis.localStorage?.getItem(RAIL_STORAGE_KEY));
+    return Number.isFinite(value) && value >= RAIL_MIN_W ? Math.min(value, RAIL_MAX_W) : RAIL_DEFAULT_W;
+  } catch {
+    return RAIL_DEFAULT_W;
+  }
+}
+
+function clampRailW(width: number, available: number): number {
+  const max = Math.min(RAIL_MAX_W, Math.max(RAIL_MIN_W, Math.round(available * 0.5)));
+  return Math.min(Math.max(width, RAIL_MIN_W), max);
+}
+
+function writeRailWidth(width: number): void {
+  try {
+    globalThis.localStorage?.setItem(RAIL_STORAGE_KEY, String(Math.round(width)));
+  } catch {
+    /* Optional visual preference. */
+  }
+}
+
 function ProjectWorkspace({
   client,
   project,
@@ -453,6 +484,8 @@ function ProjectWorkspace({
   onEdit,
   onMemory,
   modelRef,
+  openUsageNonce,
+  openPanelNonce,
 }: {
   client: WorkspaceClient;
   project: ProjectDTO;
@@ -462,12 +495,79 @@ function ProjectWorkspace({
   onEdit: () => void;
   onMemory: () => void;
   modelRef: ModelRef | null;
+  openUsageNonce?: number | undefined;
+  openPanelNonce?: number | undefined;
 }) {
   const { t, i18n } = useTranslation();
   const threads = useThreads(client);
   const artifacts = useRemote(client, ARTIFACTS_LIST_METHOD, {}, artifactsListResultSchema);
+  // Real per-thread run state for the thread groups (newest-first; first hit wins).
+  const runs = useRemote(client, RUNS_LIST_METHOD, { limit: 200 }, runsListResultSchema);
   const [selection, setSelection] = useState<{ thread: ThreadSummary | null; revision: number } | null>(null);
-  const [panel, setPanel] = useState<'threads' | 'context' | null>('threads');
+  const [railTab, setRailTab] = useState<'threads' | 'context'>('threads');
+  const [rightPanel, setRightPanel] = useState<'rail' | 'usage' | null>('rail');
+  const [railW, setRailW] = useState<number>(readRailWidth);
+  const [railDrag, setRailDrag] = useState(false);
+  // A new nonce is a button press: applied while rendering, once per value.
+  const [seenUsageNonce, setSeenUsageNonce] = useState(0);
+  if (openUsageNonce !== undefined && openUsageNonce !== seenUsageNonce) {
+    setSeenUsageNonce(openUsageNonce);
+    if (openUsageNonce > 0) setRightPanel('usage');
+  }
+  const [seenPanelNonce, setSeenPanelNonce] = useState(0);
+  if (openPanelNonce !== undefined && openPanelNonce !== seenPanelNonce) {
+    setSeenPanelNonce(openPanelNonce);
+    if (openPanelNonce > 0) setRightPanel((cur) => (cur === null ? 'rail' : null));
+  }
+  // Narrow windows auto-hide the right rail (the conversation keeps all the
+  // width); the previous panel is restored when the window widens again.
+  const [narrow, setNarrow] = useState(() => globalThis.matchMedia?.('(max-width: 1000px)').matches ?? false);
+  const prevRightPanel = useRef<'rail' | 'usage' | null>(null);
+  useEffect(() => {
+    const mq = globalThis.matchMedia?.('(max-width: 1000px)');
+    if (mq === undefined) return;
+    const onChange = () => setNarrow(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  useEffect(() => {
+    if (narrow) {
+      setRightPanel((cur) => {
+        if (cur !== null) {
+          prevRightPanel.current = cur;
+          return null;
+        }
+        return cur;
+      });
+    } else if (prevRightPanel.current !== null) {
+      setRightPanel(prevRightPanel.current);
+      prevRightPanel.current = null;
+    }
+  }, [narrow]);
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
+  const startRailDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const node = workspaceRef.current;
+    if (node === null) return;
+    event.preventDefault();
+    setRailDrag(true);
+    document.body.style.cursor = 'col-resize';
+    const move = (pointer: PointerEvent) => {
+      const rect = node.getBoundingClientRect();
+      setRailW(clampRailW(rect.right - pointer.clientX, rect.width));
+    };
+    const up = () => {
+      setRailDrag(false);
+      document.body.style.cursor = '';
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      setRailW((width) => {
+        writeRailWidth(width);
+        return width;
+      });
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
   const [query, setQuery] = useState('');
   const [agentId, setAgentId] = useState<string | null | undefined>();
   const [artifactId, setArtifactId] = useState<string | null>(null);
@@ -511,9 +611,33 @@ function ProjectWorkspace({
   const visible = own.filter((thread) =>
     thread.title.toLocaleLowerCase(i18n.language).includes(query.trim().toLocaleLowerCase(i18n.language)),
   );
+  const runStatusByThread = new Map<string, string>();
+  for (const run of runs.data?.runs ?? []) if (!runStatusByThread.has(run.threadId)) runStatusByThread.set(run.threadId, run.status);
+  const stateOf = (thread: ThreadSummary): 'active' | 'waiting' | 'inactive' => {
+    const status = runStatusByThread.get(thread.id);
+    if (status === 'queued' || status === 'streaming') return 'active';
+    if (status === 'interrupted') return 'waiting';
+    return 'inactive';
+  };
+  const pinnedThreads = visible.filter((thread) => thread.pinned === true);
+  const ungrouped = visible.filter((thread) => thread.pinned !== true);
+  const activeThreads = ungrouped.filter((thread) => stateOf(thread) === 'active');
+  const waitingThreads = ungrouped.filter((thread) => stateOf(thread) === 'waiting');
+  const inactiveThreads = ungrouped.filter((thread) => stateOf(thread) === 'inactive');
+  const threadArtifacts = (threadId: string) => results.filter((item) => item.threadId === threadId);
+  const threadGroups = [
+    { key: 'pinned', label: t('projectPinnedHeading'), icon: 'pin', threads: pinnedThreads },
+    { key: 'active', label: t('groupActive'), icon: 'refresh', threads: activeThreads },
+    { key: 'waiting', label: t('groupWaiting'), icon: 'clock', threads: waitingThreads },
+    { key: 'inactive', label: t('groupInactive'), icon: 'chat', threads: inactiveThreads },
+  ] as const;
   const revision = selection?.revision ?? 0;
   return (
-    <div className={'project-workspace' + (panel === null ? ' project-workspace-full' : '')}>
+    <div
+      ref={workspaceRef}
+      className={'project-workspace' + (rightPanel === null ? ' project-workspace-full' : '')}
+      style={{ '--railw': `${railW}px` } as CSSProperties}
+    >
       <section className="project-conversation" aria-label={t('conversations')}>
         {renderProjectChat ? (
           (threads.data !== undefined || selection !== null) &&
@@ -521,7 +645,7 @@ function ProjectWorkspace({
             project,
             thread: current,
             chatKey: project.id + '/' + revision,
-            openContext: () => setPanel('context'),
+            openContext: () => setRightPanel('usage'),
             agentId,
             onAgentChange: setAgentId,
             onCreated: (thread) => {
@@ -537,149 +661,219 @@ function ProjectWorkspace({
           </button>
         )}
       </section>
-      {panel === null ? (
-        <button
-          type="button"
-          className="ib project-show-panel"
-          aria-label={t('contextPanel')}
-          onClick={() => setPanel('threads')}
-        >
-          <Icon name="panelR" size="sm" />
-        </button>
-      ) : (
-        <aside className="project-workspace-rail" aria-label={t('contextPanel')}>
-          <div className="project-rail-head">
-            <button
-              type="button"
-              className="btn ghost sm"
-              aria-pressed={panel === 'threads'}
-              onClick={() => setPanel('threads')}
-            >
-              <Icon name="chat" size="sm" />
-              {t('projectThreads')}
-            </button>
-            <button
-              type="button"
-              className="btn ghost sm"
-              aria-pressed={panel === 'context'}
-              onClick={() => setPanel('context')}
-            >
-              <Icon name="doc" size="sm" />
-              {t('projectContext')}
-            </button>
-            <div className="grow" />
-            <button
-              type="button"
-              className="ib sm"
-              data-testid="project-new-conversation"
-              aria-label={t('newChat')}
-              title={t('newChat')}
-              onClick={() => {
-                setPanel('threads');
-                select(null);
-              }}
-            >
-              <Icon name="plus" size="sm" />
-            </button>
-            <button
-              type="button"
-              className="ib sm"
-              aria-label={t('v24_close')}
-              onClick={() => setPanel(null)}
-            >
-              <Icon name="panelR" size="sm" />
-            </button>
-          </div>
-          {panel === 'threads' ? (
-            <div className="project-rail-body">
-              {own.length > 0 && (
-                <label className="project-search-field">
-                  <Icon name="search" size="sm" />
-                  <input
-                    type="search"
-                    aria-label={t('projectThreadSearch')}
-                    placeholder={t('projectThreadSearch')}
-                    value={query}
-                    onChange={(event) => setQuery(event.target.value)}
-                  />
-                </label>
-              )}
-              {results.length > 0 && (
-                <details className="project-result-fold" open>
-                  <summary>{t('artifacts')}</summary>
-                  <div className="project-result-strip">
-                    {results.map((item) => (
-                      <button
-                        type="button"
-                        key={item.id}
-                        onClick={() => setArtifactId(item.id)}
-                        className="project-result"
-                      >
-                        <span className="project-result-preview">{item.preview}</span>
-                        <strong>{item.title}</strong>
-                      </button>
-                    ))}
-                  </div>
-                </details>
-              )}
-              {threads.error !== undefined && (
-                <p className="note err" role="alert">
-                  {threads.error}
-                </p>
-              )}
-              <ul className="project-thread-list">
-                {visible.map((thread) => (
-                  <li key={thread.id}>
-                    <button
-                      type="button"
-                      aria-label={thread.title}
-                      aria-current={thread.id === current?.id ? 'true' : undefined}
-                      onClick={() => select(thread)}
-                    >
-                      <Icon name="chat" size="sm" />
-                      <span>{thread.title}</span>
-                      <time dateTime={thread.updatedAt}>{relativeTime(thread.updatedAt, i18n.language)}</time>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : (
-            <div className="project-rail-body">
-              {project.description && <p className="project-description">{project.description}</p>}
-              <AsideSection
-                icon="doc"
-                title="v24_projectInstructions"
-                action={{ label: 'projectEditInstructions', icon: 'edit', onClick: onEdit }}
-              >
-                {project.instructions && <p className="prewrap">{project.instructions}</p>}
-              </AsideSection>
-              <ProjectDocs client={client} projectId={project.id} />
-              {(!current || !modelRef) && project.folders.length > 0 && (
-                <AsideSection icon="folder" title="projectedFolders">
-                  {project.folders.map((folder) => (
-                    <p className="mono prewrap" key={folder.id}>
-                      {folder.path}
-                    </p>
-                  ))}
-                </AsideSection>
-              )}
-              {current && modelRef ? (
+      {rightPanel !== null && (
+        <aside className="project-workspace-rail" aria-label={t('contextPanel')}> 
+          {rightPanel === 'usage' ? (
+            <>
+              <div className="project-rail-head">
+                <button
+                  type="button"
+                  className="ib sm"
+                  aria-label={t('back')}
+                  title={t('back')}
+                  onClick={() => setRightPanel('rail')}
+                >
+                  <Icon name="chevL" size="sm" />
+                </button>
+                <span className="lbl-s grow">{t('contextTitle')}</span>
+              </div>
+              <div className="project-rail-body">
                 <ContextBody
-                  hasConversation
+                  hasConversation={current !== null}
                   client={client}
-                  threadId={current.id}
+                  threadId={current?.id ?? null}
                   modelRef={modelRef}
                   onOpenMemory={onMemory}
                 />
-              ) : (
-                <button type="button" className="btn ghost sm" onClick={onMemory}>
-                  <Icon name="brain" size="sm" />
-                  {t('v24_seeMemory')}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="project-rail-head">
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  aria-pressed={railTab === 'threads'}
+                  onClick={() => setRailTab('threads')}
+                >
+                  <Icon name="chat" size="sm" />
+                  {t('projectThreads')}
                 </button>
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  aria-pressed={railTab === 'context'}
+                  onClick={() => setRailTab('context')}
+                >
+                  <Icon name="doc" size="sm" />
+                  {t('projectContext')}
+                </button>
+                <button
+                  type="button"
+                  className="ib sm"
+                  data-testid="project-new-conversation"
+                  aria-label={t('newChat')}
+                  title={t('newChat')}
+                  onClick={() => {
+                    setRightPanel('rail');
+                    setRailTab('threads');
+                    select(null);
+                  }}
+                >
+                  <Icon name="plus" size="sm" />
+                </button>
+                <div className="grow" />
+                <button
+                  type="button"
+                  className="ib sm"
+                  aria-label={t('contextPanel')}
+                  title={t('contextPanel')}
+                  onClick={() => setRightPanel(null)}
+                >
+                  <Icon name="panelR" size="sm" />
+                </button>
+              </div>
+              {railTab === 'threads' ? (
+                <div className="project-rail-body project-rail-threads">
+                  {own.length > 0 && (
+                    <label className="project-search-field">
+                      <Icon name="search" size="sm" />
+                      <input
+                        type="search"
+                        aria-label={t('projectThreadSearch')}
+                        placeholder={t('projectThreadSearch')}
+                        value={query}
+                        onChange={(event) => setQuery(event.target.value)}
+                      />
+                    </label>
+                  )}
+                  {threads.error !== undefined && (
+                    <p className="note err" role="alert">
+                      {threads.error}
+                    </p>
+                  )}
+                  {results.length > 0 && (
+                    <details className="project-group project-artifacts-group" open>
+                      <summary>
+                        <Icon name="doc" size="sm" />
+                        <span className="group-label">{t('artifacts')}</span>
+                        <span className="group-count">{results.length}</span>
+                        <Icon name="chevD" size="sm" />
+                      </summary>
+                      <div className="project-artifact-strip">
+                        {results.map((item) => (
+                          <button
+                            type="button"
+                            key={item.id}
+                            className="project-artifact-card"
+                            onClick={() => setArtifactId(item.id)}
+                          >
+                            <span className="project-artifact-thumb">{item.preview.slice(0, 90)}</span>
+                            <span className="project-artifact-meta">
+                              <strong>{item.title}</strong>
+                              <time dateTime={item.updatedAt}>{relativeTime(item.updatedAt, i18n.language)}</time>
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </details>
+                  )}
+                  {threadGroups
+                    .filter((group) => group.threads.length > 0)
+                    .map((group) => (
+                      <details className="project-group" key={group.key} open>
+                        <summary>
+                          <Icon name={group.icon} size="sm" />
+                          <span className="group-label">{group.label}</span>
+                          <span className="group-count">{group.threads.length}</span>
+                          <Icon name="chevD" size="sm" />
+                        </summary>
+                        <ul className="project-thread-list">
+                          {group.threads.map((thread) => (
+                            <li key={thread.id}>
+                              <button
+                                type="button"
+                                aria-label={thread.title}
+                                aria-current={thread.id === current?.id ? 'true' : undefined}
+                                onClick={() => select(thread)}
+                              >
+                                <Icon name={group.icon} size="sm" />
+                                <span className="thread-title">{thread.title}</span>
+                                <time dateTime={thread.updatedAt}>{relativeTime(thread.updatedAt, i18n.language)}</time>
+                              </button>
+                              {threadArtifacts(thread.id).length > 0 && (
+                                <div className="project-thread-artifacts">
+                                  {threadArtifacts(thread.id).map((item) => (
+                                    <button
+                                      type="button"
+                                      key={item.id}
+                                      className="project-result"
+                                      onClick={() => setArtifactId(item.id)}
+                                    >
+                                      <span className="project-result-preview">{item.preview}</span>
+                                      <strong>{item.title}</strong>
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    ))}
+                  {own.length === 0 && <p className="muted">{t('projectThreadsEmpty')}</p>}
+                </div>
+              ) : (
+                <div className="project-rail-body">
+                  {project.description && <p className="project-description">{project.description}</p>}
+                  <AsideSection
+                    icon="doc"
+                    title="v24_projectInstructions"
+                    action={{ label: 'projectEditInstructions', icon: 'edit', onClick: onEdit }}
+                  >
+                    {project.instructions && <p className="prewrap">{project.instructions}</p>}
+                  </AsideSection>
+                  {project.folders.length > 0 && (
+                    <AsideSection icon="folder" title="projectedFolders">
+                      {project.folders.map((folder) => (
+                        <p className="mono prewrap" key={folder.id}>
+                          {folder.path}
+                        </p>
+                      ))}
+                    </AsideSection>
+                  )}
+                  <ProjectDocs client={client} projectId={project.id} />
+                  {results.length > 0 && (
+                    <details className="project-result-fold" open>
+                      <summary>{t('artifacts')}</summary>
+                      <div className="project-result-strip">
+                        {results.map((item) => (
+                          <button
+                            type="button"
+                            key={item.id}
+                            onClick={() => setArtifactId(item.id)}
+                            className="project-result"
+                          >
+                            <span className="project-result-preview">{item.preview}</span>
+                            <strong>{item.title}</strong>
+                          </button>
+                        ))}
+                      </div>
+                    </details>
+                  )}
+                </div>
               )}
-            </div>
+            </>
           )}
+          <div
+            className={`rz rz-v project-rail-resizer${railDrag ? ' drag' : ''}`}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t('resizeContextPanel')}
+            tabIndex={0}
+            data-testid="project-rail-resizer"
+            onPointerDown={startRailDrag}
+          />
         </aside>
       )}
       {artifactId !== null && (
@@ -1014,17 +1208,23 @@ export function ProjectsPage({
   onNewConversation,
   onOpenPermissions,
   initialProjectId,
+  openProjectId,
+  onOpenProjectChange,
   renderProjectChat,
   modelRef = null,
+  openUsageNonce,
 }: {
   onOpenPermissions: (projectId: string) => void;
   initialProjectId?: string | undefined;
+  openProjectId?: string | null | undefined;
+  onOpenProjectChange?: ((id: string | null) => void) | undefined;
   modelRef?: ModelRef | null;
   client: WorkspaceClient | null;
   navigate: (route: Route) => void;
   onOpenThread: (threadId: string) => void;
   onNewConversation: (projectId: string) => void;
   renderProjectChat?: ProjectChatRenderer | undefined;
+  openUsageNonce?: number | undefined;
 }) {
   const { t, i18n } = useTranslation();
   const projects = useProjects(client);
@@ -1036,11 +1236,19 @@ export function ProjectsPage({
   const [showArchived, setShowArchived] = useState(false);
   const [presentation, setPresentation] = useState(projectPresentation);
   const [projectMenu, setProjectMenu] = useState<{ anchor: HTMLElement; project: ProjectDTO } | null>(null);
-  const [openId, setOpenId] = useState<string | null>(initialProjectId ?? null);
+  // The open project is owned by the navigation history (App) so back/forward
+  // move between list and room; the local state only mirrors it.
+  const [localOpenId, setOpenIdState] = useState<string | null>(initialProjectId ?? null);
+  const openId = openProjectId === undefined ? localOpenId : openProjectId;
+  const setOpenId = (id: string | null): void => {
+    setOpenIdState(id);
+    onOpenProjectChange?.(id);
+  };
   const [dialog, setDialog] = useState<{ kind: 'create' } | { kind: 'edit' | 'delete'; id: string } | null>(
     null,
   );
   const [warning, setWarning] = useState<string | null>(null);
+  const [panelNonce, setPanelNonce] = useState(0);
   const close = () => setDialog(null);
   const changePresentation = (id: string, patch: ProjectPresentation) => {
     const next = { ...presentation, [id]: { ...presentation[id], ...patch } };
@@ -1070,12 +1278,6 @@ export function ProjectsPage({
     ? []
     : [
         {
-          id: 'settings',
-          label: t('projectSettings'),
-          icon: 'sliders',
-          onSelect: () => setDialog({ kind: 'edit', id: requestedProject.id }),
-        },
-        {
           id: 'pin',
           label: t(presentationOfMenu?.pinned ? 'projectUnpin' : 'projectPin'),
           icon: 'pin',
@@ -1084,6 +1286,7 @@ export function ProjectsPage({
         {
           id: 'archive',
           label: t(presentationOfMenu?.archived ? 'projectRestore' : 'projectArchive'),
+          icon: 'archive',
           onSelect: () => {
             changePresentation(requestedProject.id, { archived: !presentationOfMenu?.archived });
             if (openId === requestedProject.id) setOpenId(null);
@@ -1156,16 +1359,6 @@ export function ProjectsPage({
       {open && client ? (
         <div className="project-room" data-testid="project-detail">
           <div className="project-room-head">
-            <button
-              type="button"
-              className="ib sm"
-              data-testid="project-back"
-              aria-label={t('projects')}
-              title={t('projects')}
-              onClick={() => setOpenId(null)}
-            >
-              <Icon name="chevL" size="sm" />
-            </button>
             {badge(open)}
             <h1>{open.name}</h1>
             {more(open)}
@@ -1177,7 +1370,16 @@ export function ProjectsPage({
               title={t('projectSettings')}
               onClick={() => setDialog({ kind: 'edit', id: open.id })}
             >
-              <Icon name="sliders" size="sm" />
+              <Icon name="gear" size="sm" />
+            </button>
+            <button
+              type="button"
+              className="ib sm project-head-panel"
+              aria-label={t('contextPanel')}
+              title={t('contextPanel')}
+              onClick={() => setPanelNonce((current) => current + 1)}
+            >
+              <Icon name="panelR" size="sm" />
             </button>
           </div>
           {alert && (
@@ -1195,50 +1397,57 @@ export function ProjectsPage({
             modelRef={modelRef ?? open.defaultModelRef}
             onEdit={() => setDialog({ kind: 'edit', id: open.id })}
             onMemory={() => navigate('memory')}
+            openUsageNonce={openUsageNonce}
+            openPanelNonce={panelNonce}
           />
         </div>
       ) : (
         <div className="project-catalog">
-          <div className="project-catalog-head">
-            <h1>{t('projects')}</h1>
-            <span className="grow" />
-            {client && (list?.length ?? 0) > 0 && (
+          <PageHeader
+            title="projects"
+            description="projectedProjectsSubtitle"
+            actions={
               <>
-                <button
-                  type="button"
-                  className="ib"
-                  aria-label={t('projectSearch')}
-                  aria-expanded={searchOpen}
-                  onClick={() => {
-                    setSearchOpen(!searchOpen);
-                    if (searchOpen) setQuery('');
-                  }}
-                >
-                  <Icon name="search" size="sm" />
-                </button>
-                <button
-                  type="button"
-                  className="ib"
-                  aria-label={t('projectedSort')}
-                  aria-haspopup="menu"
-                  aria-expanded={sortMenu !== null}
-                  onClick={(event) => setSortMenu(event.currentTarget)}
-                >
-                  <Icon name="sort" size="sm" />
-                </button>
+                {client && (list?.length ?? 0) > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      className="ib"
+                      aria-label={t('projectSearch')}
+                      aria-expanded={searchOpen}
+                      onClick={() => {
+                        setSearchOpen(!searchOpen);
+                        if (searchOpen) setQuery('');
+                      }}
+                    >
+                      <Icon name="search" size="sm" />
+                    </button>
+                    <button
+                      type="button"
+                      className="ib"
+                      aria-label={t('projectedSort')}
+                      aria-haspopup="menu"
+                      aria-expanded={sortMenu !== null}
+                      onClick={(event) => setSortMenu(event.currentTarget)}
+                    >
+                      <Icon name="sort" size="sm" />
+                    </button>
+                  </>
+                )}
+                {client && (
+                  <button
+                    type="button"
+                    className="btn pri"
+                    data-testid="new-project"
+                    onClick={() => setDialog({ kind: 'create' })}
+                  >
+                    <Icon name="plus" size="sm" />
+                    {t('projectedNewProject')}
+                  </button>
+                )}
               </>
-            )}
-            {client && (
-              <button
-                type="button"
-                className="btn pri"
-                data-testid="new-project"
-                onClick={() => setDialog({ kind: 'create' })}
-              >
-                {t('projectedNewProject')}
-              </button>
-            )}
-          </div>
+            }
+          />
           {alert && (
             <p className="note err" role="alert">
               {alert}

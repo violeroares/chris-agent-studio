@@ -4038,6 +4038,14 @@ html[data-motion='reduced'] .dot.run {
   cursor: pointer;
 }
 
+@media (max-width: 1000px) {
+  /* Narrow windows: the Chat/Work/Code segmented control gives way to its
+   * dropdown button (same options), and the header sheds per-thread actions. */
+  .tb-left > .mseg-tb, .h1-left > .mseg-tb,
+  .tb-left > .mseg-h1, .h1-left > .mseg-h1 { display: none; }
+  .h1-mbtn { display: inline-flex; flex: none; }
+  .h1-acts { display: none; }
+}
 @media (max-width: 460px) {
   .tb-general .nav-ctl-tb { flex: none; }
   .tb-general .nav-ctl-tb .nc-hist, .tb-general .mseg-tb { display: none; }

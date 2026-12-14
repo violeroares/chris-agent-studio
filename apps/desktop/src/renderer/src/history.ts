@@ -14,6 +14,8 @@ import type { Route } from './routes';
 export interface HistoryEntry {
   readonly route: Route;
   readonly threadId: string | null;
+  /** Project open in the catalog (null on the list); part of the screen state. */
+  readonly projectId?: string | null;
 }
 
 export interface NavHistory {
@@ -27,7 +29,11 @@ export function initHistory(entry: HistoryEntry): NavHistory {
 }
 
 export function sameEntry(a: HistoryEntry, b: HistoryEntry): boolean {
-  return a.route === b.route && a.threadId === b.threadId;
+  return (
+    a.route === b.route &&
+    a.threadId === b.threadId &&
+    (a.projectId ?? null) === (b.projectId ?? null)
+  );
 }
 
 /**
