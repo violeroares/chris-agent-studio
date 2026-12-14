@@ -99,6 +99,8 @@ export const threadUsageSchema = z.object({
   runs: z.number().int().nonnegative(),
   inputTokens: z.number().int().nonnegative().nullable(),
   outputTokens: z.number().int().nonnegative().nullable(),
+  cacheReadTokens: z.number().int().positive().optional(),
+  cacheWriteTokens: z.number().int().positive().optional(),
   exact: z.boolean(),
   /** False when some inference reported nothing, so the sums fall short of what was spent. */
   complete: z.boolean(),

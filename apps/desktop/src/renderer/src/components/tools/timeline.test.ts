@@ -32,3 +32,14 @@ describe('where a plan was created', () => {
     expect(segments.map((segment) => segment.kind)).toEqual(['text', 'mark', 'calls', 'text']);
   });
 });
+
+it('orders blocks around operations at the same text offset by Pi call identity', () => {
+  const read = { ...call(1, 0), providerCallId: 'read' };
+  const write = { ...call(2, 0), providerCallId: 'write' };
+  const items = timeline('Done', [read, write], [
+    { id: 'before', offset: 0 },
+    { id: 'between', offset: 0, afterCallId: 'read' },
+    { id: 'after', offset: 0, afterCallId: 'write' },
+  ]);
+  expect(items.map((item) => item.kind === 'mark' ? item.id : item.kind)).toEqual(['before', 'calls', 'between', 'calls', 'after','text']);
+});

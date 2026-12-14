@@ -64,10 +64,21 @@ export const tokenCountKindSchema = z.enum(TOKEN_COUNT_KINDS);
  * `{ schemaVersion, text, reasoning }`. Reasoning is kept separate so the
  * UI can render it differently when the provider exposes it (R1 goal).
  */
+/** Offsets into the stored text and reasoning, in Pi's emission order. */
+export const replyBoundarySchema = z.object({
+  part: z.enum(['text', 'reasoning']),
+  offset: z.number().int().nonnegative(),
+  textOffset: z.number().int().nonnegative(),
+  afterCallId: z.string().optional(),
+  at: z.string().datetime(),
+});
+export type ReplyBoundary = z.infer<typeof replyBoundarySchema>;
+
 export const messageContentSchema = z.object({
   schemaVersion: z.literal(1),
   text: z.string(),
   reasoning: z.string().nullable(),
+  boundaries: z.array(replyBoundarySchema).optional(),
 });
 export type MessageContent = z.infer<typeof messageContentSchema>;
 
@@ -77,6 +88,7 @@ export const messageDtoSchema = z.object({
   role: messageRoleSchema,
   text: z.string(),
   reasoning: z.string().nullable(),
+  boundaries: z.array(replyBoundarySchema).optional(),
   modelRef: modelRefSchema.nullable(),
   runId: entityIdSchema.nullable(),
   tokenCount: z.number().int().nonnegative().nullable(),

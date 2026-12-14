@@ -623,11 +623,12 @@ export function App() {
     [allThreads, activeThreadId],
   );
 
-  const createThread = useCallback(async (): Promise<ThreadSummary> => {
-    if (client === null) {
-      throw new Error(i18n.t('noClient'));
-    }
-    const { projectId, agentId } = draftAssignment;
+  const createAssignedThread = useCallback(async (
+    assignment: DraftAssignment,
+    onCreated: (thread: ThreadSummary) => void,
+  ): Promise<ThreadSummary> => {
+    if (client === null) throw new Error(i18n.t('noClient'));
+    const { projectId, agentId } = assignment;
     let { thread } = threadsCreateResultSchema.parse(
       await client.request(THREADS_CREATE_METHOD, {
         title: i18n.t('newChat'),
@@ -643,15 +644,18 @@ export function App() {
         await client.request(THREADS_ASSIGN_METHOD, { threadId: thread.id, agentId: null }),
       ).thread;
     }
-    if (draftRevisionRef.current === draftRevision) {
-      setAllThreads((current) => [thread, ...(current ?? []).filter(({ id }) => id !== thread.id)]);
-      setPromotedDraft({ revision: draftRevision, threadId: thread.id });
-      setActiveThreadId(thread.id);
-      setNavHistory((current) => pushHistory(current, { route: 'inicio', threadId: thread.id }));
-    }
+    setAllThreads((current) => [thread, ...(current ?? []).filter(({ id }) => id !== thread.id)]);
+    onCreated(thread);
     void refreshThreads();
     return thread;
-  }, [client, draftAssignment, draftRevision, mode, refreshThreads]);
+  }, [client, mode, refreshThreads]);
+
+  const createThread = useCallback(() => createAssignedThread(draftAssignment, (thread) => {
+    if (draftRevisionRef.current !== draftRevision) return;
+    setPromotedDraft({ revision: draftRevision, threadId: thread.id });
+    setActiveThreadId(thread.id);
+    setNavHistory((current) => pushHistory(current, { route: 'inicio', threadId: thread.id }));
+  }), [createAssignedThread, draftAssignment, draftRevision]);
 
   const advanceDraft = useCallback(() => {
     draftRevisionRef.current += 1;
@@ -1733,6 +1737,28 @@ export function App() {
                     modelRef={modelRef}
                     onOpenThread={openThread}
                     onNewConversation={newProjectConversation}
+                    renderProjectChat={({ project, thread, chatKey, onCreated, openContext, agentId, onAgentChange }) => (
+                      <ChatView
+                        key={chatKey}
+                        embeddedProject
+                        client={client}
+                        thread={thread}
+                        draftMode={mode}
+                        onCreateThread={() => createAssignedThread({ projectId: project.id, agentId }, onCreated)}
+                        settingsOpen={settingsOpen}
+                        chatWidth={appearance.chatWidth}
+                        modelRef={modelRef ?? project.defaultModelRef}
+                        onModelRefChange={changeModelRef}
+                        getLiveRun={getLiveRun}
+                        onFork={forkConversation}
+                        onOpenSettings={openSettings}
+                        onOpenProvider={openProvider}
+                        draftAssignment={{ projectId: project.id, agentId }}
+                        onDraftAssignmentChange={(assignment) => onAgentChange(assignment.agentId)}
+                        interactive={!settingsOpen && !overlayOpen && !searchModalOpen && !rpFullscreen}
+                        toolActions={{ onOpenPanel: (target) => target === 'ctx' ? openContext() : openWorkspacePanel(target), onOpenTerminal: openTerminal, onOpenTeam: () => navigate('agents') }}
+                      />
+                    )}
                     onOpenPermissions={openProjectPermissions}
                   />
                 )}

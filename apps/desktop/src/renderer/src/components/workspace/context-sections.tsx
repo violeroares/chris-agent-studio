@@ -143,12 +143,12 @@ export function ThresholdSelect({ client, onChanged }: { client: WorkspaceClient
 }
 
 /** The tools this conversation is offered; nothing is listed that the agent cannot call. */
-export function ToolsFold({ client, threadId }: { client: WorkspaceClient | null; threadId: string }) {
+export function ToolsFold({ client, threadId, modelRef }: { client: WorkspaceClient | null; threadId: string; modelRef?: ModelRef | null }) {
   const { t } = useTranslation();
   const tools = useRemote(client, TOOLS_LIST_METHOD, client === null ? null : NO_PARAMS, toolsListResultSchema).data?.tools;
-  const status = useRemote(client, TOOLS_STATUS_METHOD, client === null ? null : { threadId }, toolsStatusResultSchema).data;
+  const status = useRemote(client, TOOLS_STATUS_METHOD, client === null ? null : { threadId, ...(modelRef == null ? {} : { modelRef }) }, toolsStatusResultSchema).data;
   if (tools === undefined || status === undefined) return null;
-  const offered = status.folders.length === 0 ? [] : tools.filter((tool) => status[tool.group]);
+  const offered = status.offeredNames ?? (status.folders.length === 0 ? [] : tools.filter((tool) => status[tool.group]).map((tool) => tool.name));
   return (
     <details className="ctx-fold" data-testid="context-tools">
       <summary>
@@ -161,8 +161,8 @@ export function ToolsFold({ client, threadId }: { client: WorkspaceClient | null
       ) : (
         <ul>
           {offered.map((tool) => (
-            <li key={tool.name} className="mono">
-              {tool.name}
+            <li key={tool} className="mono">
+              {tool}
             </li>
           ))}
         </ul>

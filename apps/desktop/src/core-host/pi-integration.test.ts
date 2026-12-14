@@ -26,6 +26,24 @@ describe('the Pi engine end to end', () => {
     expect(messages[1]?.status).toBe('complete');
   });
 
+  it('keeps Pi message boundaries and tool placement across a reload', async () => {
+    const folder = tempDir();
+    writeFileSync(join(folder, 'source.txt'), 'sample');
+    const ctx = await setup({
+      script: [
+        () => [...say('Inspecting').slice(0, 1), ...useTool('read-once', 'read', { path: 'source.txt' })],
+        () => say('Finished'),
+      ],
+    });
+    const { thread } = await ctx.project(folder, 'write');
+    await ctx.runUntilSettled(thread.id, 'inspect and finish');
+    const result = await ctx.call<{ messages: MessageDTO[] }>('messages.list', {threadId: thread.id});
+    const answer = result.messages.at(-1);
+    expect(answer?.boundaries?.map(({ offset }) => offset)).toEqual([0,10]);
+    expect((await ctx.toolCalls(thread.id))[0]?.textOffset).toBe(10);
+    expect(answer?.boundaries?.[1]?.afterCallId).toBe('read-once');
+  });
+
   it('streams the answer as run deltas on the bus', async () => {
     const folder = tempDir();
     const ctx = await setup({ script: [() => say('pedacito')] });
@@ -186,6 +204,7 @@ describe('the Pi engine end to end', () => {
     const calls = await ctx.toolCalls(thread.id);
     expect(calls[0]?.toolName).toBe('terminal.run');
     expect(calls[0]?.status).toBe('succeeded');
+    expect(calls[0]?.view?.lines).toContainEqual({ label: 'exitCode', value: '0' });
     const last = ctx.requests.at(-1);
     expect(JSON.stringify(last!.messages.at(-1))).toContain('hola');
   });
@@ -198,7 +217,7 @@ describe('the Pi engine end to end', () => {
           useTool('t1', 'plan__create', {
             replaces: 0,
             title: 'Informe',
-            tasks: [{ ref: 'a', title: 'Leer' }],
+            tasks: [{ ref: 'a', title: 'Leer' }, { ref: 'b', title: 'Editar' }, { ref: 'c', title: 'Validar' }],
           }),
         () =>
           useTool('t2', 'plan__update', {
@@ -217,7 +236,7 @@ describe('the Pi engine end to end', () => {
     const { plans } = await ctx.call<{ plans: PlanDTO[] }>('plan.list', { threadId: thread.id });
     expect(plans).toHaveLength(1);
     expect(plans[0]?.title).toBe('Informe');
-    expect(plans[0]?.tasks.map((task) => task.status)).toEqual(['completed']);
+    expect(plans[0]?.tasks.map((task) => [task.title, task.status])).toEqual([['Leer','completed'], ['Editar','pending'], ['Validar','pending']]);
   });
 
   it('keeps the conversation across runs (the Pi session holds the history)', async () => {

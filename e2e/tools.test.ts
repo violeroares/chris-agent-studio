@@ -274,14 +274,14 @@ test.describe('R3 tools, permissions and approvals (isolated profile)', () => {
       await page.getByRole('tab', { name: /^(Conversaciones|Conversations)$/ }).click();
       await expect(page.getByTestId('project-detail')).toBeVisible();
       await expect(page.getByTestId('project-new-conversation')).toBeVisible();
-      // The new-conversation button sits to the right of the heading, and the list spans the page.
-      const head = await page.locator('.list-head h2').boundingBox();
+      // The new-conversation action lives in the project rail.
+      const head = await page.locator('.project-room-head h1').boundingBox();
       const button = await page.getByTestId('project-new-conversation').boundingBox();
       expect(button!.x).toBeGreaterThan(head!.x + head!.width);
       await capture(page, `proyecto-conversaciones-${theme}`);
-      await page.getByRole('tab', { name: /Detalles del proyecto|Project details/ }).click();
-      await expect(page.locator('.detail-cols')).toBeVisible();
-      await expect(page.getByTestId('project-detail')).toContainText(/carpetas en las que confías|folders you trust/);
+      await page.getByRole('button', { name: /^(Editar proyecto|Edit project)$/ }).click();
+      await page.getByRole('button', { name: /^(Entorno|Environment)$/ }).click();
+      await expect(page.getByTestId('dialog-edit-project')).toContainText(/Carpetas|Folders/);
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
       expect(overflow).toBe(false);
       await capture(page, `proyecto-detalles-${theme}`);

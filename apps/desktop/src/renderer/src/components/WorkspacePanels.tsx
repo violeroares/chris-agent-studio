@@ -288,7 +288,7 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
           onClick={() => void compact()}
         >
           <Icon name="compress" size="xs" />
-          {t(compacting ? 'r2_compacting' : 'projectedCompactNow')}
+          {t('projectedCompactNow')}
         </button>
         {compacting && client !== null && threadId !== null && <CompactionProgress client={client} threadId={threadId} />}
         {remaining !== null && (
@@ -328,6 +328,8 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
           [
             ['v24_inputTokens', usage?.inputTokens],
             ['v24_outputTokens', usage?.outputTokens],
+            ...(usage?.cacheReadTokens === undefined ? [] : [['contextCacheRead', usage.cacheReadTokens] as const]),
+            ...(usage?.cacheWriteTokens === undefined ? [] : [['contextCacheWrite', usage.cacheWriteTokens] as const]),
             [
               'r2_totalTokens',
               usage?.inputTokens == null || usage.outputTokens == null ? null : usage.inputTokens + usage.outputTokens,
@@ -353,7 +355,7 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
         </div>
       </div>
       </ContextFold>
-      {threadId !== null && <ToolsFold client={client} threadId={threadId} />}
+      {threadId !== null && <ToolsFold client={client} threadId={threadId} modelRef={modelRef} />}
       <ContextFold testId="context-memories" label={t('v24_usedMemories')} count={memories?.length ?? 0}>
         {memories === undefined || memories.length === 0 ? (
           <p className="muted">{t('wsEmptyMemory')}</p>

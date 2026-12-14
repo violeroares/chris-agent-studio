@@ -103,6 +103,8 @@ export function threadUsage(runs: readonly RunDTO[], summaries: readonly Summary
     }
     usage.runs += 1;
     add(input, reported.outputTokens);
+    if (reported.cachedInputTokens) usage.cacheReadTokens = (usage.cacheReadTokens ?? 0) + reported.cachedInputTokens;
+    if (reported.cacheCreationInputTokens) usage.cacheWriteTokens = (usage.cacheWriteTokens ?? 0) + reported.cacheCreationInputTokens;
     if (!reported.exact || reported.inputTokens === null || reported.outputTokens === null) usage.exact = false;
   }
   // What compactions spent is part of what the conversation cost.

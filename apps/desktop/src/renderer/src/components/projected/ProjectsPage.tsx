@@ -1,7 +1,26 @@
-import { useId, useState, type ReactNode } from 'react';
+import {
+  projectPresentation,
+  saveProjectPresentation,
+  projectIcons,
+  projectColors,
+  type ProjectPresentation,
+} from './project-presentation';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  MEMORY_LIST_METHOD,
+  memoryListResultSchema,
+  ARTIFACTS_GET_METHOD,
+  ARTIFACTS_LIST_METHOD,
+  artifactsGetResultSchema,
+  artifactsListResultSchema,
+  type ThreadSummary,
+  type ModelRef,
+  PROJECTS_SET_FOLDER_ACCESS_METHOD,
   PROJECTS_ADD_FOLDER_METHOD,
+  PERMISSION_MODES,
+  PERMISSIONS_SET_SETTINGS_METHOD,
+  type PermissionMode,
   PROJECTS_CREATE_METHOD,
   PROJECTS_DELETE_METHOD,
   PROJECTS_REMOVE_FOLDER_METHOD,
@@ -20,8 +39,12 @@ import {
 } from '@cas/protocol';
 import type { Route } from '../../routes';
 import { Icon, type IconName } from '../icons';
-import { SectionTabs } from '../SectionTabs';
-import { announceProjectsChanged,
+import { usePermissionSettings } from '../permissions/data';
+import { ContextBody } from '../WorkspacePanels';
+import { Menu, type MenuEntry } from '../Menu';
+import { relativeTime } from '../workspace/budget';
+import {
+  announceProjectsChanged,
   errorText,
   modelKey,
   useAgents,
@@ -32,7 +55,7 @@ import { announceProjectsChanged,
   useThreads,
   type WorkspaceClient,
 } from '../workspace/data';
-import { EmptyState, Field, Note, PageHeader, ProjectedDialog, Soon, SoonIcon } from './ui';
+import { EmptyState, Note, ProjectedDialog } from './ui';
 
 async function pickFolder(client: WorkspaceClient): Promise<string | null> {
   return projectsPickFolderResultSchema.parse(await pickFolderPath(client)).path;
@@ -40,74 +63,60 @@ async function pickFolder(client: WorkspaceClient): Promise<string | null> {
 
 async function addFolder(client: WorkspaceClient, projectId: string, path: string): Promise<void> {
   // The trust question is the user's to answer, however long it takes.
-  projectResultSchema.parse(await client.request(PROJECTS_ADD_FOLDER_METHOD, { projectId, path }, { timeoutMs: 30 * 60_000 }));
+  projectResultSchema.parse(
+    await client.request(PROJECTS_ADD_FOLDER_METHOD, { projectId, path }, { timeoutMs: 30 * 60_000 }),
+  );
   announceProjectsChanged();
 }
 
-/** Composer anatomy for surfaces whose conversations do not exist yet. */
-function ComposerSoon({ placeholder }: { placeholder: string }) {
-  const { t } = useTranslation();
-  return (
-    <div className="cmp">
-      <textarea
-        className="cmp-input"
-        rows={1}
-        placeholder={t(placeholder)}
-        aria-label={t('message')}
-        disabled
-      />
-      <div className="cmp-bar">
-        <SoonIcon label="projectedAttach" icon="clip" small={false} />
-        <SoonIcon label="projectedTools" icon="tools" small={false} />
-        <span className="grow" />
-        <button type="button" className="pill" disabled>
-          <Icon name="cloud" />
-          <span>{t('projectedModel')}</span>
-          <Icon name="chevD" size="xs" />
-        </button>
-        <button type="button" className="send" aria-label={t('send')} disabled>
-          <Icon name="up" />
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function NewThreadDialog({ onClose }: { onClose: () => void }) {
-  return (
-    <ProjectedDialog title="v24_newThread" submitLabel="v24_createAndDelegate" onClose={onClose} testId="dialog-new-thread">
-      <Field label="wsName" placeholder="v24_threadNameHint" />
-      <Field label="v24_goal" kind="textarea" rows={2} />
-      <Field label="v24_ownerAgent" kind="select" />
-    </ProjectedDialog>
-  );
-}
-
-/** Create (`project` null) or edit a project. */
 function ProjectDialog({
   client,
   project,
   onSaved,
   onWarning,
   onClose,
+  appearance,
+  onAppearance,
+  onOpenPermissions,
 }: {
   client: WorkspaceClient;
   project: ProjectDTO | null;
   onSaved: () => void;
   onWarning: (message: string) => void;
   onClose: () => void;
+  appearance?: ProjectPresentation | undefined;
+  onAppearance: (id: string, patch: ProjectPresentation) => void;
+  onOpenPermissions: (id: string) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const id = useId();
+  const [section, setSection] = useState<'general' | 'memory' | 'environment' | 'permissions'>('general');
+  const [mode, setMode] = useState<PermissionMode | '' | undefined>();
+  const [appearanceMenu, setAppearanceMenu] = useState<HTMLElement | null>(null);
+  const [icon, setIcon] = useState(appearance?.icon ?? 'projects');
+  const [color, setColor] = useState(appearance?.color ?? 'neutral');
+  const { settings } = usePermissionSettings(project === null ? null : client, project?.id ?? null, null);
+  const memories = useRemote(
+    client,
+    MEMORY_LIST_METHOD,
+    project === null || section !== 'memory' ? null : { scope: 'project', projectId: project.id },
+    memoryListResultSchema,
+  );
   const agents = useAgents(client).data?.agents ?? [];
+  const models = useModelOptions(client);
+  const stored = project?.defaultModelRef ?? null;
   const [name, setName] = useState(project?.name ?? '');
   const [description, setDescription] = useState(project?.description ?? '');
   const [instructions, setInstructions] = useState(project?.instructions ?? '');
   const [agentId, setAgentId] = useState(project?.defaultAgentId ?? '');
   const [folder, setFolder] = useState<string | null>(null);
-  const models = useModelOptions(client);
-  const stored = project?.defaultModelRef ?? null;
   const [model, setModel] = useState(stored ? modelKey(stored) : '');
+  const [localWarning, setLocalWarning] = useState<string | null>(null);
+  const creating = project === null;
+  const warn = (message: string) => {
+    setLocalWarning(message);
+    onWarning(message);
+  };
 
   const save = async () => {
     const input = {
@@ -115,203 +124,596 @@ function ProjectDialog({
       description,
       instructions,
       defaultAgentId: agentId === '' ? null : agentId,
-      // A model that is no longer listed is kept as it was.
-      defaultModelRef: model === '' ? null : (models.find((option) => modelKey(option.ref) === model)?.ref ?? stored),
+      defaultModelRef:
+        model === '' ? null : (models.find((option) => modelKey(option.ref) === model)?.ref ?? stored),
     };
     const saved = projectResultSchema.parse(
-      project === null
+      creating
         ? await client.request(PROJECTS_CREATE_METHOD, input)
         : await client.request(PROJECTS_UPDATE_METHOD, { projectId: project.id, ...input }),
     ).project;
+    if (appearance?.icon !== icon || appearance?.color !== color) onAppearance(saved.id, { icon, color });
+    if (mode !== undefined && settings !== undefined) {
+      try {
+        const { legacyFullAccess: _, mode: _oldMode, ...layer } = settings.project ?? {};
+        await client.request(
+          PERMISSIONS_SET_SETTINGS_METHOD,
+          { scope: 'project', targetId: saved.id, layer: { ...layer, ...(mode === '' ? {} : { mode }) } },
+          { timeoutMs: 30 * 60_000 },
+        );
+      } catch (cause) {
+        warn(errorText(cause));
+      }
+    }
     if (folder !== null) {
-      // The project already exists: a retry from this form would duplicate it.
       try {
         await addFolder(client, saved.id, folder);
       } catch (cause) {
-        onWarning(errorText(cause));
+        warn(errorText(cause));
       }
     }
     onSaved();
   };
-
+  const nameField = (
+    <div className="project-name-field">
+      <button
+        type="button"
+        className="project-badge"
+        data-project-color={color}
+        aria-label={t('projectIcon')}
+        aria-haspopup="menu"
+        aria-expanded={appearanceMenu !== null}
+        onClick={(event) => setAppearanceMenu(event.currentTarget)}
+      >
+        <Icon name={icon} size="sm" />
+      </button>
+      <input
+        id={id + '-name'}
+        data-testid="project-name"
+        className="inp"
+        maxLength={120}
+        placeholder={t('v24_projectNameHint')}
+        value={name}
+        onChange={(event) => setName(event.target.value)}
+      />
+      <Menu
+        anchorEl={appearanceMenu}
+        width={218}
+        onClose={() => setAppearanceMenu(null)}
+        ariaLabel={t('projectIcon')}
+        entries={[
+          { kind: 'header', id: 'icon', label: t('projectIcon') },
+          ...projectIcons.map((item): MenuEntry => ({
+            id: item,
+            label: t('projectIcon_' + item),
+            icon: item,
+            checked: item === icon,
+            onSelect: () => setIcon(item),
+          })),
+          { kind: 'divider', id: 'div-color' },
+          { kind: 'header', id: 'color', label: t('projectColor') },
+          ...projectColors.map((item): MenuEntry => ({
+            id: item,
+            label: t('projectColor_' + item),
+            checked: item === color,
+            onSelect: () => setColor(item),
+          })),
+        ]}
+      />
+    </div>
+  );
+  const descriptionField = (
+    <div className="field">
+      <label htmlFor={id + '-description'}>{t(creating ? 'projectObjective' : 'projectedDescription')}</label>
+      <textarea
+        id={id + '-description'}
+        className="inp"
+        rows={3}
+        maxLength={2000}
+        value={description}
+        onChange={(event) => setDescription(event.target.value)}
+      />
+    </div>
+  );
+  const sections = [
+    { id: 'general', label: 'projectGeneral', icon: 'sliders' },
+    { id: 'memory', label: 'v24_projectMemory', icon: 'brain' },
+    { id: 'environment', label: 'ctxp_environment', icon: 'laptop' },
+    { id: 'permissions', label: 'projectedPermissions', icon: 'shield' },
+  ] as const;
   return (
     <ProjectedDialog
-      title={project === null ? 'projectedNewProject' : 'r2_editProject'}
-      submitLabel={project === null ? 'v24_createProject' : 'r2_save'}
-      testId={project === null ? 'dialog-new-project' : 'dialog-edit-project'}
-      wide
+      title={creating ? 'projectedNewProject' : 'projectSettings'}
+      submitLabel={creating ? 'v24_createProject' : 'r2_save'}
+      testId={creating ? 'dialog-new-project' : 'dialog-edit-project'}
+      wide={!creating}
       onClose={onClose}
       onSubmit={save}
       canSubmit={name.trim() !== ''}
     >
-      <div className="field">
-        <label htmlFor={`${id}-name`}>{t('wsName')}</label>
-        <input id={`${id}-name`} data-testid="project-name" className="inp" maxLength={120} placeholder={t('v24_projectNameHint')} value={name} onChange={(e) => setName(e.target.value)} />
-      </div>
-      <div className="field">
-        <label htmlFor={`${id}-description`}>{t('projectedDescription')}</label>
-        <textarea id={`${id}-description`} className="inp" rows={2} maxLength={2000} value={description} onChange={(e) => setDescription(e.target.value)} />
-      </div>
-      <div className="field">
-        <label htmlFor={`${id}-agent`}>{t('wsAgent')}</label>
-        <select id={`${id}-agent`} className="sel" value={agentId} onChange={(e) => setAgentId(e.target.value)}>
-          <option value="">{t('r2_noAgent')}</option>
-          {agents.map((agent) => (
-            <option key={agent.id} value={agent.id}>
-              {agent.name}
-            </option>
-          ))}
-        </select>
-      </div>
-      <div className="field">
-        <label htmlFor={`${id}-model`}>{t('r2_defaultModel')}</label>
-        <select id={`${id}-model`} data-testid="project-model" className="sel" value={model} onChange={(e) => setModel(e.target.value)}>
-          <option value="">{t('r2_conversationModel')}</option>
-          {models.map((option) => (
-            <option key={modelKey(option.ref)} value={modelKey(option.ref)}>
-              {option.label}
-            </option>
-          ))}
-          {stored && !models.some((option) => modelKey(option.ref) === modelKey(stored)) && (
-            <option value={modelKey(stored)}>{stored.modelId}</option>
-          )}
-        </select>
-      </div>
-      {project === null && (
-        <div className="field">
-          <span className="lbl-s">{t('v24_localFolder')}</span>
-          <button
-            type="button"
-            className="btn sec"
-            data-testid="project-pick-folder"
-            onClick={() => void pickFolder(client).then((path) => path !== null && setFolder(path), (cause) => onWarning(errorText(cause)))}
+      {creating ? (
+        <div className="project-create-form">
+          <div className="field">
+            <label htmlFor={id + '-name'}>{t('wsName')}</label>
+            {nameField}
+          </div>
+          {descriptionField}
+          <div className="project-folder-box">
+            <div className="project-folder-row">
+              <strong className="grow">{t('projectContext')}</strong>
+              <button
+                type="button"
+                className="ib sm"
+                aria-label={t('v24_chooseFolder')}
+                data-testid="project-pick-folder"
+                onClick={() =>
+                  void pickFolder(client).then(
+                    (path) => {
+                      if (path !== null) setFolder(path);
+                    },
+                    (cause) => warn(errorText(cause)),
+                  )
+                }
+              >
+                <Icon name="plus" size="sm" />
+              </button>
+            </div>
+            {folder === null ? (
+              <button
+                type="button"
+                className="project-choose-folder"
+                onClick={() =>
+                  void pickFolder(client).then(
+                    (path) => {
+                      if (path !== null) setFolder(path);
+                    },
+                    (cause) => warn(errorText(cause)),
+                  )
+                }
+              >
+                {t('v24_chooseFolder')}
+              </button>
+            ) : (
+              <div className="project-folder-row">
+                <Icon name="folder" size="sm" />
+                <span className="mono grow">{folder}</span>
+                <button
+                  type="button"
+                  className="ib sm"
+                  aria-label={t('r2_remove')}
+                  onClick={() => setFolder(null)}
+                >
+                  <Icon name="x" size="sm" />
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="project-preferences">
+          <nav aria-label={t('projectSettings')}>
+            {sections.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className="btn ghost"
+                aria-pressed={section === item.id}
+                onClick={() => setSection(item.id)}
+              >
+                <Icon name={item.icon} size="sm" />
+                {t(item.label)}
+              </button>
+            ))}
+          </nav>
+          <section
+            className="project-preferences-body"
+            aria-label={t(sections.find((item) => item.id === section)!.label)}
           >
-            <Icon name="folder" size="sm" />
-            {t('v24_chooseFolder')}
-          </button>
-          {folder !== null && <span className="hint mono">{folder}</span>}
+            <h3>{t(sections.find((item) => item.id === section)!.label)}</h3>
+            {section === 'general' && (
+              <>
+                <div className="project-setting-row">
+                  <label htmlFor={id + '-name'}>{t('projectNameAndIcon')}</label>
+                  {nameField}
+                </div>
+                {descriptionField}
+                <div className="field">
+                  <label htmlFor={id + '-instructions'}>{t('projectedInstructions')}</label>
+                  <textarea
+                    id={id + '-instructions'}
+                    className="inp"
+                    rows={5}
+                    maxLength={20000}
+                    value={instructions}
+                    onChange={(event) => setInstructions(event.target.value)}
+                  />
+                  <span className="muted project-count">
+                    {new Intl.NumberFormat(i18n.language).format(instructions.length)} / 20,000
+                  </span>
+                </div>
+                <div className="project-setting-row">
+                  <label htmlFor={id + '-model'}>{t('r2_defaultModel')}</label>
+                  <select
+                    id={id + '-model'}
+                    data-testid="project-model"
+                    className="sel"
+                    value={model}
+                    onChange={(event) => setModel(event.target.value)}
+                  >
+                    <option value="">{t('r2_conversationModel')}</option>
+                    {models.map((option) => (
+                      <option key={modelKey(option.ref)} value={modelKey(option.ref)}>
+                        {option.label}
+                      </option>
+                    ))}
+                    {stored && !models.some((option) => modelKey(option.ref) === modelKey(stored)) && (
+                      <option value={modelKey(stored)}>{stored.modelId}</option>
+                    )}
+                  </select>
+                </div>
+                {agents.length > 0 && (
+                  <div className="project-setting-row">
+                    <label htmlFor={id + '-agent'}>{t('wsAgent')}</label>
+                    <select
+                      id={id + '-agent'}
+                      className="sel"
+                      value={agentId}
+                      onChange={(event) => setAgentId(event.target.value)}
+                    >
+                      <option value="">{t('r2_noAgent')}</option>
+                      {agents.map((agent) => (
+                        <option key={agent.id} value={agent.id}>
+                          {agent.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </>
+            )}
+            {section === 'memory' && (
+              <>
+                {memories.error && (
+                  <p className="note err" role="alert">
+                    {memories.error}
+                  </p>
+                )}
+                {memories.data?.memories.length === 0 && <p className="muted">{t('projectNoMemories')}</p>}
+                {memories.data?.memories.map((memory) => (
+                  <details className="project-memory-row" key={memory.id}>
+                    <summary>{memory.title}</summary>
+                    <p className="prewrap">{memory.content}</p>
+                  </details>
+                ))}
+              </>
+            )}
+            {section === 'environment' && (
+              <ProjectFolders client={client} project={project} onChange={onSaved} onWarning={warn} />
+            )}
+            {section === 'permissions' && (
+              <>
+                {settings && (
+                  <div className="project-setting-row">
+                    <label htmlFor={id + '-permission'}>{t('perm_mode')}</label>
+                    <select
+                      className="sel"
+                      id={id + '-permission'}
+                      value={mode ?? settings.project?.mode ?? ''}
+                      onChange={(event) =>
+                        setMode(PERMISSION_MODES.find((item) => item === event.target.value) ?? '')
+                      }
+                    >
+                      <option value="">{t('projectPermissionInherit')}</option>
+                      {PERMISSION_MODES.map((item) => (
+                        <option key={item} value={item}>
+                          {t('perm_mode_' + item)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  className="btn sec sm"
+                  data-testid="project-permissions"
+                  onClick={() => onOpenPermissions(project.id)}
+                >
+                  {t('v24_projectPermissions')}
+                </button>
+              </>
+            )}
+          </section>
         </div>
       )}
-      <div className="field">
-        <label htmlFor={`${id}-instructions`}>{t('projectedInstructions')}</label>
-        <textarea id={`${id}-instructions`} className="inp" rows={3} maxLength={20000} placeholder={t('v24_projectInstructionsHint')} value={instructions} onChange={(e) => setInstructions(e.target.value)} />
-      </div>
+      {localWarning && (
+        <p className="note err" role="alert">
+          {localWarning}
+        </p>
+      )}
     </ProjectedDialog>
   );
 }
 
-function Coordination({ onNewThread }: { onNewThread: () => void }) {
-  const { t } = useTranslation();
-  const [filter, setFilter] = useState('all');
-  return (
-    <div className="proj-wrap">
-      <div className="proj-chat">
-        <div className="proj-msgs">
-          <EmptyState art="agents" text="v24_coordEmpty" />
-        </div>
-        <div className="proj-dock">
-          <ComposerSoon placeholder="v24_coordPlaceholder" />
-          <p className="dock-note hint">{t('v24_coordNote')}</p>
-        </div>
-      </div>
-      <aside className="board" aria-label={t('v24_threads')}>
-        <h3>
-          <Icon name="agents" size="sm" />
-          {t('v24_threads')}
-          <button type="button" className="btn ghost sm" onClick={onNewThread}>
-            <Icon name="plus" size="xs" />
-            {t('v24_thread')}
-          </button>
-        </h3>
-        <div className="filters tight" role="group" aria-label={t('projectedFilter')}>
-          {['all', 'projectedActive', 'v24_attention', 'projectedDone'].map((item) => (
-            <button key={item} type="button" className="chip sm" aria-pressed={filter === item} onClick={() => setFilter(item)}>
-              {t(item)}
-            </button>
-          ))}
-        </div>
-        <p className="hint">{t('projectedEmptyBoard')}</p>
-        <div className="tcard ghost" data-testid="projected-structure">
-          <div className="h">
-            <span className="dot" />
-            <b className="ghost-text">{t('v24_threadName')}</b>
-            <span className="tag dash">{t('wsStatus')}</span>
-          </div>
-          <div className="g">{t('v24_goal')}</div>
-          <div className="m">
-            <span>{t('wsAgent')}</span>
-            <span>·</span>
-            <span>{t('projectedModel')}</span>
-            <span>·</span>
-            <span>{t('projectedLocation')}</span>
-          </div>
-          <span className="bar" />
-          <div className="acts">
-            <Soon label="v24_enterThread" />
-            <Soon label="v24_askFix" kind="ghost" />
-          </div>
-        </div>
-        <h3 className="next">
-          <Icon name="rocket" size="sm" />
-          {t('projectedDelivery')}
-        </h3>
-        <div className="tcard">
-          <div className="g">{t('v24_deliveryHelp')}</div>
-          <span className="bar" />
-          <div className="acts">
-            <Soon label="projectedPrepareDelivery" icon="rocket" />
-          </div>
-        </div>
-      </aside>
-    </div>
-  );
-}
+export type ProjectChatRenderer = (props: {
+  project: ProjectDTO;
+  thread: ThreadSummary | null;
+  chatKey: string;
+  onCreated: (thread: ThreadSummary) => void;
+  openContext: () => void;
+  agentId: string | null | undefined;
+  onAgentChange: (agentId: string | null | undefined) => void;
+}) => ReactNode;
 
-function ProjectConversations({
+function ProjectWorkspace({
   client,
   project,
   onOpenThread,
   onNewConversation,
+  renderProjectChat,
+  onEdit,
+  onMemory,
+  modelRef,
 }: {
   client: WorkspaceClient;
   project: ProjectDTO;
-  onOpenThread: (threadId: string) => void;
-  onNewConversation: (projectId: string) => void;
+  onOpenThread: (id: string) => void;
+  onNewConversation: (id: string) => void;
+  renderProjectChat?: ProjectChatRenderer | undefined;
+  onEdit: () => void;
+  onMemory: () => void;
+  modelRef: ModelRef | null;
 }) {
   const { t, i18n } = useTranslation();
   const threads = useThreads(client);
-  const own = threads.data?.threads.filter((thread) => thread.projectId === project.id);
+  const artifacts = useRemote(client, ARTIFACTS_LIST_METHOD, {}, artifactsListResultSchema);
+  const [selection, setSelection] = useState<{ thread: ThreadSummary | null; revision: number } | null>(null);
+  const [panel, setPanel] = useState<'threads' | 'context' | null>('threads');
+  const [query, setQuery] = useState('');
+  const [agentId, setAgentId] = useState<string | null | undefined>();
+  const [artifactId, setArtifactId] = useState<string | null>(null);
+  const artifact = useRemote(
+    client,
+    ARTIFACTS_GET_METHOD,
+    artifactId === null ? null : { id: artifactId },
+    artifactsGetResultSchema,
+  );
+  const refreshThreads = threads.reload;
+  const refreshArtifacts = artifacts.reload;
+  useEffect(() => {
+    const events = client as WorkspaceClient & {
+      onEvent?: (event: string, handler: () => void) => () => void;
+    };
+    const offThread = events.onEvent?.('thread.updated', refreshThreads);
+    const offRun = events.onEvent?.('run.completed', refreshArtifacts);
+    return () => {
+      offThread?.();
+      offRun?.();
+    };
+  }, [client, refreshThreads, refreshArtifacts]);
+  const own = (threads.data?.threads ?? []).filter((thread) => thread.projectId === project.id);
+  const results = (artifacts.data?.artifacts ?? [])
+    .filter((item) => item.projectId === project.id)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  if (selection === null && threads.data !== undefined) setSelection({ thread: own[0] ?? null, revision: 0 });
+  const current =
+    selection === null
+      ? (own[0] ?? null)
+      : (own.find((thread) => thread.id === selection.thread?.id) ?? selection.thread);
+  const select = (thread: ThreadSummary | null) => {
+    if (!renderProjectChat) {
+      if (thread === null) onNewConversation(project.id);
+      else onOpenThread(thread.id);
+      return;
+    }
+    setAgentId(undefined);
+    setSelection((previous) => ({ thread, revision: (previous?.revision ?? 0) + 1 }));
+  };
+  const visible = own.filter((thread) =>
+    thread.title.toLocaleLowerCase(i18n.language).includes(query.trim().toLocaleLowerCase(i18n.language)),
+  );
+  const revision = selection?.revision ?? 0;
   return (
-    <div className="page">
-      <div className="list-head">
-        <h2 className="sec">{t('v24_projectConversations')}</h2>
-        <button type="button" className="btn pri sm" data-testid="project-new-conversation" onClick={() => onNewConversation(project.id)}>
-          <Icon name="plus" size="xs" />
-          {t('newChat')}
+    <div className={'project-workspace' + (panel === null ? ' project-workspace-full' : '')}>
+      <section className="project-conversation" aria-label={t('conversations')}>
+        {renderProjectChat ? (
+          (threads.data !== undefined || selection !== null) &&
+          renderProjectChat({
+            project,
+            thread: current,
+            chatKey: project.id + '/' + revision,
+            openContext: () => setPanel('context'),
+            agentId,
+            onAgentChange: setAgentId,
+            onCreated: (thread) => {
+              setSelection((previous) =>
+                (previous?.revision ?? 0) === revision ? { thread, revision } : previous,
+              );
+              threads.reload();
+            },
+          })
+        ) : (
+          <button type="button" className="btn sec" onClick={() => select(null)}>
+            {t('newChat')}
+          </button>
+        )}
+      </section>
+      {panel === null ? (
+        <button
+          type="button"
+          className="ib project-show-panel"
+          aria-label={t('contextPanel')}
+          onClick={() => setPanel('threads')}
+        >
+          <Icon name="panelR" size="sm" />
         </button>
-      </div>
-      {threads.error !== undefined && <p className="note err" role="alert">{threads.error}</p>}
-      {own?.length === 0 && <EmptyState art="projects" text="r2_noProjectConversations" />}
-      <div className="list">
-        {own?.map((thread) => (
-          <div className="li clickable" key={thread.id}>
-            <span className="tile">
-              <Icon name="chat" />
-            </span>
-            <span className="grow">
-              <button type="button" className="li-link t" onClick={() => onOpenThread(thread.id)}>
-                {thread.title}
-              </button>
-              <span className="s">{new Intl.DateTimeFormat(i18n.language).format(new Date(thread.updatedAt))}</span>
-            </span>
+      ) : (
+        <aside className="project-workspace-rail" aria-label={t('contextPanel')}>
+          <div className="project-rail-head">
+            <button
+              type="button"
+              className="btn ghost sm"
+              aria-pressed={panel === 'threads'}
+              onClick={() => setPanel('threads')}
+            >
+              <Icon name="chat" size="sm" />
+              {t('projectThreads')}
+            </button>
+            <button
+              type="button"
+              className="btn ghost sm"
+              aria-pressed={panel === 'context'}
+              onClick={() => setPanel('context')}
+            >
+              <Icon name="doc" size="sm" />
+              {t('projectContext')}
+            </button>
+            <div className="grow" />
+            <button
+              type="button"
+              className="ib sm"
+              data-testid="project-new-conversation"
+              aria-label={t('newChat')}
+              title={t('newChat')}
+              onClick={() => {
+                setPanel('threads');
+                select(null);
+              }}
+            >
+              <Icon name="plus" size="sm" />
+            </button>
+            <button
+              type="button"
+              className="ib sm"
+              aria-label={t('v24_close')}
+              onClick={() => setPanel(null)}
+            >
+              <Icon name="panelR" size="sm" />
+            </button>
           </div>
-        ))}
-      </div>
+          {panel === 'threads' ? (
+            <div className="project-rail-body">
+              {own.length > 0 && (
+                <label className="project-search-field">
+                  <Icon name="search" size="sm" />
+                  <input
+                    type="search"
+                    aria-label={t('projectThreadSearch')}
+                    placeholder={t('projectThreadSearch')}
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                  />
+                </label>
+              )}
+              {results.length > 0 && (
+                <details className="project-result-fold" open>
+                  <summary>{t('artifacts')}</summary>
+                  <div className="project-result-strip">
+                    {results.map((item) => (
+                      <button
+                        type="button"
+                        key={item.id}
+                        onClick={() => setArtifactId(item.id)}
+                        className="project-result"
+                      >
+                        <span className="project-result-preview">{item.preview}</span>
+                        <strong>{item.title}</strong>
+                      </button>
+                    ))}
+                  </div>
+                </details>
+              )}
+              {threads.error !== undefined && (
+                <p className="note err" role="alert">
+                  {threads.error}
+                </p>
+              )}
+              <ul className="project-thread-list">
+                {visible.map((thread) => (
+                  <li key={thread.id}>
+                    <button
+                      type="button"
+                      aria-label={thread.title}
+                      aria-current={thread.id === current?.id ? 'true' : undefined}
+                      onClick={() => select(thread)}
+                    >
+                      <Icon name="chat" size="sm" />
+                      <span>{thread.title}</span>
+                      <time dateTime={thread.updatedAt}>{relativeTime(thread.updatedAt, i18n.language)}</time>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : (
+            <div className="project-rail-body">
+              {project.description && <p className="project-description">{project.description}</p>}
+              <AsideSection
+                icon="doc"
+                title="v24_projectInstructions"
+                action={{ label: 'projectEditInstructions', icon: 'edit', onClick: onEdit }}
+              >
+                {project.instructions && <p className="prewrap">{project.instructions}</p>}
+              </AsideSection>
+              <ProjectDocs client={client} projectId={project.id} />
+              {(!current || !modelRef) && project.folders.length > 0 && (
+                <AsideSection icon="folder" title="projectedFolders">
+                  {project.folders.map((folder) => (
+                    <p className="mono prewrap" key={folder.id}>
+                      {folder.path}
+                    </p>
+                  ))}
+                </AsideSection>
+              )}
+              {current && modelRef ? (
+                <ContextBody
+                  hasConversation
+                  client={client}
+                  threadId={current.id}
+                  modelRef={modelRef}
+                  onOpenMemory={onMemory}
+                />
+              ) : (
+                <button type="button" className="btn ghost sm" onClick={onMemory}>
+                  <Icon name="brain" size="sm" />
+                  {t('v24_seeMemory')}
+                </button>
+              )}
+            </div>
+          )}
+        </aside>
+      )}
+      {artifactId !== null && (
+        <ProjectedDialog
+          title="artifacts"
+          submitLabel="v24_close"
+          testId="project-artifact"
+          wide
+          readOnly
+          onClose={() => setArtifactId(null)}
+        >
+          {artifact.error !== undefined && (
+            <p className="note err" role="alert">
+              {artifact.error}
+            </p>
+          )}
+          {artifact.data && (
+            <>
+              <h3>{artifact.data.artifact.title}</h3>
+              <pre className="project-artifact-content">{artifact.data.content}</pre>
+            </>
+          )}
+        </ProjectedDialog>
+      )}
     </div>
   );
 }
 
-function AsideSection({ icon, title, children, action }: {
+function AsideSection({
+  icon,
+  title,
+  children,
+  action,
+}: {
   icon: IconName;
   title: string;
   children: ReactNode;
@@ -324,7 +726,13 @@ function AsideSection({ icon, title, children, action }: {
         <Icon name={icon} size="xs" />
         {t(title)}
         {action !== undefined && (
-          <button type="button" className="ib sm" aria-label={t(action.label)} title={t(action.label)} onClick={action.onClick}>
+          <button
+            type="button"
+            className="ib sm"
+            aria-label={t(action.label)}
+            title={t(action.label)}
+            onClick={action.onClick}
+          >
             <Icon name={action.icon} size="xs" />
           </button>
         )}
@@ -342,8 +750,16 @@ function ProjectDocs({ client, projectId }: { client: WorkspaceClient; projectId
   const [removing, setRemoving] = useState<ProjectDocDTO | null>(null);
   const list = docs.data?.docs;
   return (
-    <AsideSection icon="md" title="v24_documentation" action={{ label: 'r2_newDoc', icon: 'plus', onClick: () => setEditing('new') }}>
-      {docs.error !== undefined && <p className="note err" role="alert">{docs.error}</p>}
+    <AsideSection
+      icon="md"
+      title="v24_documentation"
+      action={{ label: 'r2_newDoc', icon: 'plus', onClick: () => setEditing('new') }}
+    >
+      {docs.error !== undefined && (
+        <p className="note err" role="alert">
+          {docs.error}
+        </p>
+      )}
       {list?.length === 0 && <p>{t('v24_noDocs')}</p>}
       {list?.map((doc) => (
         <p className="folder-row" key={doc.id}>
@@ -351,7 +767,13 @@ function ProjectDocs({ client, projectId }: { client: WorkspaceClient; projectId
           <button type="button" className="li-link grow" onClick={() => setEditing(doc)}>
             {doc.title}
           </button>
-          <button type="button" className="ib sm" aria-label={t('r2_deleteNamed', { name: doc.title })} title={t('delete')} onClick={() => setRemoving(doc)}>
+          <button
+            type="button"
+            className="ib sm"
+            aria-label={t('r2_deleteNamed', { name: doc.title })}
+            title={t('delete')}
+            onClick={() => setRemoving(doc)}
+          >
             <Icon name="trash" size="xs" />
           </button>
         </p>
@@ -383,7 +805,13 @@ function ProjectDocs({ client, projectId }: { client: WorkspaceClient; projectId
   );
 }
 
-function DocDialog({ client, projectId, doc, onSaved, onClose }: {
+function DocDialog({
+  client,
+  projectId,
+  doc,
+  onSaved,
+  onClose,
+}: {
   client: WorkspaceClient;
   projectId: string;
   doc: ProjectDocDTO | null;
@@ -415,127 +843,167 @@ function DocDialog({ client, projectId, doc, onSaved, onClose }: {
     >
       <div className="field">
         <label htmlFor={`${id}-title`}>{t('wsName')}</label>
-        <input id={`${id}-title`} data-testid="doc-title" className="inp" maxLength={160} value={title} onChange={(e) => setTitle(e.target.value)} />
+        <input
+          id={`${id}-title`}
+          data-testid="doc-title"
+          className="inp"
+          maxLength={160}
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+        />
       </div>
       <div className="field">
         <label htmlFor={`${id}-content`}>{t('r2_docContent')}</label>
-        <textarea id={`${id}-content`} data-testid="doc-content" className="inp mono" rows={12} maxLength={200000} value={content} onChange={(e) => setContent(e.target.value)} />
+        <textarea
+          id={`${id}-content`}
+          data-testid="doc-content"
+          className="inp mono"
+          rows={12}
+          maxLength={200000}
+          value={content}
+          onChange={(e) => setContent(e.target.value)}
+        />
       </div>
       <Note text="r2_docNote" />
     </ProjectedDialog>
   );
 }
 
-function ProjectDetails({
+function ProjectFolders({
   client,
   project,
-  navigate,
-  onOpenPermissions,
-  onEdit,
-  onChanged,
+  onChange,
   onWarning,
 }: {
   client: WorkspaceClient;
   project: ProjectDTO;
-  navigate: (route: Route) => void;
-  onOpenPermissions: (projectId: string) => void;
-  onEdit: () => void;
-  onChanged: () => void;
+  onChange: () => void;
   onWarning: (message: string) => void;
 }) {
   const { t } = useTranslation();
-  const agent = useAgents(client).data?.agents.find((candidate) => candidate.id === project.defaultAgentId);
-  const repos = project.folders.filter((folder) => folder.kind === 'repo');
-  const link = (route: Route, label: string) => (
-    <button type="button" className="btn ghost sm" onClick={() => navigate(route)}>
-      {t(label)}
-      <Icon name="arrowR" size="xs" />
-    </button>
+  const [menu, setMenu] = useState<{ anchor: HTMLElement; folder: ProjectDTO['folders'][number] } | null>(
+    null,
   );
-  const run = (action: () => Promise<unknown>) => void action().then(onChanged, (cause) => onWarning(errorText(cause)));
-  const grant = () =>
-    run(async () => {
-      const path = await pickFolder(client);
-      if (path !== null) await addFolder(client, project.id, path);
-    });
-  const trust = (folderId: string, trusted: boolean) =>
-    run(async () => {
-      await client.request(PROJECTS_SET_FOLDER_TRUST_METHOD, { projectId: project.id, folderId, trusted }, { timeoutMs: 30 * 60_000 });
-      announceProjectsChanged();
-    });
-  const edit = { label: 'r2_editProject', icon: 'edit', onClick: onEdit } as const;
+  const run = (action: () => Promise<unknown>) =>
+    void action().then(
+      () => {
+        announceProjectsChanged();
+        onChange();
+      },
+      (cause) => onWarning(errorText(cause)),
+    );
+  const entries: MenuEntry[] =
+    menu === null
+      ? []
+      : [
+          {
+            id: 'trust',
+            label: t(menu.folder.trusted ? 'v26_distrust' : 'v26_trust'),
+            icon: 'shield',
+            onSelect: () =>
+              run(() =>
+                client.request(
+                  PROJECTS_SET_FOLDER_TRUST_METHOD,
+                  {
+                    projectId: project.id,
+                    folderId: menu.folder.id,
+                    trusted: !menu.folder.trusted,
+                  },
+                  { timeoutMs: 30 * 60_000 },
+                ),
+              ),
+          },
+          ...(['read', 'write'] as const).map((access): MenuEntry => ({
+            id: access,
+            label: t(access === 'read' ? 'r3_accessRead' : 'r3_accessWrite'),
+            checked: access === menu.folder.access,
+            onSelect: () => {
+              if (access !== menu.folder.access)
+                run(() =>
+                  client.request(
+                    PROJECTS_SET_FOLDER_ACCESS_METHOD,
+                    {
+                      projectId: project.id,
+                      folderId: menu.folder.id,
+                      access,
+                    },
+                    { timeoutMs: 30 * 60_000 },
+                  ),
+                );
+            },
+          })),
+          {
+            id: 'remove',
+            label: t('r2_remove'),
+            icon: 'trash',
+            danger: true,
+            onSelect: () =>
+              run(() =>
+                client.request(PROJECTS_REMOVE_FOLDER_METHOD, {
+                  projectId: project.id,
+                  folderId: menu.folder.id,
+                }),
+              ),
+          },
+        ];
   return (
-    <div className="page">
-      <div className="cols detail-cols">
-        <div>
-          <h2 className="sec first">{t('projectedDescription')}</h2>
-          <p className="muted">{project.description === '' ? t('v24_noDescription') : project.description}</p>
-          <AsideSection icon="doc" title="v24_projectInstructions" action={edit}>
-            <p className="prewrap">{project.instructions === '' ? t('v24_noInstructions') : project.instructions}</p>
-          </AsideSection>
-          <AsideSection icon="check" title="v24_todos">
-            <p>{t('v24_noTodos')}</p>
-          </AsideSection>
-          <AsideSection icon="history" title="v24_recentActivity">
-            <p>{t('projectedEmptyActivity')}</p>
-          </AsideSection>
+    <section className="project-local-env">
+      <h3>
+        <Icon name="laptop" size="sm" /> {t('projectLocalComputer')}
+      </h3>
+      <div className="project-folder-box">
+        <div className="project-folder-row">
+          <span className="muted grow">{t('projectedFolders')}</span>
+          <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() =>
+              run(async () => {
+                const path = await pickFolder(client);
+                if (path !== null) await addFolder(client, project.id, path);
+              })
+            }
+          >
+            <Icon name="plus" size="xs" />
+            {t('v24_addFolder')}
+          </button>
         </div>
-        <aside>
-          <AsideSection icon="folder" title="projectedFolders" action={{ label: 'v24_addFolder', icon: 'plus', onClick: grant }}>
-            {project.folders.length === 0 && <p>{t('v24_noFolders')}</p>}
-            {project.folders.map((folder) => (
-              <p className="folder-row" key={folder.id}>
-                <span className="mono grow">{folder.path}</span>
-                {!folder.trusted && <span className="muted">{t('v26_untrusted')}</span>}
-                <button
-                  type="button"
-                  className="btn ghost sm"
-                  data-testid={folder.trusted ? 'folder-distrust' : 'folder-trust'}
-                  aria-label={t(folder.trusted ? 'v26_distrustNamed' : 'v26_trustNamed', { name: folder.path })}
-                  onClick={() => trust(folder.id, !folder.trusted)}
-                >
-                  {t(folder.trusted ? 'v26_distrust' : 'v26_trust')}
-                </button>
-                <button
-                  type="button"
-                  className="ib sm"
-                  aria-label={t('r2_removeNamed', { name: folder.path })}
-                  title={t('r2_remove')}
-                  onClick={() => run(() => client.request(PROJECTS_REMOVE_FOLDER_METHOD, { projectId: project.id, folderId: folder.id }).then(announceProjectsChanged))}
-                >
-                  <Icon name="x" size="xs" />
-                </button>
-              </p>
-            ))}
-            {project.folders.length > 0 && <Note text="r2_folderAccessNote" />}
-          </AsideSection>
-          <AsideSection icon="branch" title="projectedGit">
-            {repos.length === 0 ? (
-              <p>{t('v24_noRepos')}</p>
-            ) : (
-              repos.map((folder) => (
-                <p className="mono" key={folder.id}>
-                  {folder.path.split(/[\\/]/).filter(Boolean).pop()}
-                </p>
-              ))
-            )}
-          </AsideSection>
-          <ProjectDocs client={client} projectId={project.id} />
-          <AsideSection icon="brain" title="v24_projectMemory">
-            {link('memory', 'v24_seeMemory')}
-          </AsideSection>
-          <AsideSection icon="shield" title="projectedPermissions">
-            <button type="button" className="btn ghost sm" data-testid="project-permissions" onClick={() => onOpenPermissions(project.id)}>
-              {t('v24_projectPermissions')}
-              <Icon name="arrowR" size="xs" />
+        {project.folders.map((folder) => (
+          <div className="project-folder-row" key={folder.id}>
+            <Icon name={folder.kind === 'repo' ? 'branch' : 'folder'} size="sm" />
+            <span className="mono grow" title={folder.path}>
+              {folder.path}
+            </span>
+            <span className="muted">
+              {t(
+                !folder.trusted
+                  ? 'v26_untrusted'
+                  : folder.access === 'write'
+                    ? 'r3_accessWrite'
+                    : 'r3_accessRead',
+              )}
+            </span>
+            <button
+              type="button"
+              className="ib sm"
+              aria-label={t('projectFolderActions', { path: folder.path })}
+              aria-haspopup="menu"
+              aria-expanded={menu?.folder.id === folder.id}
+              onClick={(event) => setMenu({ anchor: event.currentTarget, folder })}
+            >
+              <Icon name="more" size="sm" />
             </button>
-          </AsideSection>
-          <AsideSection icon="agents" title="v24_assignedAgents" action={edit}>
-            <p>{agent?.name ?? t('r2_noAgent')}</p>
-          </AsideSection>
-        </aside>
+          </div>
+        ))}
       </div>
-    </div>
+      <Menu
+        anchorEl={menu?.anchor ?? null}
+        entries={entries}
+        onClose={() => setMenu(null)}
+        width={216}
+        ariaLabel={t('projectedFolders')}
+      />
+    </section>
   );
 }
 
@@ -546,147 +1014,331 @@ export function ProjectsPage({
   onNewConversation,
   onOpenPermissions,
   initialProjectId,
+  renderProjectChat,
+  modelRef = null,
 }: {
   onOpenPermissions: (projectId: string) => void;
   initialProjectId?: string | undefined;
+  modelRef?: ModelRef | null;
   client: WorkspaceClient | null;
   navigate: (route: Route) => void;
   onOpenThread: (threadId: string) => void;
   onNewConversation: (projectId: string) => void;
+  renderProjectChat?: ProjectChatRenderer | undefined;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const projects = useProjects(client);
   const list = projects.data?.projects;
+  const [query, setQuery] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [sort, setSort] = useState<'activity' | 'name'>('activity');
+  const [sortMenu, setSortMenu] = useState<HTMLElement | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
+  const [presentation, setPresentation] = useState(projectPresentation);
+  const [projectMenu, setProjectMenu] = useState<{ anchor: HTMLElement; project: ProjectDTO } | null>(null);
   const [openId, setOpenId] = useState<string | null>(initialProjectId ?? null);
-  const [dialog, setDialog] = useState<'create' | 'edit' | 'delete' | 'thread' | null>(null);
+  const [dialog, setDialog] = useState<{ kind: 'create' } | { kind: 'edit' | 'delete'; id: string } | null>(
+    null,
+  );
   const [warning, setWarning] = useState<string | null>(null);
   const close = () => setDialog(null);
+  const changePresentation = (id: string, patch: ProjectPresentation) => {
+    const next = { ...presentation, [id]: { ...presentation[id], ...patch } };
+    setPresentation(next);
+    saveProjectPresentation(next);
+  };
+  const filtered =
+    list
+      ?.filter(
+        (project) =>
+          (presentation[project.id]?.archived === true) === showArchived &&
+          (project.name + ' ' + project.description)
+            .toLocaleLowerCase(i18n.language)
+            .includes(query.trim().toLocaleLowerCase(i18n.language)),
+      )
+      .sort((a, b) =>
+        sort === 'name'
+          ? a.name.localeCompare(b.name, i18n.language)
+          : b.updatedAt.localeCompare(a.updatedAt),
+      ) ?? [];
   const open = list?.find((project) => project.id === openId);
-  const alert = (warning ?? projects.error) !== undefined && (warning ?? projects.error) !== null && (
-    <p className="note err" role="alert">
-      {warning ?? projects.error}
-    </p>
+  const target =
+    dialog && dialog.kind !== 'create' ? list?.find((project) => project.id === dialog.id) : undefined;
+  const requestedProject = projectMenu?.project;
+  const presentationOfMenu = requestedProject && presentation[requestedProject.id];
+  const entries: MenuEntry[] = !requestedProject
+    ? []
+    : [
+        {
+          id: 'settings',
+          label: t('projectSettings'),
+          icon: 'sliders',
+          onSelect: () => setDialog({ kind: 'edit', id: requestedProject.id }),
+        },
+        {
+          id: 'pin',
+          label: t(presentationOfMenu?.pinned ? 'projectUnpin' : 'projectPin'),
+          icon: 'pin',
+          onSelect: () => changePresentation(requestedProject.id, { pinned: !presentationOfMenu?.pinned }),
+        },
+        {
+          id: 'archive',
+          label: t(presentationOfMenu?.archived ? 'projectRestore' : 'projectArchive'),
+          onSelect: () => {
+            changePresentation(requestedProject.id, { archived: !presentationOfMenu?.archived });
+            if (openId === requestedProject.id) setOpenId(null);
+          },
+        },
+        { kind: 'divider', id: 'separator' },
+        {
+          id: 'delete',
+          label: t('delete'),
+          icon: 'trash',
+          danger: true,
+          onSelect: () => setDialog({ kind: 'delete', id: requestedProject.id }),
+        },
+      ];
+  const badge = (project: ProjectDTO) => (
+    <span className="project-badge" data-project-color={presentation[project.id]?.color ?? 'neutral'}>
+      <Icon
+        name={projectIcons.find((icon) => icon === presentation[project.id]?.icon) ?? 'projects'}
+        size="sm"
+      />
+    </span>
   );
-
-  if (open !== undefined && client !== null) {
-    return (
-      <div className="proj-view" data-testid="project-detail">
-        <div className="proj-head">
-          <button type="button" className="btn ghost sm" data-testid="project-back" onClick={() => setOpenId(null)}>
-            <Icon name="chevL" size="sm" />
-            {t('projects')}
-          </button>
-          <span className="faint">/</span>
-          <h1>{open.name}</h1>
-          <span className="grow" />
-          <button type="button" className="ib" aria-label={t('r2_editProject')} title={t('r2_editProject')} onClick={() => setDialog('edit')}>
-            <Icon name="edit" size="sm" />
-          </button>
-          <button type="button" className="ib" aria-label={t('r2_deleteProject')} title={t('r2_deleteProject')} onClick={() => setDialog('delete')}>
-            <Icon name="trash" size="sm" />
-          </button>
+  const more = (project: ProjectDTO, className = 'ib sm') => (
+    <button
+      type="button"
+      className={className}
+      aria-haspopup="menu"
+      aria-expanded={requestedProject?.id === project.id}
+      aria-label={t('projectActions')}
+      onClick={(event) => setProjectMenu({ anchor: event.currentTarget, project })}
+    >
+      <Icon name="more" size="sm" />
+    </button>
+  );
+  const group = (items: readonly ProjectDTO[], label?: string) =>
+    items.length > 0 && (
+      <section className="project-card-group">
+        {label && <h2>{label}</h2>}
+        <div className="project-card-grid">
+          {items.map((project) => (
+            <article
+              key={project.id}
+              className="project-card"
+              onContextMenu={(event) => {
+                event.preventDefault();
+                setProjectMenu({ anchor: event.currentTarget, project });
+              }}
+            >
+              <button
+                type="button"
+                className="project-card-open"
+                aria-label={t('r2_openNamed', { name: project.name })}
+                onClick={() => setOpenId(project.id)}
+              >
+                {badge(project)}
+                <span>
+                  <strong>{project.name}</strong>
+                  <time dateTime={project.updatedAt}>{relativeTime(project.updatedAt, i18n.language)}</time>
+                </span>
+              </button>
+              {more(project, 'ib sm project-card-menu')}
+            </article>
+          ))}
         </div>
-        {alert}
-        <SectionTabs
-          className="ptabs"
-          panelClassName="proj-panel"
-          items={['wsCoordination', 'conversations', 'projectedProjectDetails']}
-          initial="conversations"
-          icons={{ wsCoordination: 'agents', conversations: 'chat', projectedProjectDetails: 'folder' }}
-        >
-          {(tab) =>
-            tab === 'wsCoordination' ? (
-              <Coordination onNewThread={() => setDialog('thread')} />
-            ) : tab === 'conversations' ? (
-              <ProjectConversations client={client} project={open} onOpenThread={onOpenThread} onNewConversation={onNewConversation} />
-            ) : (
-              <ProjectDetails
-                client={client}
-                project={open}
-                navigate={navigate}
-                onOpenPermissions={onOpenPermissions}
-                onEdit={() => setDialog('edit')}
-                onChanged={() => {
-                  setWarning(null);
-                  projects.reload();
-                }}
-                onWarning={setWarning}
+      </section>
+    );
+  const alert = warning ?? projects.error;
+  return (
+    <>
+      {open && client ? (
+        <div className="project-room" data-testid="project-detail">
+          <div className="project-room-head">
+            <button
+              type="button"
+              className="ib sm"
+              data-testid="project-back"
+              aria-label={t('projects')}
+              title={t('projects')}
+              onClick={() => setOpenId(null)}
+            >
+              <Icon name="chevL" size="sm" />
+            </button>
+            {badge(open)}
+            <h1>{open.name}</h1>
+            {more(open)}
+            <span className="grow" />
+            <button
+              type="button"
+              className="ib sm"
+              aria-label={t('r2_editProject')}
+              title={t('projectSettings')}
+              onClick={() => setDialog({ kind: 'edit', id: open.id })}
+            >
+              <Icon name="sliders" size="sm" />
+            </button>
+          </div>
+          {alert && (
+            <p className="note err" role="alert">
+              {alert}
+            </p>
+          )}
+          <ProjectWorkspace
+            key={open.id}
+            client={client}
+            project={open}
+            onOpenThread={onOpenThread}
+            onNewConversation={onNewConversation}
+            renderProjectChat={renderProjectChat}
+            modelRef={modelRef ?? open.defaultModelRef}
+            onEdit={() => setDialog({ kind: 'edit', id: open.id })}
+            onMemory={() => navigate('memory')}
+          />
+        </div>
+      ) : (
+        <div className="project-catalog">
+          <div className="project-catalog-head">
+            <h1>{t('projects')}</h1>
+            <span className="grow" />
+            {client && (list?.length ?? 0) > 0 && (
+              <>
+                <button
+                  type="button"
+                  className="ib"
+                  aria-label={t('projectSearch')}
+                  aria-expanded={searchOpen}
+                  onClick={() => {
+                    setSearchOpen(!searchOpen);
+                    if (searchOpen) setQuery('');
+                  }}
+                >
+                  <Icon name="search" size="sm" />
+                </button>
+                <button
+                  type="button"
+                  className="ib"
+                  aria-label={t('projectedSort')}
+                  aria-haspopup="menu"
+                  aria-expanded={sortMenu !== null}
+                  onClick={(event) => setSortMenu(event.currentTarget)}
+                >
+                  <Icon name="sort" size="sm" />
+                </button>
+              </>
+            )}
+            {client && (
+              <button
+                type="button"
+                className="btn pri"
+                data-testid="new-project"
+                onClick={() => setDialog({ kind: 'create' })}
+              >
+                {t('projectedNewProject')}
+              </button>
+            )}
+          </div>
+          {alert && (
+            <p className="note err" role="alert">
+              {alert}
+            </p>
+          )}
+          {searchOpen && (
+            <label className="project-search-field">
+              <Icon name="search" size="sm" />
+              <input
+                autoFocus
+                type="search"
+                aria-label={t('projectSearch')}
+                placeholder={t('projectSearch')}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
               />
-            )
-          }
-        </SectionTabs>
-        {dialog === 'thread' && <NewThreadDialog onClose={close} />}
-        {dialog === 'edit' && (
-          <ProjectDialog client={client} project={open} onSaved={projects.reload} onWarning={setWarning} onClose={close} />
-        )}
-        {dialog === 'delete' && (
+            </label>
+          )}
+          {showArchived ? (
+            group(filtered, t('projectsArchived'))
+          ) : (
+            <>
+              {group(
+                filtered.filter((project) => presentation[project.id]?.pinned),
+                t('projectPinnedHeading'),
+              )}
+              {group(filtered.filter((project) => !presentation[project.id]?.pinned))}
+            </>
+          )}
+          {list?.length === 0 && <EmptyState art="projects" text="r2_projectsEmpty" />}
+          {filtered.length === 0 && (list?.length ?? 0) > 0 && (
+            <p className="muted">{t('projectNoMatches')}</p>
+          )}
+        </div>
+      )}
+      <Menu
+        anchorEl={sortMenu}
+        ariaLabel={t('projectedSort')}
+        width={222}
+        onClose={() => setSortMenu(null)}
+        entries={[
+          {
+            id: 'activity',
+            label: t('projectLastActivity'),
+            checked: sort === 'activity',
+            onSelect: () => setSort('activity'),
+          },
+          { id: 'name', label: t('wsName'), checked: sort === 'name', onSelect: () => setSort('name') },
+          ...(showArchived || list?.some((project) => presentation[project.id]?.archived)
+            ? [
+                {
+                  id: 'archived',
+                  label: t('projectsArchived'),
+                  checked: showArchived,
+                  onSelect: () => setShowArchived(!showArchived),
+                },
+              ]
+            : []),
+        ]}
+      />
+      <Menu
+        anchorEl={projectMenu?.anchor ?? null}
+        ariaLabel={t('projectActions')}
+        width={218}
+        onClose={() => setProjectMenu(null)}
+        entries={entries}
+      />
+      {client &&
+        dialog &&
+        (dialog.kind === 'create' || target) &&
+        (dialog.kind === 'delete' && target ? (
           <ProjectedDialog
             title="r2_deleteProject"
             submitLabel="delete"
             testId="dialog-delete-project"
             onClose={close}
             onSubmit={async () => {
-              await client.request(PROJECTS_DELETE_METHOD, { projectId: open.id });
-              setOpenId(null);
+              await client.request(PROJECTS_DELETE_METHOD, { projectId: target.id });
+              if (openId === target.id) setOpenId(null);
               projects.reload();
             }}
           >
-            <p>{t('r2_deleteProjectConfirm', { name: open.name })}</p>
+            <p>{t('r2_deleteProjectConfirm', { name: target.name })}</p>
           </ProjectedDialog>
-        )}
-      </div>
-    );
-  }
-
-  return (
-    <div className="page">
-      <PageHeader
-        title="projects"
-        description="projectedProjectsIntro"
-        actions={
-          <>
-            <SoonIcon label="projectedSort" icon="sort" />
-            <button type="button" className="btn pri" data-testid="new-project" disabled={client === null} onClick={() => setDialog('create')}>
-              <Icon name="plus" size="sm" />
-              {t('projectedNewProject')}
-            </button>
-          </>
-        }
-      />
-      {alert}
-      {(client === null || list?.length === 0) && (
-        <EmptyState art="projects" text="r2_projectsEmpty">
-          <button type="button" className="btn sec" disabled={client === null} onClick={() => setDialog('create')}>
-            {t('projectedFirstProject')}
-          </button>
-        </EmptyState>
-      )}
-      <div className="list">
-        {list?.map((project) => (
-          <button
-            type="button"
-            className="li clickable li-row"
-            key={project.id}
-            aria-label={t('r2_openNamed', { name: project.name })}
-            onClick={() => setOpenId(project.id)}
-          >
-            <span className="tile">
-              <Icon name="projects" />
-            </span>
-            <span className="grow">
-              <span className="t">{project.name}</span>
-              {project.description !== '' && <span className="s">{project.description}</span>}
-            </span>
-            <span className="btn ghost sm" aria-hidden="true">
-              {t('r2_open')}
-              <Icon name="chevR" size="xs" />
-            </span>
-          </button>
+        ) : (
+          <ProjectDialog
+            key={target?.id ?? 'create'}
+            client={client}
+            project={target ?? null}
+            onSaved={projects.reload}
+            onWarning={setWarning}
+            onClose={close}
+            appearance={target ? presentation[target.id] : undefined}
+            onAppearance={(id, patch) => changePresentation(id, patch)}
+            onOpenPermissions={(id) => {
+              close();
+              onOpenPermissions(id);
+            }}
+          />
         ))}
-      </div>
-      {dialog === 'create' && client !== null && (
-        <ProjectDialog client={client} project={null} onSaved={projects.reload} onWarning={setWarning} onClose={close} />
-      )}
-    </div>
+    </>
   );
 }

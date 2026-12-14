@@ -24,6 +24,8 @@ import {
   runCancelResultSchema,
   runCreatedPayloadSchema,
   runDeltaPayloadSchema,
+  toolCallDtoSchema,
+  runUsagePayloadSchema,
   runProgressPayloadSchema,
   runRetryingPayloadSchema,
   runFailedPayloadSchema,
@@ -32,6 +34,7 @@ import {
   type ChatWidth,
   type ModelRef,
   type MessageDTO,
+  type ReplyBoundary,
   type ProviderDTO,
   type ProviderModel,
   type RunActivity,
@@ -52,7 +55,7 @@ import {
 import { AttachmentChips, ImageLightbox, MessageAttachments } from './AttachmentViews';
 import { fileToBase64, type StagedAttachment } from './attachment-helpers';
 import { formatContextWindow, formatCount, formatMoment } from '../chat-format';
-import { appendLiveDelta, type LiveRunState } from '../live-runs';
+import { appendBoundary, keepBoundaries, appendLiveDelta, type LiveRunState } from '../live-runs';
 import { MarkdownBody } from '../markdown';
 import type { SettingsCategoryId } from '../settingsCategories';
 import { Home } from './Home';
@@ -116,6 +119,7 @@ export interface ChatClient {
 }
 
 interface ChatViewProps {
+  readonly embeddedProject?: boolean;
   readonly client: ChatClient | null;
   readonly thread: ThreadSummary | null;
   readonly draftMode?: ThreadSummary['mode'];
@@ -177,6 +181,7 @@ interface StreamBuffer {
   readonly ref: ModelRef | null;
   text: string;
   reasoning: string;
+  boundaries?: ReplyBoundary[] | undefined;
 }
 
 interface Notice {
@@ -318,22 +323,40 @@ function ReasoningFold({
 function TimelineBody({
   text,
   calls,
+  reasoning,
+  boundaries,
+  thinking,
   plans,
   facts,
 }: {
   readonly text: string;
   readonly calls: readonly ToolCallDTO[];
+  readonly reasoning?: string | null | undefined;
+  readonly boundaries?: ReplyBoundary[] | undefined;
+  readonly thinking?: boolean | undefined;
   readonly plans: readonly PlanDTO[];
   readonly facts: RunFacts;
 }): ReactElement {
-  const marks = plans.map((plan) => ({ id: plan.id, offset: plan.anchor.textOffset }));
+  const marks = [
+    ...plans.map((plan) => ({ id: plan.id, offset: plan.anchor.textOffset })),
+    ...(boundaries ?? []).map((boundary, index) => ({ id: 'part-' + index, offset: boundary.textOffset, at: boundary.at, afterCallId: boundary.afterCallId })),
+  ];
+  const renderMark = (id: string) => {
+    const plan = plans.find((item) => item.id === id);
+    if (plan) return <PlanCard key={id} plan={plan} facts={facts} />;
+    const index = Number(id.slice(5));
+    const boundary = boundaries?.[index];
+    if (boundary?.part !== 'reasoning' || !reasoning) return null;
+    const next = boundaries?.slice(index + 1).find((item) => item.part === 'reasoning');
+    return <ReasoningFold key={id} text={reasoning.slice(boundary.offset, next?.offset)} live={thinking && index === boundaries!.length - 1} />;
+  };
   return (
     <>
       {timeline(text, calls, marks).map((segment) =>
         segment.kind === 'text' ? (
           <MarkdownBody key={`text-${segment.from}`} text={segment.text} />
         ) : segment.kind === 'mark' ? (
-          <PlanCard key={segment.id} plan={plans.find((plan) => plan.id === segment.id)!} facts={facts} />
+          renderMark(segment.id)
         ) : (
           <ToolCallGroup key={`calls-${segment.calls[0]!.id}`} calls={segment.calls} />
         ),
@@ -421,6 +444,7 @@ function MessageMetrics({
 }
 
 export function ChatView({
+  embeddedProject = false,
   client,
   thread,
   draftMode = 'chat',
@@ -456,6 +480,7 @@ export function ChatView({
   const [unconfirmed, setUnconfirmed] = useState<{ runId: string; stillRunning: boolean }[]>([]);
   const [startedAt, setStartedAt] = useState(0);
   // What the host last said the live run was doing.
+  const [outputUsage, setOutputUsage] = useState<{ runId: string; tokens: number; exact: boolean } | null>(null);
   const [activity, setActivity] = useState<RunActivity | null>(null);
   const [reasoningNow, setReasoningNow] = useState(false);
   // Moves only when a wait the provider asked for ends, so that continuing is offered then.
@@ -730,6 +755,7 @@ export function ChatView({
         runId: active.runId,
         ref: active.ref,
         text: previous?.runId === active.runId && previous.text.length > active.text.length ? previous.text : active.text,
+        boundaries: previous?.runId === active.runId && (previous.boundaries?.length ?? 0) > (active.boundaries?.length ?? 0) ? previous.boundaries : active.boundaries,
         reasoning: previous?.runId === active.runId && previous.reasoning.length > active.reasoning.length ? previous.reasoning : active.reasoning,
       }));
     }
@@ -794,6 +820,7 @@ export function ChatView({
             ref: live.ref,
             text: live.text,
             reasoning: live.reasoning,
+            boundaries: live.boundaries,
           });
           setPhase('streaming');
           setNotice(null);
@@ -889,16 +916,27 @@ export function ChatView({
         if (parsed.data.runId !== runIdRef.current) {
           return;
         }
-        const { part, text, offset } = parsed.data;
-        setReasoningNow(part === 'reasoning');
+        const { part, text, offset, boundary } = parsed.data;
+        setReasoningNow(part === 'reasoning' && parsed.data.settled !== true);
         setStream((current) =>
           current === null
             ? current
             : {
                 ...current,
+                boundaries: appendBoundary(current.boundaries, boundary),
                 [part]: appendLiveDelta(current[part], text, offset),
               },
         );
+      }),
+      client.onEvent('run.usage', (raw) => {
+        const parsed = runUsagePayloadSchema.safeParse(raw);
+        if (!parsed.success || parsed.data.runId !== runIdRef.current || parsed.data.usage.outputTokens === null) return;
+        setOutputUsage({ runId: parsed.data.runId, tokens: parsed.data.usage.outputTokens, exact: parsed.data.usage.exact && parsed.data.usage.complete !== false });
+      }),
+      client.onEvent('tool.call', (raw) => {
+        const parsed = toolCallDtoSchema.safeParse(raw);
+        if (parsed.success && matches(parsed.data.threadId) && parsed.data.runId === runIdRef.current &&
+             ['planned', 'pending_approval', 'running'].includes(parsed.data.status)) setReasoningNow(false);
       }),
       client.onEvent('run.progress', (raw) => {
         const parsed = runProgressPayloadSchema.safeParse(raw);
@@ -926,7 +964,7 @@ export function ChatView({
         setStream((current) =>
           current === null
             ? current
-            : { ...current, text: current.text.slice(0, textOffset), reasoning: current.reasoning.slice(0, reasoningOffset) },
+            : { ...current, text: current.text.slice(0, textOffset), reasoning: current.reasoning.slice(0, reasoningOffset), boundaries: keepBoundaries(current.boundaries, textOffset, reasoningOffset) },
         );
       }),
       client.onEvent('run.completed', (raw) => {
@@ -1173,7 +1211,9 @@ export function ChatView({
     }
   };
   const [draftReasoning, setDraftReasoning] = useState<{ key: string; value: string } | null>(null);
-  const reasoningChoice = draftReasoning !== null && draftReasoning.key === reasoningKey ? draftReasoning.value : readReasoningChoice(reasoningKey);
+  const effortOptions = selected?.provider.kind === 'openai-compatible' ? effortLevels(selected.model.capabilities) : [];
+  const savedEffort = draftReasoning !== null && draftReasoning.key === reasoningKey ? draftReasoning.value : readReasoningChoice(reasoningKey);
+  const reasoningChoice = effortOptions.some((item) => item === savedEffort) ? savedEffort : '';
   const pickReasoning = useCallback((level: string): void => {
     setDraftReasoning({ key: reasoningKey, value: level });
     if (reasoningKey === '') return;
@@ -1680,18 +1720,19 @@ export function ChatView({
 
   // What the run is doing right now. It closes the live answer, or goes under the plan when there is one.
   const activityLine =
-    stream === null ? null : (
+    stream === null || compacting ? null : (
       <>
         <RunStatus
           line={runStatusLine({
             cancelling: phase === 'cancelling',
             calls: callsByRun.get(stream.runId) ?? [],
-            compacting,
+            compacting: false,
             activity,
             reasoning: reasoningNow,
             loadingModel,
           })}
-          tokens={Math.round((stream.text.length + stream.reasoning.length) / 4)}
+          tokens={outputUsage?.runId === stream.runId ? outputUsage.tokens : 0}
+          exactTokens={outputUsage?.runId === stream.runId && outputUsage.exact}
           operations={(callsByRun.get(stream.runId) ?? []).length}
           startedAt={startedAt}
         />
@@ -1716,7 +1757,7 @@ export function ChatView({
         projects={projects}
         agentId={agentId}
         projectId={thread === null ? draftAssignment.projectId : (thread.projectId ?? null)}
-        inThread={thread !== null}
+        inThread={thread !== null || embeddedProject}
         onAgent={pickAgent}
         onProject={pickProject}
       />
@@ -1744,16 +1785,6 @@ export function ChatView({
         )}
         <Icon name="chevD" size="xs" />
       </button>
-      {/* UX-02 (CAS 0.0.9): a compact reasoning selector beside the model one.
-          It lists only the levels this model really admits and hides itself
-          when the model offers no configurable reasoning. */}
-      {selected !== undefined && (
-        <ReasoningPill
-          model={selected.model}
-          choice={reasoningChoice}
-          onPick={pickReasoning}
-        />
-      )}
       {contextData !== undefined && (
         <ContextPopover
           plan={contextData.plan}
@@ -1842,14 +1873,14 @@ export function ChatView({
                   className="msg msg-assistant"
                   data-testid={`msg-${message.id}`}
                 >
-                  {message.reasoning !== null && message.reasoning !== '' && (
+                  {!message.boundaries?.length && message.reasoning !== null && message.reasoning !== '' && (
                     <ReasoningFold
                       text={message.reasoning}
                       stopped={message.status === 'cancelled'}
                     />
                   )}
                   {/* The calls of a run go between the pieces of text they happened between. */}
-                  <TimelineBody text={message.text} {...placedIn(message)} facts={facts} />
+                  <TimelineBody text={message.text} reasoning={message.reasoning} boundaries={message.boundaries} {...placedIn(message)} facts={facts} />
                   {message.runId !== null && stream?.runId !== message.runId && messageList.findLast((other) => other.runId === message.runId)?.id === message.id &&
                     endingIn(message.runId).map((plan) => <PlanCard key={plan.id} plan={plan} facts={facts} />)}
                   {/* Once, at the end of the answer: what it created or changed. */}
@@ -1953,8 +1984,8 @@ export function ChatView({
                 aria-label={t('assistantResponse', { model: modelLabel(stream.ref) })}
                 aria-busy="true"
               >
-                {stream.reasoning !== '' && <ReasoningFold text={stream.reasoning} live />}
-                <TimelineBody text={stream.text} calls={liveCalls} plans={livePlans} facts={facts} />
+                {!stream.boundaries?.length && stream.reasoning !== '' && <ReasoningFold text={stream.reasoning} live={reasoningNow} />}
+                <TimelineBody text={stream.text} reasoning={stream.reasoning} boundaries={stream.boundaries} thinking={reasoningNow && !liveCalls.some((call) => call.status === 'running' || call.status === 'pending_approval')} calls={liveCalls} plans={livePlans} facts={facts} />
                 {tailPlans.length === 0 && activityLine}
               </article>
             )}
@@ -2427,7 +2458,7 @@ export function ChatView({
       </div>
       <Menu
         anchorEl={modelMenuAnchor}
-        entries={modelEntries}
+        entries={[...reasoningEntries(effortOptions, reasoningChoice, pickReasoning, t), ...modelEntries]}
         width={320}
         ariaLabel={t('model')}
         onClose={() => setModelMenuAnchor(null)}
@@ -2435,7 +2466,7 @@ export function ChatView({
       {lightbox !== null && <ImageLightbox client={client} attachment={lightbox} onClose={() => setLightbox(null)} />}
     </div>
   );
-  return draftView ? (
+  return draftView && !embeddedProject ? (
     <Home mode={draftMode} noUsableModels={modelsLoaded && flatModels.length === 0}
       onOpenProviders={() => onOpenSettings('providers')}
       greetingName={greetingName}
@@ -2447,55 +2478,23 @@ export function ChatView({
   ) : conversation;
 }
 
-/**
- * UX-02 (CAS 0.0.9): the compact reasoning selector of the composer. It
- * offers only the levels the model really admits (MOD-01 keeps the choice
- * within them) and hides itself when the model offers no configurable
- * reasoning. Keyboard: the button opens the menu, which is the shared `Menu`.
- */
-function ReasoningPill({
-  model,
-  choice,
-  onPick,
-}: {
-  readonly model: { readonly capabilities: readonly string[] };
-  readonly choice: string;
-  readonly onPick: (level: string) => void;
-}): ReactElement | null {
-  const { t } = useTranslation();
-  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const levels = effortLevels(model.capabilities);
-  if (levels.length === 0) return null;
-  const current = (levels as readonly string[]).includes(choice) ? choice : '';
-  const label = current === '' ? t('reasoningDefault') : t(`reasoningEffort${current.charAt(0).toUpperCase()}${current.slice(1)}`);
-  const entries: MenuEntry[] = [
+function reasoningEntries(
+  levels: ReturnType<typeof effortLevels>,
+  choice: string,
+  onPick: (level: string) => void,
+  t: (key: string) => string,
+): MenuEntry[] {
+  if (!levels.length) return [];
+  const current = levels.some((level) => level === choice) ? choice : '';
+  return [
     { kind: 'header', id: 'reasoning', label: t('reasoningEffort') },
-    { id: 'default', label: t('reasoningDefault'), checked: current === '', onSelect: () => onPick('') },
+    { id: 'reasoning-default', label: t('reasoningDefault'), checked: current === '', onSelect: () => onPick('') },
     ...levels.map((level): MenuEntry => ({
-      id: level,
+      id: `reasoning-${level}`,
       label: t(`reasoningEffort${level.charAt(0).toUpperCase()}${level.slice(1)}`),
       checked: level === current,
       onSelect: () => onPick(level),
     })),
+    { kind: 'divider', id: 'reasoning-divider' },
   ];
-  return (
-    <>
-      <button
-        type="button"
-        className="pill cmp-reasoning"
-        data-testid="cmp-reasoning"
-        aria-haspopup="menu"
-        aria-expanded={anchor !== null}
-        aria-label={t('reasoningAria', { level: label })}
-        title={t('reasoningAria', { level: label })}
-        onClick={(event) => setAnchor(event.currentTarget)}
-      >
-        <Icon name="bulb" size="sm" />
-        <span className="pl">{label}</span>
-        <Icon name="chevD" size="xs" />
-      </button>
-      <Menu anchorEl={anchor} entries={entries} width={220} ariaLabel={t('reasoningEffort')} onClose={() => setAnchor(null)} />
-    </>
-  );
 }
-

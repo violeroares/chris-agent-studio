@@ -244,7 +244,8 @@ describe('projects page', () => {
     const onOpenPermissions = vi.fn();
     page(fakeClient(), { onOpenPermissions });
     await open();
-    fireEvent.click(screen.getByRole('tab', { name: /Detalles del proyecto/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Editar proyecto' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Permisos$/ }));
     click('project-permissions');
     expect(onOpenPermissions).toHaveBeenCalledWith(expect.any(String));
   });
@@ -276,34 +277,30 @@ describe('projects page', () => {
     );
   });
 
-  it('saves the default model of a project', async () => {
-    const client = fakeClient({
-      'projects.list': { projects: [] },
-      'providers.list': { providers: [provider] },
-      'models.list': { models: [model] },
-    });
+  it('saves the default model from project settings', async () => {
+    const client = fakeClient({ 'providers.list': { providers: [provider] }, 'models.list': { models: [model] } });
     page(client);
-    click('new-project');
-    type('project-name', 'Melodya');
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: 'Editar proyecto' }));
     await screen.findByRole('option', { name: /Test model/, hidden: true });
-    type('project-model', `${modelRef.providerId}:${modelRef.modelId}`);
+    type('project-model', modelRef.providerId + ':' + modelRef.modelId);
     click('dialog-submit');
-    await waitFor(() =>
-      expect(client.request).toHaveBeenCalledWith(
-        'projects.create',
-        expect.objectContaining({ defaultModelRef: modelRef }),
-      ),
-    );
+    await waitFor(() => expect(client.request).toHaveBeenCalledWith('projects.update', expect.objectContaining({
+      projectId: project.id, defaultModelRef: modelRef,
+    })));
   });
 
   it('shows the details of a project and removes a folder', async () => {
     const client = fakeClient();
     page(client);
     await open();
-    fireEvent.click(screen.getByRole('tab', { name: 'Detalles del proyecto' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Contexto$/ }));
     expect(screen.getByText('Usa TypeScript.')).toBeTruthy();
-    expect(screen.getByText('C:\\repos\\melodya')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Quitar C:\\repos\\melodya' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Editar proyecto' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Entorno$/ }));
+    expect(within(screen.getByTestId('dialog-edit-project')).getByText('C:\\repos\\melodya')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^Acciones de C:/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Quitar' }));
     await waitFor(() =>
       expect(client.request).toHaveBeenCalledWith('projects.removeFolder', {
         projectId: project.id,
@@ -312,12 +309,11 @@ describe('projects page', () => {
     );
   });
 
-  it('keeps coordination as a future capability', async () => {
+  it('keeps project conversations accessible without a placeholder coordinator', async () => {
     page(fakeClient());
     await open();
-    fireEvent.click(screen.getByRole('tab', { name: 'Coordinación' }));
-    expect(screen.getByText('Sin hilos en esta columna.')).toBeTruthy();
-    expect(screen.getByRole('textbox', { name: 'Mensaje' })).toHaveProperty('disabled', true);
+    expect(screen.queryByRole('tab', { name: 'Coordinación' })).toBeNull();
+    expect(screen.getByRole('button', { name: /^Hilos$/ }).getAttribute('aria-pressed')).toBe('true');
   });
 
   it('creates, edits and deletes project documents', async () => {
@@ -330,7 +326,7 @@ describe('projects page', () => {
     });
     page(client);
     await open();
-    fireEvent.click(screen.getByRole('tab', { name: 'Detalles del proyecto' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Contexto$/ }));
     fireEvent.click(await screen.findByRole('button', { name: 'Arquitectura' }));
     expect((screen.getByTestId('doc-content') as HTMLTextAreaElement).value).toBe('# Capas');
     type('doc-content', '# Capas v2');
@@ -362,7 +358,6 @@ describe('projects page', () => {
     const onNewConversation = vi.fn();
     page(fakeClient(), { onOpenThread, onNewConversation });
     await open();
-    fireEvent.click(screen.getByRole('tab', { name: 'Conversaciones' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Plan de entrega' }));
     expect(onOpenThread).toHaveBeenCalledWith(thread.id);
     click('project-new-conversation');

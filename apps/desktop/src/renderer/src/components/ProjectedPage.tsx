@@ -8,7 +8,7 @@ import { ArtifactsPage } from './projected/ArtifactsPage';
 import { EnginesPage } from './projected/EnginesPage';
 import { MemoryPage } from './projected/MemoryPage';
 import { PluginsPage } from './projected/PluginsPage';
-import { ProjectsPage } from './projected/ProjectsPage';
+import { ProjectsPage, type ProjectChatRenderer } from './projected/ProjectsPage';
 import { TasksPage } from './projected/TasksPage';
 import type { ToolsClient } from './tools/data';
 import type { WorkspaceClient } from './workspace/data';
@@ -37,6 +37,7 @@ export interface ProjectedPageProps {
   /** Open the agent creation dialog on arrival (global search action). */
   readonly startNewAgent?: boolean | undefined;
   readonly onNewConversation?: (projectId: string) => void;
+  readonly renderProjectChat?: ProjectChatRenderer | undefined;
 }
 
 const noop = (): void => {};
@@ -56,6 +57,7 @@ export function ProjectedPage({
   initialProjectId,
   startNewAgent = false,
   onNewConversation = noop,
+  renderProjectChat,
   onOpenPermissions = noop,
   onCreate = noop,
 }: ProjectedPageProps) {
@@ -63,7 +65,7 @@ export function ProjectedPage({
     switch (route) {
       case 'projects':
         return (
-          <ProjectsPage initialProjectId={initialProjectId} client={client} navigate={navigate} onOpenThread={onOpenThread} onNewConversation={onNewConversation} onOpenPermissions={onOpenPermissions} />
+          <ProjectsPage initialProjectId={initialProjectId} client={client} navigate={navigate} onOpenThread={onOpenThread} onNewConversation={onNewConversation} onOpenPermissions={onOpenPermissions} modelRef={modelRef} renderProjectChat={renderProjectChat} />
         );
       case 'artifacts':
         return <ArtifactsPage client={client as WorkspaceClient | null} openSearch={openSearch} onOpenThread={onOpenThread} onCreate={onCreate} />;

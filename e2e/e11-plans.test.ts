@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -105,7 +106,7 @@ const SCRIPTS: Record<string, Action[]> = {
       },
     },
     update(1, 1, { changes: [{ task: 't1', status: 'completed', evidence: 'revisadas las 4 notas' }, { task: 't2', status: 'in_progress' }, { task: 't3', status: 'in_progress' }] }),
-    { tool: 'fs__write_file', args: { path: 'informe.md', content: '# Informe\n' } },
+    { tool: 'write', args: { path: 'informe.md', content: '# Informe\n' } },
     update(1, 2, {
       changes: [
         { task: 't3', status: 'completed' },
@@ -149,7 +150,11 @@ function startModel(): Promise<{ baseUrl: string; requests: Wire[]; close(): Pro
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
       const frame = (delta: unknown, finish: string | null) => res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
       const lastUser = body.messages.map((message) => message.role).lastIndexOf('user');
-      const said = String(body.messages[lastUser]?.content ?? '').split('\n')[0]!;
+      const content = body.messages[lastUser]?.content;
+      const raw = typeof content === 'string' ? content : Array.isArray(content)
+        ? content.map((part: { text?: string }) => part.text ?? '').join('')
+        : '';
+      const said = raw.split('\n')[0]!;
       const script = Object.entries(SCRIPTS).find(([word]) => said.includes(word))?.[1];
       const step = body.messages.slice(lastUser + 1).filter((message) => message.role === 'tool').length;
       const action: Action = body.tools === undefined ? { say: 'resumen' } : (script?.[step] ?? { say: 'Listo.' });
@@ -307,7 +312,16 @@ test('a plan is followed in the conversation through approval, stop and restart'
     await expect(second).toContainText('Revisar el anexo completo');
     await expect(page.locator('.plan-card')).toHaveCount(2);
     expect(await precedes(page, '[data-testid="plan-card-2"]', '[data-testid="run-status"]')).toBe(true);
-    await app!.close();
+    // A normal window close cancels the run. Kill only this test-owned
+    // Electron process to exercise crash recovery into the paused state.
+    const crashed = app!.process();
+    const exited = new Promise<void>((resolve) => crashed.once('exit', () => resolve()));
+    if (process.platform === 'win32' && crashed.pid !== undefined) {
+      execFileSync('taskkill.exe', ['/PID', String(crashed.pid), '/T', '/F']);
+    } else {
+      crashed.kill('SIGKILL');
+    }
+    await exited;
     page = await launch();
     await page.getByTestId(`thread-${thread.id}`).click();
     const again = page.getByTestId('plan-card-2');

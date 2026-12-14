@@ -39,6 +39,7 @@ import {
   type ToolCallStatus,
   type ToolEffect,
   type ToolErrorCode,
+  type ToolCallDTO,
   type TranscriptAccess,
   type TrustLevel,
 } from '@cas/protocol';
@@ -418,6 +419,8 @@ interface Waiter {
 
 /** What the runtime knows about a call that ended without ever reaching the gate. */
 export interface PreGateFailureInfo {
+  readonly exitCode?: number;
+  readonly cancelled?: boolean;
   readonly toolName: string;
   readonly args: unknown;
   /** What Pi told the model, when it said anything. */
@@ -545,19 +548,19 @@ export class PiOperationAuthorizer {
     const row = this.options.toolCalls.create({
       runId: context.runId,
       threadId: context.threadId,
+      ...(context.textOffset === undefined ? {} : { textOffset: context.textOffset }),
       providerCallId: call.toolCallId,
       toolName: mapped.toolName,
       toolVersion: mapped.meta.version,
       trustLevel: mapped.meta.trustLevel,
       effects: [...mapped.meta.effects],
-      status: 'running',
+      status: 'planned',
       inputSummary: canonicalJson(mapped.canonical as JsonValue).slice(0, 3_000),
     });
-    const recorded = this.options.toolCalls.update(row.id, {
+    this.updateToolCall(row.id, {
       view: mapped.view,
       operationDigest: mapped.digest,
     });
-    this.options.bus.emit('tool.call', recorded);
 
     const signature = this.options.hash.sha256Hex(JSON.stringify([toolName, call.input]));
     const edits = this.edits.get(context.signal) ?? new Map<string, string>();
@@ -570,7 +573,7 @@ export class PiOperationAuthorizer {
       typeof before === 'string' &&
       edits.get(path) === signature + before
     ) {
-      this.options.toolCalls.update(row.id, {
+      this.updateToolCall(row.id, {
         status: 'denied',
         errorCode: 'OPERATION_CHANGED',
         endedAt: this.clock.now(),
@@ -585,7 +588,7 @@ export class PiOperationAuthorizer {
       toolName === 'edit' &&
       Array.from(this.tracked.values()).some((t) => t.runId === context.runId && t.digest === mapped.digest)
     ) {
-      this.options.toolCalls.update(row.id, {
+      this.updateToolCall(row.id, {
         status: 'denied',
         errorCode: 'TOOL_FAILED',
         endedAt: this.clock.now(),
@@ -595,7 +598,7 @@ export class PiOperationAuthorizer {
     let approved: ApprovalDTO | undefined;
     const decision = this.evaluate(mapped.classification, scope, context.threadId);
     if (decision.kind === 'deny') {
-      this.options.toolCalls.update(row.id, {
+      this.updateToolCall(row.id, {
         status: 'denied',
         errorCode: decision.code,
         endedAt: this.clock.now(),
@@ -621,7 +624,7 @@ export class PiOperationAuthorizer {
       const currentScope = this.options.scopes.resolve(context.threadId);
       const group = this.toolGroupDenial(toolName, currentScope);
       if (group !== null) {
-        this.options.toolCalls.update(row.id, {
+        this.updateToolCall(row.id, {
           status: 'denied',
           errorCode: group.code,
           endedAt: this.clock.now(),
@@ -633,7 +636,7 @@ export class PiOperationAuthorizer {
       });
       const again = await mapPiToolCall(call, currentScope, currentGuard, this.options.hash);
       if ('kind' in again || again.digest !== mapped.digest) {
-        this.options.toolCalls.update(row.id, {
+        this.updateToolCall(row.id, {
           status: 'failed',
           errorCode: 'OPERATION_CHANGED',
           endedAt: this.clock.now(),
@@ -646,7 +649,7 @@ export class PiOperationAuthorizer {
       }
       const rechecked = this.evaluate(again.classification, currentScope, context.threadId);
       if (rechecked.kind === 'deny') {
-        this.options.toolCalls.update(row.id, {
+        this.updateToolCall(row.id, {
           status: 'denied',
           errorCode: rechecked.code,
           endedAt: this.clock.now(),
@@ -659,7 +662,7 @@ export class PiOperationAuthorizer {
     const checkpointId = await this.captureCheckpoint(mapped, scope, context, row.id);
     // Recheck after the last asynchronous checkpoint, even for automatically allowed calls.
     const reject = (): GateDecision => {
-      this.options.toolCalls.update(row.id, {
+      this.updateToolCall(row.id, {
         status: 'denied',
         errorCode: 'OPERATION_CHANGED',
         endedAt: this.clock.now(),
@@ -737,7 +740,7 @@ export class PiOperationAuthorizer {
     }
     // An operation that starts while a plan task is in progress is recorded as
     // what the app saw done for it (the plan's `observed` activity).
-    this.options.toolCalls.update(row.id, {
+    this.updateToolCall(row.id, {
       status: 'running',
       checkpointId,
       ...this.attributionFor(context.threadId),
@@ -786,6 +789,7 @@ export class PiOperationAuthorizer {
     const row = this.options.toolCalls.create({
       runId: context.runId,
       threadId: context.threadId,
+      ...(context.textOffset === undefined ? {} : { textOffset: context.textOffset }),
       providerCallId: call.toolCallId,
       toolName,
       toolVersion: PRODUCT_META.version,
@@ -796,7 +800,7 @@ export class PiOperationAuthorizer {
     });
     if (toolName === ARTIFACT_TOOL) {
       const attribution = this.attributionFor(context.threadId);
-      if (attribution.planId !== undefined) this.options.toolCalls.update(row.id, attribution);
+      if (attribution.planId !== undefined) this.updateToolCall(row.id, attribution);
     }
     this.options.bus.emit('tool.call', row);
     this.tracked.set(JSON.stringify([context.runId, call.toolCallId]), {
@@ -851,6 +855,7 @@ export class PiOperationAuthorizer {
     const row = this.options.toolCalls.create({
       runId: context.runId,
       threadId: context.threadId,
+      ...(context.textOffset === undefined ? {} : { textOffset: context.textOffset }),
       providerCallId: call.toolCallId,
       toolName: casName,
       toolVersion: meta.version,
@@ -963,7 +968,7 @@ export class PiOperationAuthorizer {
       rule: input.rule,
       expiresAt: now + this.ttlMs,
     });
-    this.options.toolCalls.update(rowId, { status: 'pending_approval', approvalId: approval.id });
+    this.updateToolCall(rowId, { status: 'pending_approval', approvalId: approval.id });
     this.options.bus.emit('approval.requested', approval);
 
     await new Promise<void>((resolve) => {
@@ -1009,7 +1014,7 @@ export class PiOperationAuthorizer {
       });
     }
     if (final === null || final.status === 'cancelled') {
-      this.options.toolCalls.update(rowId, {
+      this.updateToolCall(rowId, {
         status: 'cancelled',
         errorCode: 'CANCELLED',
         endedAt: this.clock.now(),
@@ -1017,7 +1022,7 @@ export class PiOperationAuthorizer {
       return { kind: 'deny', code: 'CANCELLED', reason: 'the run was cancelled while waiting for approval' };
     }
     if (final.status === 'expired') {
-      this.options.toolCalls.update(rowId, {
+      this.updateToolCall(rowId, {
         status: 'denied',
         errorCode: 'APPROVAL_EXPIRED',
         endedAt: this.clock.now(),
@@ -1036,7 +1041,7 @@ export class PiOperationAuthorizer {
     ) {
       return final;
     }
-    this.options.toolCalls.update(rowId, {
+    this.updateToolCall(rowId, {
       status: 'denied',
       errorCode: 'USER_DENIED',
       endedAt: this.clock.now(),
@@ -1130,6 +1135,12 @@ export class PiOperationAuthorizer {
    * async effect (recording a mutation's after-hash) so the runtime can await
    * it before the run is marked complete.
    */
+  private updateToolCall(...args: Parameters<PiAuthorizerOptions['toolCalls']['update']>): ToolCallDTO {
+    const row = this.options.toolCalls.update(...args);
+    this.options.bus.emit('tool.call', row);
+    return row;
+  }
+
   recordOutcome(
     piToolCallId: string,
     outcome: 'succeeded' | 'failed' | 'unknown',
@@ -1146,15 +1157,17 @@ export class PiOperationAuthorizer {
       this.seen.delete(key);
       if (tracked.journalized) {
         try {
-          this.options.journal.appendOutcome(tracked.rowId, outcome);
+          this.options.journal.appendOutcome(tracked.rowId, info?.cancelled ? 'unknown' : outcome);
         } catch {
           // The journal is best-effort; the row still closes.
         }
       }
       const produced = info?.resultText ?? null;
-      this.options.toolCalls.update(tracked.rowId, {
-        status: outcome === 'succeeded' ? 'succeeded' : outcome === 'failed' ? 'failed' : 'unknown',
-        errorCode: outcome === 'succeeded' ? null : 'TOOL_FAILED',
+      const view = info?.exitCode === undefined ? null : this.options.toolCalls.get(tracked.rowId)?.view ?? null;
+      this.updateToolCall(tracked.rowId, {
+        status: info?.cancelled ? 'cancelled' : outcome === 'succeeded' ? 'succeeded' : outcome === 'failed' ? 'failed' : 'unknown',
+        ...(view && info?.exitCode !== undefined ? { view: { ...view, lines: [...view.lines, { label: 'exitCode', value: String(info.exitCode) }] } } : {}),
+        errorCode: info?.cancelled ? 'CANCELLED' : outcome === 'succeeded' ? null : 'TOOL_FAILED',
         ...(produced === null
           ? {}
           : { resultText: clipResultText(produced), resultTruncated: produced.length > RESULT_TEXT_MAX }),

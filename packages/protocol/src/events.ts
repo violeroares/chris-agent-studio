@@ -1,3 +1,4 @@
+import { replyBoundarySchema } from './threads';
 import { z } from 'zod';
 import { domainErrorDtoSchema } from './domain-errors';
 import { entityIdSchema } from './ids';
@@ -69,6 +70,8 @@ export const runDeltaPayloadSchema = z.object({
   threadId: entityIdSchema,
   part: z.enum(RUN_DELTA_PARTS),
   offset: z.number().int().nonnegative().optional(),
+  boundary: replyBoundarySchema.optional(),
+  settled: z.literal(true).optional(),
   text: z.string(),
 });
 export type RunDeltaPayload = z.infer<typeof runDeltaPayloadSchema>;

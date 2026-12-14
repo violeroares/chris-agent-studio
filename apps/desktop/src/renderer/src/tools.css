@@ -318,3 +318,10 @@ fieldset.field {
   max-height: 280px;
   overflow: auto;
 }
+
+.tool-result {
+  max-height: 16rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.tool-full-text { white-space: pre-wrap; }

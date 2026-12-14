@@ -2,6 +2,14 @@
 
 Versiones de la aplicación de escritorio (`apps/desktop/package.json`). Los paquetes internos del monorepo no se publican y no se versionan con ella.
 
+## 0.0.11 — proyectos y experiencia de conversación
+
+- Reorganiza Proyectos con catálogo, conversación, hilos, contexto y artefactos. La configuración del proyecto reúne las opciones existentes y la administración de carpetas locales.
+- Conserva el orden de los mensajes, el razonamiento y las herramientas de Pi durante la ejecución y al reabrir conversaciones. Muestra estados del diario y códigos de salida observados.
+- Unifica modelo y esfuerzo de razonamiento en el composer. Ajusta la presentación de planes, autorizaciones y paneles.
+- Separa el umbral de compactación del espacio libre y presenta tokens de caché cuando se informan.
+- Pi 1.10.0 permanece como único motor. El instalador de Windows x64 es por usuario y sin firma.
+
 ## 0.0.10 — motor único de agentes sobre Pi
 
 Instalador Windows por usuario, sin firma. Basalt y Qwen4-35B-A3B fueron validados manualmente en desarrollo. Ver [instalación limpia](docs/desarrollo/CAS-0.0.10-WINDOWS.md) y ADR-111.

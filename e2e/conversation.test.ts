@@ -66,7 +66,8 @@ interface ThreadLike {
 }
 
 async function launchApp(userDataDir: string): Promise<ElectronApplication> {
-  return electron.launch({ args: [APP_ENTRY, `--user-data-dir=${userDataDir}`] });
+  const scale = process.env['CAS_UI_SCALE'];
+  return electron.launch({ args: [APP_ENTRY, `--user-data-dir=${userDataDir}`, ...(scale && /^\d+(\.\d+)?$/.test(scale) ? [`--force-device-scale-factor=${scale}`] : [])] });
 }
 
 async function callViaBridge(page: Page, method: string, params: unknown): Promise<unknown> {
@@ -368,6 +369,39 @@ test.describe('R1 conversation flow (fake provider, isolated profile)', () => {
     await expect(page.locator('.msg')).toHaveCount(2);
     await expect(page.locator('.msg').last()).toContainText(REPLY_TEXT);
     await expect(page.locator('[data-testid^="tokens-"]').first()).toBeVisible();
+
+    const evidence = process.env['CAS_UI_EVIDENCE'];
+    if (evidence) {
+      if (process.env['CAS_UI_SCALE']) {
+        await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(960, 710));
+      }
+      await page.screenshot({ path: join(evidence, 'chat-light.png') });
+      await page.getByTestId('nav-settings').click();
+      await page.getByTestId('theme-dark').click();
+      await page.getByTestId('settings-close').click();
+      await expect(page.locator('body')).toHaveClass(/t-dark/);
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.maximize());
+      await page.screenshot({ path: join(evidence, 'chat-dark-maximized.png') });
+      if (!(await page.getByTestId('rp-toggle').getAttribute('aria-pressed') === 'true')) await page.getByTestId('rp-toggle').click();
+      await expect(page.getByTestId('rp-toggle')).toHaveAttribute('aria-pressed', 'true');
+      await page.screenshot({ path: join(evidence, 'chat-dark-context.png') });
+      await page.getByTestId('rp-toggle').click();
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.unmaximize());
+      await page.getByTestId('nav-settings').click();
+      await page.getByTestId('theme-light').click();
+      await page.getByTestId('settings-close').click();
+      if (process.env['CAS_UI_SCALE']) {
+        await callViaBridge(page, 'projects.create', { name: 'Proyecto de muestra' });
+        await page.getByTestId('nav-projects').click();
+        await page.getByRole('searchbox', { name: 'Buscar proyectos' }).fill('muestra');
+        await page.getByRole('button', { name: 'Abrir Proyecto de muestra' }).click();
+        await page.getByRole('button', { name: 'Editar proyecto' }).click();
+        await page.screenshot({ path: join(evidence, 'project-settings.png') });
+        await page.keyboard.press('Escape');
+        await page.getByTestId(`thread-${threadId}`).click();
+        await expect(page.locator('.msg')).toHaveCount(2);
+      }
+    }
 
     // What reached the wire: the selected model and the user text.
     const completion = fake.state.requests.find((entry) => entry.body?.model === 'fake-model-a');

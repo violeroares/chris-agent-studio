@@ -21,11 +21,11 @@ export function WorkDots(): ReactElement {
 }
 
 /** What the live run is doing, how much it has done and for how long. No budgets: there is none to show. */
-export function RunStatus({ line, operations, startedAt, tokens = 0 }: {
+export function RunStatus({ line, operations, startedAt, tokens = 0, exactTokens = false }: {
   readonly line: RunStatusLine;
   readonly operations: number;
   readonly startedAt: number;
-  /** Estimated from what has been written so far. */
+  readonly exactTokens?: boolean;
   readonly tokens?: number;
 }): ReactElement {
   const { t } = useTranslation();
@@ -44,7 +44,7 @@ export function RunStatus({ line, operations, startedAt, tokens = 0 }: {
       {wait > 0 && <span className="muted" aria-hidden="true">· {t('retryIn', { seconds: wait })}</span>}
       {operations > 0 && <span className="muted">· {t('runOperations', { count: operations })}</span>}
       <span className="muted" aria-hidden="true">{elapsed(now - startedAt)}</span>
-      {tokens > 0 && <span className="muted" aria-hidden="true">· ≈{tokens.toLocaleString()} tokens</span>}
+      {tokens > 0 && <span className="muted" aria-hidden="true">· {exactTokens ? '' : '≈'}{tokens.toLocaleString()} tokens</span>}
     </div>
   );
 }

@@ -61,6 +61,7 @@ function readableView(json: string | null): OperationView | null {
 
 interface ToolCallRow {
   readonly text_offset: number | null;
+  readonly provider_call_id?: string | null;
   readonly id: string;
   readonly run_id: string;
   readonly thread_id: string;
@@ -93,6 +94,7 @@ function toToolCall(row: ToolCallRow): ToolCallDTO {
       runId: row.run_id,
       threadId: row.thread_id,
       seq: row.seq,
+      ...(row.provider_call_id == null ? {} : { providerCallId: row.provider_call_id }),
       textOffset: row.text_offset ?? null,
       toolName: row.tool_name,
       toolVersion: row.tool_version,
