@@ -94,6 +94,20 @@ export function useToolsStatus(client: ToolsClient | null, threadId: string | nu
   useEffect(() => {
     if (!settingsOpen) reload();
   }, [reload, settingsOpen]);
+  // Folders can be granted while the conversation is open; re-read the real status on
+  // run/thread activity so a working agent is never shown as having no folders.
+  useEffect(() => {
+    const events = (client as (ToolsClient & { onEvent?: (event: string, handler: () => void) => () => void }) | null);
+    if (events === null || events.onEvent === undefined) return undefined;
+    const offRun = events.onEvent('run.created', () => reload());
+    const offDone = events.onEvent('run.completed', () => reload());
+    const offThread = events.onEvent('thread.updated', () => reload());
+    return () => {
+      offRun?.();
+      offDone?.();
+      offThread?.();
+    };
+  }, [client, reload]);
   return data;
 }
 

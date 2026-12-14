@@ -1471,6 +1471,15 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
   flex: none;
 }
 
+/* Discreet installed-version readout in the settings header (real app metadata). */
+.set-version {
+  flex: none;
+  margin-inline-end: 10px;
+  font-size: 12px;
+  color: var(--ink2);
+  white-space: nowrap;
+}
+
 /* Body: internal category navigation | content panel. */
 .set-body {
   flex: 1;
@@ -2934,8 +2943,21 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
  * button's first icon. The contract carries no reasoning duration, so the
  * prototype `.secs` span is intentionally absent (registered B.3 deviation). */
 .rsn {
-  margin: 2px 0 12px;
+  margin: 2px 0 6px;
 }
+
+/* The bulb animates only while the model is actually generating reasoning. */
+.rsn > button.live [data-icon='bulb'] {
+  color: var(--acc);
+  animation: cas-bulb 1.6s ease-in-out infinite;
+}
+@keyframes cas-bulb {
+  50% { opacity: 0.5; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rsn > button.live [data-icon='bulb'] { animation: none; }
+}
+html[data-motion='reduced'] .rsn > button.live [data-icon='bulb'] { animation: none; }
 
 .rsn > button {
   display: inline-flex;
@@ -3561,6 +3583,23 @@ html[data-motion='reduced'] .cursor::after {
   color: #fff;
   border-radius: 50%;
 }
+
+/* V2.8: Claude-like attachment thumbnails — aspect preserved, soft border, compact
+   row and an in-tile remove control for images. Sent images keep the right column. */
+.cmp-atts { gap: 8px; }
+/* The attachment row is a full-width line at the TOP of the composer, inside its
+   border, even when the composer is the single rounded line (`.cmp.compact`). */
+.cmp.compact { flex-wrap: wrap; }
+.cmp .cmp-atts { order: -2; flex: 0 0 100%; width: 100%; }
+.file-chip.file-chip-img { position: relative; padding: 4px; background: transparent; border-color: transparent; max-width: none; }
+.file-chip-img .fc-thumb { width: auto; height: auto; background: transparent; border-radius: 10px; }
+.file-chip-img .fc-thumb img { width: auto; height: auto; max-height: 64px; max-width: 120px; object-fit: contain; border-radius: 10px; border: 1px solid var(--line); }
+.file-chip-img .fc-name { display: none; }
+.file-chip-img .fc-remove { position: absolute; top: 4px; right: 4px; margin: 0; width: 18px; height: 18px; padding: 0; border-radius: 50%; background: color-mix(in srgb, var(--bg) 82%, transparent); border: 1px solid var(--line); }
+.file-chip-img .fc-remove svg { width: 10px; height: 10px; }
+.t-dark .file-chip-img .fc-remove { background: color-mix(in srgb, var(--raise) 82%, transparent); }
+.u-atts .att-img { border-radius: 12px; max-width: 240px; max-height: 170px; }
+.u-atts .att-img img { max-width: 240px; max-height: 170px; }
 
 /* Unusable-model status dot inside the pill (prototype 981-983). */
 .pv-st {
@@ -4199,7 +4238,9 @@ html[data-motion='reduced'] .dot.run {
 .msg { margin: 16px 0; }
 .msg.msg-user { margin-bottom: 4px; }
 /* The activity line of the run going on, under the plan it is following. */
-.run-tail { display: flex; flex-direction: column; gap: 6px; margin: 0 0 16px; }
+.run-tail { display: flex; flex-direction: column; gap: 6px; margin: 0 0 10px; }
+/* The single run-activity indicator, pinned above the composer for the whole run. */
+.run-dock { display: flex; margin: 0 0 8px; }
 
 /* E9: back to the end of the conversation, when there is something below. */
 .composer-dock .dock-col { position: relative; }

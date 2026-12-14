@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import type { ReactNode } from 'react';
 import type { ContextPlanDTO } from '@cas/protocol';
 import { NA } from '../projected/ui';
 import { budgetRows } from './budget-rows';
@@ -57,10 +58,16 @@ export function relativeTime(iso: string | number, language: string, now = Date.
 export function BudgetCard({
   plan,
   flat = false,
+  afterBar,
+  showTimes = true,
 }: {
   plan?: ContextPlanDTO | undefined;
   /** Drawn straight on the panel, without its own card (side and expanded panel). */
   flat?: boolean | undefined;
+  /** Drawn right after the bar, before the breakdown (e.g. the compaction selector). */
+  afterBar?: ReactNode;
+  /** When false the last-compaction line is drawn by the caller instead. */
+  showTimes?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const percent = new Intl.NumberFormat(i18n.language, { style: 'percent', maximumFractionDigits: 1 });
@@ -80,6 +87,7 @@ export function BudgetCard({
           ) : (
             <span data-testid="context-percent">{NA}</span>
           )}
+          <span className="ctx-used">{t('ctxp_usedSuffix')}</span>
         </div>
         <div className="ctx-tokens">
           <span data-testid="context-used" className="tok" title={plan === undefined ? undefined : t(approx ? 'r2_figureEstimated' : 'r2_figureExact', { n: new Intl.NumberFormat(i18n.language).format(plan.estimatedInputTokens) })}>
@@ -100,6 +108,7 @@ export function BudgetCard({
           <span className="ctx-threshold" style={{ left: `${plan.compactionThresholdPercent}%` }} />
         )}
       </div>
+      {afterBar}
       {rows.length > 0 && (
         <table className="ctx-rows" data-testid="context-rows">
           <tbody>
@@ -120,7 +129,7 @@ export function BudgetCard({
       )}
       {/* UX-03: the threshold in force is said by its own selector below; only
           the last compaction is repeated here, simply. */}
-      {plan !== undefined && (
+      {showTimes && plan !== undefined && (
         <p className="ctx-meta" data-testid="context-times">
           {plan.lastCompactionAt === null
             ? t('r2_noCompactionYet')

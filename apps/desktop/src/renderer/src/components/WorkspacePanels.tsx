@@ -8,7 +8,7 @@ import type { ModelRef } from '@cas/protocol';
 import { MEMORY_LIST_METHOD, contextCompactResultSchema, memoryListResultSchema } from '@cas/protocol';
 import { useToolCalls, type ToolsClient } from './tools/data';
 import { EnvironmentSection, ThresholdSelect, ToolsFold, ContextFold, CompactionHistory } from './workspace/context-sections';
-import { BudgetCard, formatTokens, Tokens, tokensToThreshold } from './workspace/budget';
+import { BudgetCard, formatTokens, relativeTime, Tokens, tokensToThreshold } from './workspace/budget';
 import { compactContext, useContextPlan, useContextRefresh, useProjects, useRemote, useThreads, type WorkspaceClient } from './workspace/data';
 import { NA, Soon, SoonIcon } from './projected/ui';
 import { RepositoryControls } from './WorkspaceControls';
@@ -278,36 +278,7 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
     <div className="viewer" data-testid="context-structure">
       <EnvironmentSection client={client} project={project} modelRef={modelRef} />
       <h2 className="sec">{t('ctxp_context')}</h2>
-      <BudgetCard flat plan={context.data?.plan} />
-      <ThresholdSelect client={client} onChanged={context.reload} />
-      <div className="row ctx-actions">
-        <button
-          type="button"
-          className="btn sec sm"
-          disabled={compacting || client === null || threadId === null || modelRef === null}
-          onClick={() => void compact()}
-        >
-          <Icon name="compress" size="xs" />
-          {t('projectedCompactNow')}
-        </button>
-        {compacting && client !== null && threadId !== null && <CompactionProgress client={client} threadId={threadId} />}
-        {remaining !== null && (
-          <span
-            className="ctx-meta grow"
-            data-testid="context-to-threshold"
-            title={remaining > 0 ? t('r2_figureEstimated', { n: new Intl.NumberFormat(i18n.language).format(remaining) }) : undefined}
-          >
-            {remaining > 0 ? t('r2_toThreshold', { n: formatTokens(remaining, i18n.language) }) : t('r2_thresholdPassed')}
-          </span>
-        )}
-        {/* UX-03 (0.0.9): the estimate is explained on demand, not as a legend. */}
-        {context.data?.plan.estimateKind === 'heuristic' && (
-          <details className="ctx-estimate" data-testid="context-figure-help">
-            <summary>{t('r2_estimatedShort')}</summary>
-            <p className="ctx-meta">{t('r2_estimated')}</p>
-          </details>
-        )}
-      </div>
+      <BudgetCard flat plan={context.data?.plan} afterBar={<ThresholdSelect client={client} onChanged={context.reload} />} showTimes={false} />
       {(failure ?? context.error) != null && <p className="note err" role="alert">{failure ?? context.error}</p>}
       {outcome !== null && failure === null && <p className="note" role="status">{outcome}</p>}
       {threadId !== null && context.data?.compactionCount !== undefined && (
@@ -374,6 +345,35 @@ export function ContextBody({ hasConversation, onOpenMemory, client = null, thre
             <Icon name="arrowR" size="xs" />
           </button>
         </div>
+      )}
+      {/* Manual compaction after the folds, like the reference: distance left, action right. */}
+      <div className="row ctx-actions">
+        {remaining !== null && (
+          <span
+            className="ctx-meta grow"
+            data-testid="context-to-threshold"
+            title={remaining > 0 ? t('r2_figureEstimated', { n: new Intl.NumberFormat(i18n.language).format(remaining) }) : undefined}
+          >
+            {remaining > 0 ? t('r2_toThreshold', { n: formatTokens(remaining, i18n.language) }) : t('r2_thresholdPassed')}
+          </span>
+        )}
+        <button
+          type="button"
+          className="btn sec sm"
+          disabled={compacting || client === null || threadId === null || modelRef === null}
+          onClick={() => void compact()}
+        >
+          <Icon name="compress" size="xs" />
+          {t('projectedCompactNow')}
+        </button>
+        {compacting && client !== null && threadId !== null && <CompactionProgress client={client} threadId={threadId} />}
+      </div>
+      {context.data !== undefined && (
+        <p className="ctx-meta ctx-last" data-testid="context-times">
+          {context.data.plan.lastCompactionAt === null
+            ? t('r2_noCompactionYet')
+            : t('r2_compactedAgo', { when: relativeTime(context.data.plan.lastCompactionAt, i18n.language) })}
+        </p>
       )}
     </div>
   );

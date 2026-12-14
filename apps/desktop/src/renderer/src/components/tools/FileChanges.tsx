@@ -31,11 +31,15 @@ export function FileChanges({ calls }: { readonly calls: readonly ToolCallDTO[] 
           </li>
         ))}
       </ul>
-      {changes.length > 1 && (
-        <p>
-          {t('filesTotal')} <LineCounts {...totals(changes)} />
-        </p>
-      )}
+      {(() => {
+        const total = totals(changes);
+        // Only a real, non-empty total is shown: no invented "Total" without values.
+        return changes.length > 1 && (total.added > 0 || total.removed > 0) ? (
+          <p>
+            {t('filesTotal')} <LineCounts {...total} />
+          </p>
+        ) : null;
+      })()}
     </section>
   );
 }

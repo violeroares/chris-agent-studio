@@ -2,6 +2,17 @@
 
 Versiones de la aplicación de escritorio (`apps/desktop/package.json`). Los paquetes internos del monorepo no se publican y no se versionan con ella.
 
+## 0.0.13 — contexto, adjuntos y actividad del agente
+
+Instalador de Windows x64 por usuario y sin firma. Sin migraciones ni cambios de perfil: actualiza sobre 0.0.12 conservando proyectos, conversaciones, configuración, proveedores, modelos y adjuntos. Desarrollado por CAS; verificación y publicación por Claude.
+
+- **Actividad:** razonamiento y herramientas agrupados, animación del razonamiento solo mientras se genera e indicador de ejecución fijo sobre el composer, con cronómetro y consumo.
+- **Hilos:** sus estados se actualizan en tiempo real.
+- **Imágenes:** miniaturas reales en el composer, imágenes enviadas fuera de la burbuja de texto y visor ampliable.
+- **Contexto y uso:** panel rediseñado y nueva distribución de los controles de compactación.
+- **Configuración:** muestra la versión instalada de CAS.
+- **Correcciones:** botón duplicado del panel derecho, aviso desactualizado de carpetas concedidas y total del resumen de archivos modificados.
+
 ## 0.0.12 — proyectos, navegación y encabezado
 
 Instalador de Windows x64 por usuario y sin firma. Sin migraciones ni cambios de perfil: actualiza sobre 0.0.11 conservando proyectos, conversaciones, proveedores y configuración. Desarrollado por CAS con Qwen local; verificación y publicación por Claude.

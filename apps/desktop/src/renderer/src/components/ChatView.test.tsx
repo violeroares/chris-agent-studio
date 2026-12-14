@@ -971,7 +971,8 @@ describe('R1-UX1-B.3 V2.4 conversation surface', () => {
     renderChat(client, { modelRef: MODEL_REF });
     await loadChat();
     await startStreaming(client);
-    expect(screen.getByTestId('chat-streaming').textContent).toContain(
+    // The activity line is pinned above the composer, not inside the answer being written.
+    expect(document.querySelector('.composer-dock .run-dock')?.textContent).toContain(
       'Esperando la primera respuesta de Basalt…',
     );
   });

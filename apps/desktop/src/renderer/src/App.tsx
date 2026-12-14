@@ -1854,6 +1854,7 @@ export function App() {
             onClose={closeSettings}
             initialCategory={settingsCategory}
             initialProviderId={initialProviderId}
+            appVersion={info?.version ?? null}
             language={langPref}
             onLanguage={(language) => {
               setLangPref(language);

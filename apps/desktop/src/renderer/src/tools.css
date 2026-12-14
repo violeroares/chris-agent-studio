@@ -217,7 +217,7 @@ fieldset.field {
 .t-dark .tool-group {
   border: 0;
   background: transparent;
-  margin: 2px 0 10px;
+  margin: 2px 0 6px;
 }
 .tool-group > summary {
   display: inline-flex;
