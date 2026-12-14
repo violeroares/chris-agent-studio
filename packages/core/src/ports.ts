@@ -92,6 +92,7 @@ export interface MessageAppendPortInput {
   readonly role: MessageRole;
   readonly text: string;
   readonly reasoning?: string | null;
+  readonly boundaries?: MessageDTO['boundaries'];
   readonly modelRef?: ModelRef | null;
   readonly runId?: string | null;
   readonly tokenCount?: number | null;

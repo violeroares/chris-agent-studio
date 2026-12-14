@@ -44,6 +44,7 @@ import {
   authorizedProjection,
   CAS_SCOPE_MARKER,
   createCasSession,
+  compactionReserve,
   loadPiModules,
   mapPiError,
   RunEventTranslator,
@@ -177,6 +178,7 @@ interface SessionEntry {
   readonly session: AgentSession;
   readonly sessionManager: SessionManager;
   readonly fingerprint: string;
+  readonly compactionPercent: number;
   readonly contextGate: ContextGateOptions;
   readonly cwd: string;
   readonly providerId: string;
@@ -185,6 +187,7 @@ interface SessionEntry {
 
 /** The live state of one run. */
 interface ActiveRun {
+  commandExits?: Map<string, number>;
   readonly runId: string;
   readonly threadId: string;
   readonly modelRef: ModelRef;
@@ -230,6 +233,8 @@ interface ActiveRun {
 
 /** What the authorizer needs to close (or still record) one finished tool call. */
 export interface ToolOutcomeInfo {
+  readonly exitCode?: number;
+  readonly cancelled?: boolean;
   readonly toolName: string;
   readonly args: unknown;
   /** What the engine told the model when it failed, when it said anything. */
@@ -261,6 +266,7 @@ export interface PiRuntimeOptions {
   readonly metrics?: MetricsSink;
   readonly transport?: (provider: string, baseUrl: string) => typeof fetch;
   readonly scopes: ToolScopePort;
+  readonly compactionPercent?: () => number;
   /**
    * Whether a model may be offered tools at all (the user's override, then the
    * provider-reported capability, then the provider kind). A model that does
@@ -484,6 +490,7 @@ export class PiConversationRuntime {
             ref: run.modelRef,
             text: live?.text ?? '',
             reasoning: live?.reasoning ?? '',
+            ...(live ? { boundaries: live.translator.boundaries } : {}),
             needsReconciliation: live === undefined,
             ...(run.startedAt === null ? {} : { startedAt: run.startedAt }),
             ...(live?.cancelRequested === true ? { cancelling: true } : {}),
@@ -668,8 +675,8 @@ export class PiConversationRuntime {
     this.compacted.delete(record.threadId);
     record.unsubscribe = record.session.subscribe((event) => {
       if (event.type === 'auto_retry_start') {
-        record.text = '';
-        record.reasoning = '';
+        record.text = record.text.slice(0, record.translator.retryStart.text);
+        record.reasoning = record.reasoning.slice(0, record.translator.retryStart.reasoning);
       }
       if (event.type === 'message_update' && record.sample && record.sample.first === null)
         record.sample.first = this.clock.now();
@@ -749,6 +756,8 @@ export class PiConversationRuntime {
             record.repetitions = record.stale === key ? (record.repetitions ?? 0) + 1 : 1;
             record.stale = key;
           } else record.repetitions = 0;
+          const exitCode = record.commandExits?.get(event.toolCallId);
+          record.commandExits?.delete(event.toolCallId);
           const effect = this.options.recordToolOutcome?.(
             event.toolCallId,
             event.isError ? 'failed' : 'succeeded',
@@ -757,6 +766,8 @@ export class PiConversationRuntime {
               args: started,
               errorText: event.isError ? produced : null,
               resultText: produced,
+              ...(exitCode === undefined ? {} : { exitCode }),
+              ...(event.isError && record.controller.signal.aborted ? { cancelled: true } : {}),
               runId: record.runId,
               threadId: record.threadId,
             },
@@ -883,6 +894,7 @@ export class PiConversationRuntime {
       role: 'assistant',
       text: record.text,
       reasoning: record.reasoning === '' ? null : record.reasoning,
+        boundaries: record.translator.boundaries,
       modelRef: record.modelRef,
       runId: record.runId,
       // What the answer cost to produce: the output tokens, exact when the
@@ -916,6 +928,7 @@ export class PiConversationRuntime {
         role: 'assistant',
         text: record.text,
         reasoning: record.reasoning === '' ? null : record.reasoning,
+        boundaries: record.translator.boundaries,
         modelRef: record.modelRef,
         runId: record.runId,
         status: 'cancelled',
@@ -951,6 +964,7 @@ export class PiConversationRuntime {
         role: 'assistant',
         text: record.text,
         reasoning: record.reasoning === '' ? null : record.reasoning,
+        boundaries: record.translator.boundaries,
         modelRef: record.modelRef,
         runId: record.runId,
         status: 'incomplete',
@@ -1239,11 +1253,13 @@ export class PiConversationRuntime {
       calibrated,
       same && !excluded.access && !excluded.unknown ? (native?.tokens ?? 0) : 0,
     );
-    const settings = (
-      entry?.session.settingsManager ?? modules.SettingsManager.inMemory()
-    ).getCompactionSettings(model);
     const contextWindow = model.contextWindow;
-    const reserve = Math.min(settings.reserveTokens, contextWindow);
+    const percentage = this.options.compactionPercent?.() ?? 80;
+    const settings = {
+      ...modules.SettingsManager.inMemory().getCompactionSettings(model),
+      reserveTokens: compactionReserve(contextWindow, percentage),
+    };
+    const reserve = Math.min(model.maxTokens, this.options.sampling?.(modelRef)?.maxTokens ?? model.maxTokens, contextWindow);
     return {
       contextWindow,
       estimatedInputTokens,
@@ -1255,8 +1271,8 @@ export class PiConversationRuntime {
       compactionId: latest?.id ?? null,
       lastCompactionAt: latest?.createdAt ?? null,
       needsCompaction: modules.shouldCompact(estimatedInputTokens, contextWindow, settings),
-      compactionThresholdTokens: settings.enabled ? Math.max(0, contextWindow - reserve) : null,
-      compactionThresholdPercent: settings.enabled ? 100 : null,
+      compactionThresholdTokens: settings.enabled ? contextWindow - settings.reserveTokens : null,
+      compactionThresholdPercent: settings.enabled ? percentage : null,
       excluded,
     };
   }
@@ -1471,8 +1487,9 @@ export class PiConversationRuntime {
         modelRef,
       ]);
     const fingerprint = fingerprintOf();
+    const compactionPercent = this.options.compactionPercent?.() ?? 80;
     const existing = this.sessions.get(threadId);
-    if (existing !== undefined && existing.cwd === cwd && existing.fingerprint === fingerprint) {
+    if (existing !== undefined && existing.cwd === cwd && existing.fingerprint === fingerprint && existing.compactionPercent === compactionPercent) {
       if (existing.session.thinkingLevel !== thinkingLevel) {
         existing.session.setThinkingLevel(thinkingLevel);
       }
@@ -1554,6 +1571,7 @@ export class PiConversationRuntime {
       return this.options.productToolRunner({
         threadId,
         runId: context.runId,
+        ...(context.textOffset === undefined ? {} : { textOffset: context.textOffset }),
         toolName: request.toolName,
         args: request.args,
         toolCallId: request.toolCallId,
@@ -1587,6 +1605,12 @@ export class PiConversationRuntime {
       productTools: this.options.productTools,
       productToolExecutor,
       sessionManager,
+      compactionPercent,
+      onCommandExit: (callId, code) => {
+        const context = this.gateContextFor(threadId);
+        const active = context && this.activeRuns.get(context.runId);
+        if (active) (active.commandExits ??= new Map()).set(callId, code);
+      },
       ...(this.options.retry === undefined ? {} : { retry: this.options.retry }),
       ...(casPrompt === undefined ? {} : { appendSystemPrompt: [casPrompt] }),
     });
@@ -1609,6 +1633,7 @@ export class PiConversationRuntime {
       session,
       sessionManager,
       fingerprint,
+      compactionPercent,
       contextGate,
       cwd,
       providerId: modelRef.providerId,
@@ -1625,7 +1650,7 @@ export class PiConversationRuntime {
    * policy; the artifact saver is always offered (it grants and touches no
    * folder). A model that cannot call tools is offered none.
    */
-  private offeredToolNames(threadId: string, modelRef: ModelRef): string[] {
+  offeredToolNames(threadId: string, modelRef: ModelRef): string[] {
     if (this.options.toolSupport(modelRef) !== 'supported') return [];
     const scope = this.options.scopes.resolve(threadId);
     const offered: string[] = [];
@@ -1709,7 +1734,9 @@ export class PiConversationRuntime {
   }
 
   private buildSystemPrompt(threadId: string): string | undefined {
-    const sections: string[] = [];
+    const sections = [
+      'You are the assistant in Chris Agent Studio (CAS). Introduce yourself as the CAS assistant. Pi is the internal execution engine and can be explained when asked about the architecture.',
+    ];
     if (this.options.contextSources !== undefined) {
       const sources = this.authorizedSources(threadId)!;
       if (sources.globalInstructions !== '') sections.push(sources.globalInstructions);
@@ -1754,6 +1781,7 @@ export class PiConversationRuntime {
           threadId: record.threadId,
           projectId: record.projectId,
           signal: record.controller.signal,
+          textOffset: record.text.length,
         };
       }
     }

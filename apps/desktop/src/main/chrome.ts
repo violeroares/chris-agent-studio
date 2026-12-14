@@ -1,6 +1,6 @@
 /**
  * Window chrome colors for the frameless window (DESIGN-SYSTEM.md §13:
- * titleBarOverlay of 46 px; the controls sit at the right end of the header,
+ * titleBarOverlay ends one pixel above the header separator; the controls sit at the right end of the header,
  * which is transparent over the work area, so they use its color).
  *
  * Values mirror LIGHT_PALETTE/DARK_PALETTE from @cas/ui (single design
@@ -31,7 +31,8 @@ export const CHROME_DARK: ChromeColors = Object.freeze({
   backgroundColor: '#262626',
 });
 
-export const CHROME_OVERLAY_HEIGHT = 46;
+// The renderer header is 46 CSS pixels. Leave its separator outside the native overlay.
+export const CHROME_OVERLAY_HEIGHT = 45;
 
 export function resolveChrome(preference: ThemePreference, systemDark: boolean): ChromeColors {
   if (preference === 'dark') {

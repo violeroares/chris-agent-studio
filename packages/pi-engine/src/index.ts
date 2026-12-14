@@ -143,4 +143,4 @@ export { RunEventTranslator, type RunTranslatorContext } from './event-mapper';
 
 // The CAS session factory: one Pi AgentSession per conversation, with every
 // tool safe by construction (CAS Operations + permissions gate + supervised grep).
-export { createCasSession, type CreateCasSessionOptions } from './session-factory';
+export { compactionReserve, createCasSession, type CreateCasSessionOptions } from './session-factory';

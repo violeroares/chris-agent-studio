@@ -310,6 +310,7 @@ export function ProjectedDialog({
   testId,
   onSubmit,
   canSubmit = true,
+  readOnly = false,
   children,
 }: {
   title: string;
@@ -320,6 +321,7 @@ export function ProjectedDialog({
   testId: string;
   onSubmit?: (() => Promise<void>) | undefined;
   canSubmit?: boolean;
+  readOnly?: boolean;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -393,7 +395,7 @@ export function ProjectedDialog({
           </p>
         )}
       </div>
-      <div className="dlg-f">
+      {!readOnly && <div className="dlg-f">
         {onSubmit === undefined && (
           <span className="note">
             <Icon name="info" size="xs" />
@@ -412,7 +414,7 @@ export function ProjectedDialog({
         >
           {t(submitLabel)}
         </button>
-      </div>
+      </div>}
     </dialog>
   );
 }

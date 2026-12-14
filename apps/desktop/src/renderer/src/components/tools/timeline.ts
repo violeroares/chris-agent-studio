@@ -9,6 +9,8 @@ export type Segment =
 export interface Mark {
   readonly id: string;
   readonly offset: number | null;
+  readonly at?: string;
+  readonly afterCallId?: string | undefined;
 }
 
 /**
@@ -16,10 +18,15 @@ export interface Mark {
  * group. Calls of older conversations carry no position and go first, as they did before.
  */
 export function timeline(text: string, calls: readonly ToolCallDTO[], marks: readonly Mark[] = []): Segment[] {
+  const callsByProviderId = new Map(calls.flatMap((call) => call.providerCallId ? [[call.providerCallId, call] as const] : []));
   const points = [
-    ...marks.map((mark) => ({ offset: mark.offset ?? 0, seq: -1, mark, call: null })),
-    ...calls.map((call) => ({ offset: call.textOffset ?? 0, seq: call.seq, mark: null, call })),
-  ].sort((a, b) => a.offset - b.offset || a.seq - b.seq);
+    ...marks.map((mark) => {
+      const prior = mark.afterCallId === undefined ? undefined : callsByProviderId.get(mark.afterCallId);
+      const seq = prior && prior.textOffset === mark.offset ? prior.seq + 0.5 : -1;
+      return { offset: mark.offset ?? 0, seq, at: mark.at ?? '', mark, call: null };
+    }),
+    ...calls.map((call) => ({ offset: call.textOffset ?? 0, seq: call.seq, at: call.startedAt ?? '', mark: null, call })),
+  ].sort((a, b) => a.offset - b.offset || a.seq - b.seq || a.at.localeCompare(b.at));
   const segments: Segment[] = [];
   let shown = 0;
   let group: ToolCallDTO[] = [];

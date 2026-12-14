@@ -6,6 +6,7 @@ import {
   runRetryingPayloadSchema,
   runStatePayloadSchema,
   type ModelRef,
+  type ReplyBoundary,
 } from '@cas/protocol';
 
 /**
@@ -21,6 +22,7 @@ export interface LiveRunState {
   readonly ref: ModelRef | null;
   text: string;
   reasoning: string;
+  boundaries?: ReplyBoundary[] | undefined;
 }
 
 export type LiveRunTopic = 'run.created' | 'run.state' | 'run.delta' | 'run.retrying' | 'run.completed' | 'run.failed';
@@ -68,6 +70,7 @@ export function applyLiveRunEvent(
     }
     current.text = current.text.slice(0, parsed.data.textOffset);
     current.reasoning = current.reasoning.slice(0, parsed.data.reasoningOffset);
+    current.boundaries = keepBoundaries(current.boundaries, current.text.length, current.reasoning.length);
     return;
   }
   if (topic === 'run.delta') {
@@ -80,6 +83,7 @@ export function applyLiveRunEvent(
       return;
     }
     const part = parsed.data.part;
+    current.boundaries = appendBoundary(current.boundaries, parsed.data.boundary);
     current[part] = appendLiveDelta(current[part], parsed.data.text, parsed.data.offset);
     return;
   }
@@ -137,4 +141,13 @@ export function liveRunMembershipDelta(
       ? runCompletedPayloadSchema.safeParse(raw)
       : runFailedPayloadSchema.safeParse(raw);
   return parsed.success ? { threadId: parsed.data.threadId, live: false } : null;
+}
+
+export function appendBoundary(boundaries: ReplyBoundary[] | undefined, boundary: ReplyBoundary | undefined) {
+  if (!boundary || boundaries?.some((item) => item.part === boundary.part && item.offset === boundary.offset)) return boundaries;
+  return [...(boundaries ?? []), boundary];
+}
+
+export function keepBoundaries(boundaries: ReplyBoundary[] | undefined, text: number, reasoning: number) {
+  return boundaries?.filter((item) => item.offset < (item.part === 'text' ? text : reasoning));
 }

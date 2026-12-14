@@ -447,6 +447,21 @@ describe('ChatView', () => {
     await loadChat();
     // The shared fixture model has no `reasoning` capability.
     expect(screen.queryByTestId('cmp-reasoning')).toBeNull();
+    fireEvent.click(screen.getByTestId('cmp-model'));
+    expect(screen.queryByTestId('menu-item-reasoning-default')).toBeNull();
+  });
+
+  it('selects the supported effort inside the model menu and uses it for the request', async () => {
+    const client = fakeClient({ models: [{ ...model, capabilities: ['streaming', 'reasoning_effort'] }] });
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    fireEvent.click(screen.getByTestId('cmp-model'));
+    fireEvent.click(await screen.findByTestId('menu-item-reasoning-high'));
+    fireEvent.change(screen.getByTestId('cmp-input'), { target: { value: 'Check an edge case' } });
+    fireEvent.click(screen.getByTestId('cmp-send'));
+    await waitFor(() => expect(client.requests.find((entry) => entry.method === 'chat.send')?.params).toMatchObject({
+      modelRef: MODEL_REF, reasoningSettings: { effort: 'high' },
+    }));
   });
 
   it('cancels the run and shows the stopped notice without consolidating text', async () => {

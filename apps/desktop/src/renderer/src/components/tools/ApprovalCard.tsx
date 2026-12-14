@@ -1,3 +1,4 @@
+import { CommandLine } from './CommandLine';
 import { useState } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
@@ -79,7 +80,14 @@ export function ApprovalCard({
         </p>
       )}
       <div className="cmd" data-testid="approval-target">
-        {view.target}
+        {approval.toolName === 'terminal.run' ? (
+          view.target.length > 180 ? (
+            <details>
+              <summary><code>{view.target.slice(0, 110)}…</code></summary>
+              <CommandLine command={view.target} />
+            </details>
+          ) : <CommandLine command={view.target} />
+        ) : view.target}
       </div>
       {(view.cwd !== null || view.lines.length > 0) && (
         <dl className="tool-lines">

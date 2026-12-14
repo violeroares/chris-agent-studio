@@ -67,7 +67,7 @@ test('agents, projects, folders and memory persist across a restart', async () =
   await page.getByTestId('dialog-submit').click();
   await expect(page.getByText('Melodya', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: /Melodya/ }).click();
-  await page.getByRole('tab', { name: /Detalles del proyecto|Project details/ }).click();
+  await page.getByRole('button', { name: /^(Contexto|Context)$/ }).click();
   await page.getByRole('button', { name: /^(Nuevo documento|New document)$/ }).click();
   await page.getByTestId('doc-title').fill('Guía de estilo');
   await page.getByTestId('doc-content').fill('Frases cortas.');
@@ -91,7 +91,7 @@ test('agents, projects, folders and memory persist across a restart', async () =
   await page.getByTestId('nav-search').click();
   await page.getByTestId('search-cat-projects').click();
   await page.getByTestId('search-modal').getByText('Melodya', { exact: true }).click();
-  await page.getByRole('tab', { name: /Detalles del proyecto|Project details/ }).click();
+  await page.getByRole('button', { name: /^(Contexto|Context)$/ }).click();
   await expect(page.getByTestId('project-detail').getByText(/cas-e2e-workspace-.*repo$/)).toBeVisible();
   await expect(page.getByText('Guía de estilo')).toBeVisible();
   await goTo(page, 'memory');

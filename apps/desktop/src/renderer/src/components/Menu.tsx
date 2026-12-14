@@ -213,6 +213,6 @@ export function Menu({ anchorEl, entries, width = 220, ariaLabel, onClose }: Men
     >
       {entries.map(renderEntry)}
     </div>,
-    document.body,
+    anchorEl.closest('dialog[open]') ?? document.body,
   );
 }

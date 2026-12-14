@@ -53,6 +53,7 @@ import {
 } from './providers';
 import {
   messageDtoSchema,
+  replyBoundarySchema,
   messagesListParamsSchema,
   modelRefSchema,
   okResultSchema,
@@ -426,6 +427,7 @@ export const messagesListResultSchema = z.object({
     ref: modelRefSchema,
     text: z.string(),
     reasoning: z.string(),
+    boundaries: z.array(replyBoundarySchema).optional(),
     needsReconciliation: z.boolean(),
     startedAt: z.string().datetime().optional(),
     /** Cancellation was requested and an operation is still finishing. */

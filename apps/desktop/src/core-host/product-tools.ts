@@ -28,6 +28,7 @@ const ARTIFACT_DESCRIPTION =
 
 /** What the runner of one product tool call needs, from the active run. */
 export interface ProductToolInput {
+  readonly textOffset?: number;
   readonly threadId: string;
   readonly runId: string;
   /** The CAS dotted name (`plan.create`, `artifact.save`). */
@@ -114,7 +115,7 @@ export function createProductToolRunner(deps: ProductToolDeps): ProductToolRunne
       threadId,
       runId,
       toolCallId,
-      textOffset: null,
+      textOffset: input.textOffset ?? null,
       scope: current,
       // What is granted now; the Pi world has no per-request transcript access
       // to merge in (ADR-111 adaptation), so new texts may repeat the scope.

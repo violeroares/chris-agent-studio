@@ -74,8 +74,8 @@ describe('RunEventTranslator deltas', () => {
     t.handle(ev.textDelta('hello'));
     t.handle(ev.textDelta(' world'));
     expect(ctx.emitted).toEqual([
-      { topic: 'run.delta', payload: { runId: 'run_1', threadId: 'thr_1', part: 'text', text: 'hello' } },
-      { topic: 'run.delta', payload: { runId: 'run_1', threadId: 'thr_1', part: 'text', text: ' world' } },
+      { topic: 'run.delta', payload: { runId: 'run_1', threadId: 'thr_1', part: 'text', offset: 0, text: 'hello', boundary: { part: 'text', offset: 0, textOffset: 0, at: '2026-01-01T00:00:00.000Z' } } },
+      { topic: 'run.delta', payload: { runId: 'run_1', threadId: 'thr_1', part: 'text', offset: 5, text: ' world' } },
     ]);
   });
 
@@ -85,7 +85,7 @@ describe('RunEventTranslator deltas', () => {
     t.handle(ev.thinkingDelta('hmm'));
     expect(ctx.emitted[0]).toEqual({
       topic: 'run.delta',
-      payload: { runId: 'run_1', threadId: 'thr_1', part: 'reasoning', text: 'hmm' },
+      payload: { runId: 'run_1', threadId: 'thr_1', part: 'reasoning', offset: 0, text: 'hmm', boundary: { part: 'reasoning', offset: 0, textOffset: 0, at: '2026-01-01T00:00:00.000Z' } },
     });
   });
 });
@@ -174,6 +174,8 @@ describe('RunEventTranslator retries', () => {
     const t = new RunEventTranslator(ctx);
     t.handle(ev.textDelta('12345'));
     t.handle(ev.thinkingDelta('hh'));
+    t.handle(ev.messageStart());
+    t.handle(ev.textDelta('failed attempt'));
     const before = ctx.emitted.length;
     t.handle(ev.autoRetryStart(2, 5, 1500));
     const retry = ctx.emitted[before] as { topic: string; payload: Record<string, unknown> };
@@ -190,10 +192,12 @@ describe('RunEventTranslator retries', () => {
       reasoningOffset: 2,
       at: '2026-01-01T00:00:00.000Z',
     });
-    // After the retry the segment counters restart from zero.
+    // A retry rolls back the current attempt but preserves prior messages.
     t.handle(ev.textDelta('x'));
     const nextDelta = ctx.emitted[ctx.emitted.length - 1] as { payload: Record<string, unknown> };
     expect(nextDelta.payload['text']).toBe('x');
+    expect(nextDelta.payload['offset']).toBe(5);
+    expect(t.boundaries.map(({offset,textOffset}) => [offset,textOffset])).toEqual([[0,0],[0,5],[5,5]]);
   });
 });
 

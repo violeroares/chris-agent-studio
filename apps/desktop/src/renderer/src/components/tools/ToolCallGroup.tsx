@@ -175,7 +175,7 @@ export function shortTarget(target: string): string {
 export function ToolCallGroup({ calls }: { calls: readonly ToolCallDTO[] }) {
   const { t } = useTranslation();
   // Groups of one run are told apart by where in the answer they happened.
-  const runId = `${calls[0]?.runId ?? ''}:${calls[0]?.textOffset ?? ''}`;
+  const runId = calls[0]?.id ?? '';
   const [choice, setChoice] = useState<{ runId: string; open: boolean } | null>(null);
   const [filter, setFilter] = useState<Kind | null>(null);
   /** First row drawn once the user asked for earlier ones; until then the latest are followed. */

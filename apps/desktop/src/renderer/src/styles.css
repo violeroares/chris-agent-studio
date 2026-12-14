@@ -63,7 +63,7 @@
   --sbw: 264px;
   --rpw: 420px;
   --bph: 240px;
-  --tbh: 46px;
+  --tbh: max(46px, calc(env(titlebar-area-height, 45px) + 1px));
   --wcw: 138px; /* three native window controls of 46 px (titleBarOverlay) */
 }
 
@@ -585,9 +585,6 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
    of `--line`. The resizer owns that edge while the panel is open, so the
    panel draws no border of its own (no duplicated line, no shadow). With the
    panel closed, maximized away or fullscreen the header draws none. */
-.tb.edge {
-  border-bottom: 1px solid var(--line);
-}
 .tb.edge::after {
   content: '';
   position: absolute;
@@ -595,7 +592,8 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
   right: 0;
   bottom: 0;
   height: 1px;
-  background: var(--line);
+  z-index: 1;
+  background: color-mix(in srgb, var(--line) 75%, transparent);
   pointer-events: none;
 }
 
@@ -4218,3 +4216,26 @@ html[data-motion='reduced'] .dot.run {
   max-height: 50vh;
   overflow: auto;
 }
+
+/* Shared presentation for desktop chat surfaces. */
+.mi .mdl-sub {
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.chat-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ink3) 40%, transparent) transparent;
+}
+.cmp {
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+  box-shadow: none;
+}
+.cmp:focus-within { border-color: var(--ink3); }
+.cmp-input { font-size: 14px; line-height: 1.55; }
+.cmp-bar { min-height: 36px; gap: 4px; }
+.cmp .send, .cmp .stop { border-radius: 9px; }
+.msg-assistant .rsn > button { padding-block: 4px; }

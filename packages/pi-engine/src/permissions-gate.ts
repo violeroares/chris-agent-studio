@@ -42,6 +42,7 @@ export interface GateToolCall {
 
 /** The run context authorization needs; the Core Host supplies it per active run. */
 export interface GateRunContext {
+  readonly textOffset?: number;
   readonly runId: string;
   readonly threadId: string;
   readonly projectId: string | null;

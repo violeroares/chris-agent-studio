@@ -34,6 +34,7 @@ export interface MessageAppendInput {
   readonly role: MessageRole;
   readonly text: string;
   readonly reasoning?: string | null;
+  readonly boundaries?: MessageDTO['boundaries'];
   readonly modelRef?: ModelRef | null;
   readonly runId?: string | null;
   readonly tokenCount?: number | null;
@@ -61,6 +62,7 @@ function toDto(row: MessageRow): MessageDTO {
     role: row.role,
     text: content.text,
     reasoning: content.reasoning,
+    ...(content.boundaries === undefined ? {} : { boundaries: content.boundaries }),
     modelRef,
     runId: row.run_id,
     tokenCount: row.token_count,
@@ -96,6 +98,7 @@ export class MessageRepository {
       schemaVersion: 1,
       text: input.text,
       reasoning: input.reasoning ?? null,
+      ...(input.boundaries === undefined ? {} : { boundaries: input.boundaries }),
     });
     const modelRef = input.modelRef === undefined ? null : modelRefSchema.parse(input.modelRef);
     const tokenCountKind =

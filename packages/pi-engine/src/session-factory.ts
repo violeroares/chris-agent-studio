@@ -89,6 +89,8 @@ export interface CreateCasSessionOptions {
   readonly sessionManager: SessionManager;
   /** CAS system prompt (instructions/memories); undefined = Pi's default. */
   readonly systemPrompt?: string;
+  readonly compactionPercent?: number;
+  readonly onCommandExit?: (toolCallId: string, exitCode: number) => void;
   /** Extra system-prompt sections appended to the base. */
   readonly appendSystemPrompt?: readonly string[];
   /**
@@ -124,13 +126,17 @@ export async function createCasSession(options: CreateCasSessionOptions): Promis
 
   // --- native tools: Pi's official factories, CAS Operations (safe I/O).
   // Pi's shell environment contains the parent process environment. Only CAS builds the child environment.
+  const commandCall = new AsyncLocalStorage<string>();
   const bashOperations = buildBashOperations({
-    exec: (command, dir, opts) => {
+    exec: async (command, dir, opts) => {
       options.contextGate.assertCurrent();
       if (dir !== cwd) throw new DomainError('INVALID_REQUEST', 'Command directory changed');
       const { env: ignored, ...safe } = opts;
       void ignored;
-      return io.terminal.exec(command, dir, safe);
+      const result = await io.terminal.exec(command, dir, safe);
+      const id = commandCall.getStore();
+      if (id !== undefined && typeof result.exitCode === 'number') options.onCommandExit?.(id, result.exitCode);
+      return result;
     },
   });
   const permits = new Map<string, WritePermit>();
@@ -176,8 +182,13 @@ export async function createCasSession(options: CreateCasSessionOptions): Promis
 
   // --- the decision layer: CAS permissions gate as an inline extension.
   for (const tool of customTools) {
-    if (!['write', 'edit'].includes(tool.name)) continue;
     const execute = tool.execute;
+    if (tool.name === 'bash' || tool.name === 'powershell') {
+      tool.execute = (id, params, signal, update, ctx) =>
+        commandCall.run(id, () => execute(id, params, signal, update, ctx));
+      continue;
+    }
+    if (!['write', 'edit'].includes(tool.name)) continue;
     tool.execute = (id, params, signal, update, ctx) => {
       const permit = permits.get(id);
       permits.delete(id);
@@ -258,7 +269,7 @@ export async function createCasSession(options: CreateCasSessionOptions): Promis
   // Keep native thresholds usable even on smaller local context windows.
   const settingsManager = modules.SettingsManager.inMemory({
     compaction: {
-      reserveTokens: Math.min(16384, Math.floor(model.contextWindow / 4)),
+      reserveTokens: compactionReserve(model.contextWindow, options.compactionPercent ?? 80),
       keepRecentTokens: Math.min(20000, Math.floor(model.contextWindow / 3)),
     },
     ...(options.retry
@@ -290,4 +301,9 @@ export async function createCasSession(options: CreateCasSessionOptions): Promis
   });
   guardSession(session, options.sessionManager, options.contextGate, options.transport);
   return session;
+}
+
+/** Pi triggers at contextWindow - reserveTokens. Keep the UI threshold on that same axis. */
+export function compactionReserve(contextWindow: number, percentage: number): number {
+  return contextWindow - Math.floor(contextWindow * percentage / 100);
 }

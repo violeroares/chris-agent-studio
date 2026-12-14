@@ -52,6 +52,9 @@ import {
   chatSendParamsSchema,
   isSecureEndpoint,
   type ModelRef,
+  type ToolsStatus,
+  toolsStatusParamsSchema,
+  settingsValueSchemas,
   messagesListParamsSchema,
   modelsListParamsSchema,
   modelsRefreshParamsSchema,
@@ -627,6 +630,10 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
   };
 
   const runtime = new PiConversationRuntime({
+    compactionPercent: () => {
+      const value = settingsValueSchemas.compactionThreshold.safeParse(settingsRepo.get('compactionThreshold'));
+      return value.success ? value.data : 80;
+    },
     ...(options.metrics?{metrics:options.metrics}:{}),
     sampling:ref=>{
       const row=modelsRepo.get(ref.providerId,ref.modelId);
@@ -1109,7 +1116,21 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
       return { models: modelsRepo.list(parsed.providerId) };
     },
 
-    ...(toolsService !== null ? toolsService.handlers() : {}),
+    ...(toolsService === null ? {} : (() => {
+      const handlers = toolsService.handlers();
+      const status = handlers['tools.status']!;
+      return {
+        ...handlers,
+        'tools.status': async (params: unknown) => {
+          const input = toolsStatusParamsSchema.parse(params);
+          const result = await status(input);
+          return input.modelRef === undefined ? result : {
+            ...(result as ToolsStatus),
+            offeredNames: runtime.offeredToolNames(input.threadId, input.modelRef),
+          };
+        },
+      };
+    })()),
     ...(toolsService === null || options.dbPath === undefined || options.tools === undefined
       ? {}
       : createPrivacyService({

@@ -139,6 +139,7 @@ export const toolCallDtoSchema = z.object({
   runId: entityIdSchema,
   threadId: entityIdSchema,
   seq: z.number().int().nonnegative(),
+  providerCallId: z.string().optional(),
   /** Length of the run's answer when the model asked for the call; null for older rows. */
   textOffset: z.number().int().nonnegative().nullable().optional(),
   toolName: z.string().min(1).max(64),
@@ -292,6 +293,7 @@ export const toolsStatusParamsSchema = z
 export const toolsStatusResultSchema = z.object({
   available: z.boolean(),
   reasons: z.array(z.enum(TOOLS_UNAVAILABLE_REASONS)),
+  offeredNames: z.array(z.string()).optional(),
   files: z.boolean(),
   terminal: z.boolean(),
   folders: z.array(z.object({ id: entityIdSchema, path: z.string(), access: z.enum(['read', 'write']) })),

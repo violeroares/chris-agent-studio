@@ -1,6 +1,6 @@
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent' with { 'resolution-mode': 'import' };
 import type { Usage } from '@earendil-works/pi-ai' with { 'resolution-mode': 'import' };
-import type { EventTopic, RunUsage } from '@cas/protocol';
+import type { EventTopic, ReplyBoundary, RunUsage } from '@cas/protocol';
 
 /**
  * Studio Protocol event mapping (ADR-111 §7). The protocol the UI consumes is
@@ -49,6 +49,28 @@ export class RunEventTranslator {
   private readonly ctx: RunTranslatorContext;
   private textLength = 0;
   private reasoningLength = 0;
+  private messageTextStart = 0;
+  private messageReasoningStart = 0;
+  private contentKey = '';
+  private lastToolCallId: string | undefined;
+  get retryStart() { return { text: this.messageTextStart, reasoning: this.messageReasoningStart }; }
+  readonly boundaries: ReplyBoundary[] = [];
+
+  private delta(part: ReplyBoundary['part'], index: number, text: string): void {
+    if (!text) return;
+    const offset = part === 'text' ? this.textLength : this.reasoningLength;
+    const key = part + index;
+    const boundary = key === this.contentKey ? undefined : { part, offset, textOffset: this.textLength, at: this.timestamp(), ...(this.lastToolCallId === undefined ? {} : { afterCallId: this.lastToolCallId }) };
+    this.contentKey = key;
+    if (boundary) this.boundaries.push(boundary);
+    if (part === 'text') this.textLength += text.length;
+    else this.reasoningLength += text.length;
+    this.ctx.emit('run.delta', {
+      runId: this.ctx.runId, threadId: this.ctx.threadId, part, text, offset,
+      ...(boundary ? { boundary } : {}),
+    });
+  }
+
   private readonly totals: UsageTotals = {
     input: 0,
     output: 0,
@@ -72,32 +94,25 @@ export class RunEventTranslator {
   handle(event: AgentSessionEvent): void {
     switch (event.type) {
       case 'message_start': {
-        // A new assistant message starts a fresh stream segment.
-        this.textLength = 0;
-        this.reasoningLength = 0;
+        if (event.message.role === 'assistant') {
+          this.contentKey = '';
+          this.messageTextStart = this.textLength;
+          this.messageReasoningStart = this.reasoningLength;
+        }
         return;
       }
       case 'message_update': {
         const update = event.assistantMessageEvent;
-        if (update.type === 'text_delta') {
-          this.textLength += update.delta.length;
-          this.ctx.emit('run.delta', {
-            runId: this.ctx.runId,
-            threadId: this.ctx.threadId,
-            part: 'text',
-            text: update.delta,
-          });
-        } else if (update.type === 'thinking_delta') {
-          this.reasoningLength += update.delta.length;
-          this.ctx.emit('run.delta', {
-            runId: this.ctx.runId,
-            threadId: this.ctx.threadId,
-            part: 'reasoning',
-            text: update.delta,
-          });
+        if (update.type === 'text_delta') this.delta('text', update.contentIndex, update.delta);
+        if (update.type === 'thinking_delta') this.delta('reasoning', update.contentIndex, update.delta);
+        if (update.type === 'thinking_end') {
+          this.ctx.emit('run.delta', { runId: this.ctx.runId, threadId: this.ctx.threadId, part: 'reasoning', text: '', settled: true });
         }
         return;
       }
+      case 'tool_execution_end':
+        this.lastToolCallId = event.toolCallId;
+        return;
       case 'message_end': {
         const usage = usageOf(event.message);
         if (
@@ -145,12 +160,19 @@ export class RunEventTranslator {
           maxRetries: event.maxAttempts,
           delayMs: Math.max(event.delayMs, Number(/CAS_DELAY_(\d+)/.exec(event.errorMessage)?.[1] ?? 0)),
           code: 'AUTO_RETRY',
-          textOffset: this.textLength,
-          reasoningOffset: this.reasoningLength,
+          textOffset: this.messageTextStart,
+          reasoningOffset: this.messageReasoningStart,
           at: this.timestamp(),
         });
-        this.textLength = 0;
-        this.reasoningLength = 0;
+        this.textLength = this.messageTextStart;
+        this.reasoningLength = this.messageReasoningStart;
+        while (this.boundaries.length) {
+          const last = this.boundaries.at(-1)!;
+          if (last.offset < (last.part === 'text' ? this.textLength : this.reasoningLength)) break;
+          this.boundaries.pop();
+        }
+        this.contentKey = '';
+
         return;
       }
       default:
