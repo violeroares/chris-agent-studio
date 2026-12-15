@@ -64,6 +64,10 @@ Aplicación Windows Desktop (Electron + React + Vite + TypeScript + Node + SQLit
 - Código, identificadores y comentarios en inglés; documentación de producto en español; textos de UI solo en archivos de i18n (es, en).
 - Commits (cuando Chris los autorice): Conventional Commits.
 
+## Diseño UI/UX
+
+- **Claude Desktop como referencia visual:** los tamaños de los iconos deben ser iguales a los de Claude Desktop. También deben respetarse sus proporciones, áreas de interacción, márgenes, separación, alineación y consistencia visual. Reutilizar estilos y componentes compartidos, evitando tamaños arbitrarios o diferentes para controles equivalentes. Esta regla se aplica a todas las futuras implementaciones y correcciones visuales de CAS, no solamente a un espacio puntual.
+
 ## Recursos gráficos
 
 - Fuente única: `docs/diseno/recursos-graficos/` (`manifest.json` + SVG oficiales, Icon System 1.0.0). Prohibido redibujar o sustituir recursos oficiales y no empaquetar catálogos, históricos ni alternativas.

@@ -7,6 +7,7 @@ import {
   ATTACHMENTS_PICK_METHOD,
   ATTACHMENTS_READ_METHOD,
   ATTACHMENTS_REMOVE_METHOD,
+  ATTACHMENTS_RECOVER_QUEUE_METHOD,
   ATTACHMENTS_STAGE_METHOD,
   attachmentsConfirmParamsSchema,
   attachmentsImageDataParamsSchema,
@@ -15,6 +16,7 @@ import {
   attachmentsPickResultSchema,
   attachmentsReadParamsSchema,
   attachmentsRemoveParamsSchema,
+  attachmentsRecoverQueueParamsSchema,
   attachmentsStageParamsSchema,
   attachmentsStageResultSchema,
   DomainError,
@@ -87,8 +89,6 @@ export interface AttachmentService {
   record(attachmentId: string): AttachmentRecord | null;
   /** Removes the blobs of deleted tombstones no longer referenced (cleanup pass). */
   cleanup(): Promise<number>;
-  /** Drops every pending attachment of a thread that was never confirmed. */
-  discardPending(threadId: string): Promise<number>;
   /** Blob usage, for the storage view. */
   usage(): Promise<{ count: number; bytes: number }>;
 }
@@ -125,6 +125,11 @@ function toDto(item: AttachmentRecord): AttachmentDTO {
 
 export function createAttachmentService(deps: AttachmentServiceDeps): AttachmentServiceWithPicker {
   const repo = new AttachmentRepository(deps.driver);
+  // Only reconcile records that already existed at startup. A reconnect must
+  // leave attachments staged in the current composer alone.
+  const startupPending = new Set(deps.driver.all<{ id: string }>(
+    "SELECT id FROM attachments WHERE status = 'pending'",
+  ).map(({ id }) => id));
   const blobs = new BlobStore(join(deps.blobsDir));
   const now = deps.clock?.now ?? Date.now;
   // Mutable so the composition can inject the native picker after construction.
@@ -258,20 +263,18 @@ export function createAttachmentService(deps: AttachmentServiceDeps): Attachment
     return deleted.length;
   }
 
-  async function discardPending(threadId: string): Promise<number> {
-    const pending = repo.listPending(threadId);
-    let removed = 0;
-    for (const item of pending) {
-      const deleted = repo.markDeleted(item.id);
-      if (deleted !== null) {
-        removed += 1;
-        await removeBlobIfUnreferenced(deleted.sha256);
-      }
-    }
-    return removed;
-  }
 
   const handlers: Record<string, RequestHandler> = {
+    [ATTACHMENTS_RECOVER_QUEUE_METHOD]: async (params) => {
+      const retained = new Set(attachmentsRecoverQueueParamsSchema.parse(params).ids);
+      for (const id of startupPending) {
+        startupPending.delete(id);
+        if (retained.has(id) || repo.get(id)?.status !== 'pending') continue;
+        const deleted = repo.markDeleted(id);
+        if (deleted !== null) await removeBlobIfUnreferenced(deleted.sha256);
+      }
+      return {};
+    },
     [ATTACHMENTS_STAGE_METHOD]: async (params) => {
       const parsed = attachmentsStageParamsSchema.parse(params ?? {});
       const files = (params as { files?: unknown }).files;
@@ -366,7 +369,6 @@ export function createAttachmentService(deps: AttachmentServiceDeps): Attachment
     ofMessage,
     record,
     cleanup,
-    discardPending,
     usage: () => blobs.usage(),
     setFilePicker: (pickFiles) => {
       picker = pickFiles;

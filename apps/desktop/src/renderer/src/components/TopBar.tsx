@@ -54,6 +54,10 @@ interface TopBarProps {
   readonly contextPanelAtEdge: boolean;
   readonly onToggleBottomPanel: () => void;
   readonly onToggleContextPanel: () => void;
+  /** True while a project room is open: the two global panel toggles hide
+   * there (Claude Desktop parity — the project keeps its own panel control
+   * next to the settings gear). They return once the room closes. */
+  readonly projectRoom?: boolean | undefined;
 }
 
 /**
@@ -88,6 +92,7 @@ export function TopBar({
   contextPanelAtEdge,
   onToggleBottomPanel,
   onToggleContextPanel,
+  projectRoom = false,
 }: TopBarProps) {
   const { t } = useTranslation();
   const showNavControls = sidebarState !== 'open';
@@ -401,28 +406,32 @@ export function TopBar({
             <span className="lb">{t('generatingLabel')}</span>
           </span>
         )}
-        <button
-          type="button"
-          className={`ib sm${bottomPanelOpen ? ' on' : ''}`}
-          data-testid="bp-toggle"
-          aria-pressed={bottomPanelOpen}
-          aria-label={t('bottomPanel')}
-          title={t('bottomPanel')}
-          onClick={onToggleBottomPanel}
-        >
-          <Icon name="panelB" size="sm" />
-        </button>
-        <button
-          type="button"
-          className={`ib sm${contextPanelOpen ? ' on' : ''}`}
-          data-testid="rp-toggle"
-          aria-pressed={contextPanelOpen}
-          aria-label={t('contextPanel')}
-          title={t('contextPanel')}
-          onClick={onToggleContextPanel}
-        >
-          <Icon name="panelR" size="sm" />
-        </button>
+        {!projectRoom && (
+          <>
+            <button
+              type="button"
+              className={`ib sm${bottomPanelOpen ? ' on' : ''}`}
+              data-testid="bp-toggle"
+              aria-pressed={bottomPanelOpen}
+              aria-label={t('bottomPanel')}
+              title={t('bottomPanel')}
+              onClick={onToggleBottomPanel}
+            >
+              <Icon name="panelB" size="sm" />
+            </button>
+            <button
+              type="button"
+              className={`ib sm${contextPanelOpen ? ' on' : ''}`}
+              data-testid="rp-toggle"
+              aria-pressed={contextPanelOpen}
+              aria-label={t('contextPanel')}
+              title={t('contextPanel')}
+              onClick={onToggleContextPanel}
+            >
+              <Icon name="panelR" size="sm" />
+            </button>
+          </>
+        )}
         <div className="wc-spacer" aria-hidden="true" />
       </div>
       <Menu

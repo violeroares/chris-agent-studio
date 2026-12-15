@@ -45,7 +45,7 @@ Convenciones: `id TEXT PRIMARY KEY` (ULID con prefijo), `created_at`/`updated_at
 - `project_docs(id, project_id, title, path_or_blob, kind)` — en R2: `project_docs(id, project_id, title, content, created_at, updated_at)` (ADR-049)
 
 ### Conversaciones
-- `threads(id, project_id NULL, parent_thread_id NULL, role['chat'|'coordinator'|'worker'], mode['chat'|'work'|'code'], title, agent_id, status, objective, created_by['user'|'agent'], active_leaf_message_id, …)`
+- `threads(id, project_id NULL, parent_thread_id NULL, role['chat'|'coordinator'|'worker'], mode['chat'|'work'|'code'], title, agent_id, status, objective, created_by['user'|'agent'], active_leaf_message_id, …)` — `mode`: desde CAS 0.0.15 hay dos modos principales (Chat y Code); `'work'` es un valor **legacy** que se conserva para que las conversaciones anteriores sigan parseando y queden accesibles, clasificadas en Chat por el renderer (ADR-113). No se crean conversaciones nuevas con `'work'`.
 - `messages(id, thread_id, parent_message_id NULL, role['user'|'assistant'|'tool'|'system'], content_json, model_ref_json, run_id NULL, token_count, token_count_kind, created_at)` — árbol: `parent_message_id` permite ramas; `threads.active_leaf_message_id` marca la rama visible.
 - `attachments(id, message_id, blob_sha256, mime, name, size)`
 - `messages_fts` — tabla virtual FTS5 sobre texto plano de mensajes.

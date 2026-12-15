@@ -55,9 +55,9 @@ test('projected navigation, mode controls, menu geometry and focus work through 
     for (const route of [...primary, ...secondary]) await openRoute(page, route);
 
     await page.keyboard.press('Control+n');
+    // E1: Ctrl+2 is Code now; the Work home context no longer exists.
     await page.keyboard.press('Control+2');
-    await expect(page.getByTestId('home').getByTestId('work-controls')).toBeVisible();
-    await page.keyboard.press('Control+3');
+    await expect(page.getByTestId('home').getByTestId('home-code-repos')).toBeVisible();
     await expect(page.getByTestId('home-code-repos').getByRole('button')).toHaveCount(2);
 
     await page.getByTestId('nav-more').click();

@@ -275,7 +275,7 @@ test.describe('R3 tools, permissions and approvals (isolated profile)', () => {
       await expect(page.getByTestId('project-detail')).toBeVisible();
       await expect(page.getByTestId('project-new-conversation')).toBeVisible();
       // The new-conversation action lives in the project rail.
-      const head = await page.locator('.project-room-head h1').boundingBox();
+      const head = await page.locator('.project-conv-head h1').boundingBox();
       const button = await page.getByTestId('project-new-conversation').boundingBox();
       expect(button!.x).toBeGreaterThan(head!.x + head!.width);
       await capture(page, `proyecto-conversaciones-${theme}`);

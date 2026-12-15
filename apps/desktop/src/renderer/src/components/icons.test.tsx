@@ -77,8 +77,9 @@ describe('section semantics (§5.4)', () => {
     expect(NAV_MORE.find((item) => item.route === 'engines')?.icon).toBe('chip');
     expect(NAV_MORE.find((item) => item.route === 'memory')?.icon).toBe('brain');
     expect(MODES.find((item) => item.value === 'chat')?.icon).toBe('modeChat');
-    expect(MODES.find((item) => item.value === 'work')?.icon).toBe('modeWork');
     expect(MODES.find((item) => item.value === 'code')?.icon).toBe('modeCode');
+    // E1: exactly two modes; Work is no longer a selector entry.
+    expect(MODES.map((item) => item.value)).toEqual(['chat', 'code']);
   });
 });
 

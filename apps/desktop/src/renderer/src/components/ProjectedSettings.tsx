@@ -23,7 +23,7 @@ type SettingRow = { key: string; description?: string } & (
 const ROWS: Partial<Record<Category, readonly SettingRow[]>> = {
   general: [
     { key: 'setStartup', description: 'setStartupHelp', options: ['newChat', 'setLastChat', 'projects'] },
-    { key: 'setDefaultMode', options: ['chat', 'work', 'code'] },
+    { key: 'setDefaultMode', options: ['chat', 'code'] },
     { key: 'v24_setupWizard', description: 'v24_setupWizardHelp', action: 'v24_openWizard' },
     { key: 'v24_recoverJobs', description: 'v24_recoverJobsHelp', toggle: true },
   ],
@@ -110,7 +110,7 @@ const SHORTCUTS: readonly (readonly [readonly string[], string])[] = [
   [['Ctrl+B'], 'toggleSidebar'],
   [['Ctrl+Alt+B'], 'contextPanel'],
   [['Ctrl+J'], 'bottomPanel'],
-  [['Ctrl+1', 'Ctrl+2', 'Ctrl+3'], 'setDefaultMode'],
+  [['Ctrl+1', 'Ctrl+2'], 'setDefaultMode'],
   [['Ctrl+Shift+L'], 'cycleTheme'],
   [['Ctrl+,'], 'settings'],
   [['Ctrl+Shift+E'], 'engines'],

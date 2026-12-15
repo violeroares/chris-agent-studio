@@ -12,6 +12,7 @@ import {
 import { I18nextProvider } from 'react-i18next';
 import {
   APP_INFO_METHOD,
+  ATTACHMENTS_RECOVER_QUEUE_METHOD,
   MESSAGES_LIST_METHOD,
   MODELS_LIST_METHOD,
   PROVIDERS_LIST_METHOD,
@@ -101,6 +102,7 @@ import {
   type RpCodeTabId,
 } from './panels';
 import type { Mode, Route } from './routes';
+import { classifyThreadMode } from './routes';
 import { joinMessageText, lastAssistantModelRef, recentsOrder } from './search';
 import type { SettingsCategoryId } from './settingsCategories';
 import { clampSbw, computeNarrow, resolveSidebarState, SBW_MAX, SBW_MIN } from './sidebarState';
@@ -108,6 +110,18 @@ import { resolveEffectiveTheme, systemPrefersDark, watchSystemTheme, type ThemeP
 
 type Status = 'connecting' | 'ready' | 'error' | 'disconnected';
 type LangPreference = 'es' | 'en' | 'auto';
+
+/**
+ * The screen a mode was last seen on (E1): each mode remembers its own view
+ * so switching Chat/Code returns to what that mode showed, instead of
+ * forcing a new conversation. Session-only memory: the conversations
+ * themselves persist through the core host.
+ */
+interface ModeView {
+  readonly route: Route;
+  readonly threadId: string | null;
+  readonly projectId: string | null;
+}
 
 interface InfoState {
   name: string;
@@ -120,8 +134,7 @@ const THEME_CYCLE: readonly ThemePreference[] = ['light', 'dark', 'auto'];
 const THEME_DEFAULT: ThemePreference = 'light';
 const MODE_SHORTCUTS: ReadonlyMap<string, Mode> = new Map([
   ['1', 'chat'],
-  ['2', 'work'],
-  ['3', 'code'],
+  ['2', 'code'],
 ]);
 
 const SBW_DEFAULT = APPEARANCE_DEFAULTS.sidebarWidth;
@@ -163,6 +176,15 @@ export function App() {
   const [themePref, setThemePref] = useState<ThemePreference>(THEME_DEFAULT);
   const [langPref, setLangPref] = useState<LangPreference>('auto');
   const [mode, setMode] = useState<Mode>('chat');
+  // Last view per mode (E1), kept in a ref mirror so mode switches read the
+  // current value synchronously (event handlers, keyboard shortcuts).
+  const modeViewsRef = useRef<Record<Mode, ModeView>>({
+    chat: { route: 'inicio', threadId: null, projectId: null },
+    code: { route: 'inicio', threadId: null, projectId: null },
+  });
+  const rememberView = useCallback((source: Mode, view: ModeView): void => {
+    modeViewsRef.current = { ...modeViewsRef.current, [source]: view };
+  }, []);
   const [route, setRoute] = useState<Route>('inicio');
   const [openProjectId, setOpenProjectId] = useState<string | null>(null);
   // In-app navigation history (NAVEGACION.md §7): back/forward buttons,
@@ -320,7 +342,9 @@ export function App() {
         }
         const modeParsed = settingsValueSchemas.mode.safeParse(values.get('mode'));
         if (modeParsed.success) {
-          setMode(modeParsed.data);
+          // A persisted 'work' preference is legacy (CAS 0.0.14): Work now
+          // lives in Chat, so it restores Chat instead of failing to parse.
+          setMode(classifyThreadMode(modeParsed.data));
         }
         const uiFontParsed = settingsValueSchemas.uiFont.safeParse(values.get('uiFont'));
         const responseFontParsed = settingsValueSchemas.responseFont.safeParse(values.get('responseFont'));
@@ -483,10 +507,33 @@ export function App() {
 
   const changeMode = useCallback(
     (next: Mode) => {
+      if (next === mode) {
+        return;
+      }
+      // Each mode remembers its last view (E1): leaving stores the current
+      // screen under the mode being left; entering restores what that mode
+      // showed last. Switching modes never touches runs or sessions: the
+      // live-run cache and the core host keep them alive either way.
+      const current: ModeView = { route, threadId: activeThreadId, projectId: openProjectId };
+      rememberView(mode, current);
+      // Inside a project room the project space stays put (E1 fix): only the
+      // sidebar follows the selected mode, so the header, the conversation,
+      // the composer and the project's Hilos/Contexto panel survive the
+      // switch. Per-mode view memory applies outside project rooms.
+      if (openProjectId !== null) {
+        modeViewsRef.current = { ...modeViewsRef.current, [next]: current };
+        setMode(next);
+        persist('mode', next);
+        return;
+      }
+      const saved = modeViewsRef.current[next];
       setMode(next);
+      setRoute(saved.route);
+      setActiveThreadId(saved.threadId);
+      setOpenProjectId(saved.projectId);
       persist('mode', next);
     },
-    [persist],
+    [activeThreadId, mode, openProjectId, persist, rememberView, route],
   );
 
   useEffect(() => {
@@ -522,6 +569,7 @@ export function App() {
   // queries threads.search on its own. Runs the initial load (client flips
   // from null once the bridge connects). setState only happens after an
   // await inside the async IIFE, with a cancellation guard (react-hooks).
+  const recoveredQueuedAttachments = useRef(false);
   useEffect(() => {
     if (client === null) {
       return undefined;
@@ -531,7 +579,11 @@ export function App() {
       try {
         const list = await fetchThreads(client, '');
         if (!cancelled) {
-          reconcileQueues(list.map((thread) => thread.id));
+          const ids = reconcileQueues(list.map((thread) => thread.id));
+          if (!recoveredQueuedAttachments.current) {
+            recoveredQueuedAttachments.current = true;
+            void client.request(ATTACHMENTS_RECOVER_QUEUE_METHOD, { ids }).catch(() => undefined);
+          }
           setAllThreads(list);
           setActionError(null);
         }
@@ -624,6 +676,19 @@ export function App() {
     [allThreads, activeThreadId],
   );
 
+  // The sidebar shows the conversations of the current mode (E1): Chat keeps
+  // the general ones (including the legacy Work threads, classified here so
+  // they stay accessible), Code the development sessions. Projects are
+  // shared: their own interface lists every conversation of the project.
+  // The global search modal keeps searching the full list.
+  const modeThreads = useMemo(
+    () =>
+      allThreads === null
+        ? null
+        : allThreads.filter((thread) => classifyThreadMode(thread.mode) === mode),
+    [allThreads, mode],
+  );
+
   const createAssignedThread = useCallback(async (
     assignment: DraftAssignment,
     onCreated: (thread: ThreadSummary) => void,
@@ -679,6 +744,16 @@ export function App() {
     (threadId: string): void => {
       advanceDraft();
       const thread = allThreads?.find((candidate) => candidate.id === threadId);
+      // The mode selector mirrors the open conversation (R1-B5 decision),
+      // classified into the two current modes: a legacy Work conversation
+      // opens in Chat. Projects stay shared: opening one never switches mode.
+      const target = thread === undefined ? mode : classifyThreadMode(thread.mode);
+      if (target !== mode) {
+        rememberView(mode, { route, threadId: activeThreadId, projectId: openProjectId });
+        setMode(target);
+        persist('mode', target);
+      }
+      rememberView(target, { route: 'inicio', threadId, projectId: null });
       setActiveThreadId(threadId);
       setRoute('inicio');
       setConversationDialog(null);
@@ -686,12 +761,8 @@ export function App() {
       if (overlayOpen) {
         setOverlayOpen(false);
       }
-      // The mode selector mirrors the open conversation (R1-B5 decision).
-      if (thread !== undefined && thread.mode !== mode) {
-        changeMode(thread.mode);
-      }
     },
-    [advanceDraft, changeMode, mode, overlayOpen, allThreads],
+    [activeThreadId, advanceDraft, mode, openProjectId, overlayOpen, persist, rememberView, route, allThreads],
   );
 
   const newProjectConversation = useCallback(
@@ -1148,22 +1219,30 @@ export function App() {
 
   // ---- Navigation history (V2.4 B.2): apply an entry to the live state ----
   // Mirrors the prototype `restore()`: route and conversation identity come
-  // from the entry; an open conversation mirrors its mode (openThread rule).
+  // from the entry; an open conversation mirrors its mode (openThread rule),
+  // classified into the two current modes.
   const applyEntry = useCallback(
     (entry: HistoryEntry): void => {
       advanceDraft();
+      const thread =
+        entry.threadId === null ? undefined : allThreads?.find((candidate) => candidate.id === entry.threadId);
+      const target = thread === undefined ? mode : classifyThreadMode(thread.mode);
+      if (target !== mode) {
+        rememberView(mode, { route, threadId: activeThreadId, projectId: openProjectId });
+        setMode(target);
+        persist('mode', target);
+      }
+      rememberView(target, {
+        route: entry.route,
+        threadId: entry.threadId,
+        projectId: entry.projectId ?? null,
+      });
       setRoute(entry.route);
       setActiveThreadId(entry.threadId);
       setOpenProjectId(entry.projectId ?? null);
       setConversationDialog(null);
-      if (entry.threadId !== null) {
-        const thread = allThreads?.find((candidate) => candidate.id === entry.threadId);
-        if (thread !== undefined && thread.mode !== mode) {
-          changeMode(thread.mode);
-        }
-      }
     },
-    [advanceDraft, allThreads, changeMode, mode],
+    [activeThreadId, advanceDraft, allThreads, mode, openProjectId, persist, rememberView, route],
   );
 
   const goBack = useCallback((): void => {
@@ -1268,7 +1347,7 @@ export function App() {
   }, []);
 
   // Keyboard shortcuts (NAVEGACION.md §7 + R0-UX.2 + V2.4 B.2): Ctrl+B
-  // sidebar, Ctrl+1/2/3 mode, Ctrl+Shift+L theme, Ctrl++/-/0 zoom presets,
+  // sidebar, Ctrl+1/2 mode (Chat/Code, E1), Ctrl+Shift+L theme, Ctrl++/-/0 zoom presets,
   // Ctrl+N new conversation, Ctrl+K search, Ctrl+, settings, Ctrl+Shift+P/E
   // plugins/engines and Alt+←/→ navigation history. While the settings modal
   // is open they are inert: the modal owns Escape and the keyboard
@@ -1643,7 +1722,7 @@ export function App() {
           canForward={canGoForward(navHistory)}
           onBack={goBack}
           onForward={goForward}
-          threads={allThreads}
+          threads={modeThreads}
           activeThreadId={activeThreadId}
           liveThreadIds={liveThreadIds}
           onOpenThread={openThread}
@@ -1689,6 +1768,7 @@ export function App() {
             contextPanelAtEdge={rpVisible && !rpFullscreen}
             onToggleBottomPanel={toggleBp}
             onToggleContextPanel={route === 'projects' ? openProjectUsage : toggleRp}
+            projectRoom={route === 'projects' && openProjectId !== null}
           />
           <div
             ref={workspaceRef}
@@ -1734,7 +1814,6 @@ export function App() {
                     toolActions={{
                       onOpenPanel: openWorkspacePanel,
                       onOpenTerminal: openTerminal,
-                      onOpenTeam: () => navigate('agents'),
                     }}
                   />
                 ) : (
@@ -1763,7 +1842,6 @@ export function App() {
                         embeddedProject
                         client={client}
                         thread={thread}
-                        draftMode={mode}
                         onCreateThread={() => createAssignedThread({ projectId: project.id, agentId }, onCreated)}
                         settingsOpen={settingsOpen}
                         chatWidth={appearance.chatWidth}
@@ -1776,7 +1854,7 @@ export function App() {
                         draftAssignment={{ projectId: project.id, agentId }}
                         onDraftAssignmentChange={(assignment) => onAgentChange(assignment.agentId)}
                         interactive={!settingsOpen && !overlayOpen && !searchModalOpen && !rpFullscreen}
-                        toolActions={{ onOpenPanel: (target) => target === 'ctx' ? openContext() : openWorkspacePanel(target), onOpenTerminal: openTerminal, onOpenTeam: () => navigate('agents') }}
+                        toolActions={{ onOpenPanel: (target) => target === 'ctx' ? openContext() : openWorkspacePanel(target), onOpenTerminal: openTerminal }}
                       />
                     )}
                     onOpenPermissions={openProjectPermissions}
@@ -1827,7 +1905,7 @@ export function App() {
               fullscreen={rpFullscreen}
               max={rpMax || rpFullscreen}
               hasConversation={activeThread !== null}
-              variant={mode === 'chat' ? 'ctx' : mode}
+              variant={mode === 'code' ? 'code' : 'ctx'}
               detail={rpDetail?.route === route ? rpDetail.kind : null}
               codeTabRequest={codeTabRequest}
               onOpenMemory={() => navigate('memory')}

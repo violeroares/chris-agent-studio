@@ -2615,17 +2615,10 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
   transition: background var(--t-fast);
 }
 
-.cv-item:hover {
-  background: var(--hover);
-}
-
-.cv-item:active {
-  background: var(--press);
-}
-
-/* Selected conversation (DESIGN-SYSTEM.md §4): soft ink wash, never a border. */
+/* Selected conversation (DESIGN-SYSTEM.md §4): the soft ink wash paints the
+ * whole row surface (`.cv-row`, projected.css), never a border nor an
+ * independent pill behind the title. */
 .cv-item.act {
-  background: var(--sel);
   font-weight: 500;
 }
 
@@ -3009,6 +3002,16 @@ html[data-motion='reduced'] .rsn > button.live [data-icon='bulb'] { animation: n
 }
 
 .rsn.open > button > .ic:first-child {
+  transform: rotate(90deg);
+}
+
+/* Tool-group summary header (Claude Desktop parity): the description first and the
+ * chevron right after it; the only icon of the button is that chevron. */
+.rsn > button.sum > .ic {
+  transition: transform var(--t-fast);
+}
+
+.rsn.open > button.sum > .ic {
   transform: rotate(90deg);
 }
 
@@ -4306,20 +4309,12 @@ html[data-motion='reduced'] .dot.run {
 .msg.msg-user { margin-bottom: 4px; }
 /* The activity line of the run going on, under the plan it is following. */
 .run-tail { display: flex; flex-direction: column; gap: 6px; margin: 0 0 10px; }
-/* The single run-activity indicator, pinned above the composer for the whole run. */
+/* The single run-activity indicator, closing the tail of the scrollable
+   conversation: it travels with the content, never floats over it. */
 .run-dock { display: flex; margin: 0 0 8px; }
 
 /* E9: back to the end of the conversation, when there is something below. */
 .composer-dock .dock-col { position: relative; }
-.composer-dock .plan-mini {
-  position: absolute;
-  inset-inline-start: 0;
-  bottom: 100%;
-  z-index: 4;
-  margin: 0 0 6px;
-  background: var(--surface);
-}
-.chat-viewport-overlay .composer-dock .plan-mini { position: static; margin: 0; }
 .plan-task-origin { color: var(--ink3); font-size: var(--fs-meta); margin-inline-start: 8px; }
 .to-bottom { position: absolute; top: -38px; left: 50%; transform: translateX(-50%); z-index: 5; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--line); background: var(--raise); color: var(--ink2); box-shadow: var(--shadow); }
 .to-bottom:hover { color: var(--ink); }

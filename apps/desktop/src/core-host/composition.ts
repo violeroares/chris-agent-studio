@@ -1213,15 +1213,11 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
       }
     },
     /**
-     * 0.0.8: pending attachments of a thread mean the person staged them but
-     * never sent them (crash or cancelled send). The rows go; the cleanup pass
-     * removes their blobs when nothing references them anymore.
+     * Cleanup handles tombstones. Pending records must survive until the
+     * renderer can distinguish queued messages from abandoned composer drafts.
      */
     recoverAttachments: async () => {
       if (attachments === null) return;
-      for (const thread of threadsRepo.list()) {
-        await attachments.discardPending(thread.id);
-      }
       await attachments.cleanup();
     },
   };

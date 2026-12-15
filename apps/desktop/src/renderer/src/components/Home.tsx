@@ -4,22 +4,15 @@ import type { Mode } from '../routes';
 import { GENERAL_SUGGESTIONS, suggestionsForRole, type HomeSuggestion } from './agent-suggestions';
 import { Icon } from './icons';
 import { Logo } from './Logo';
-import { RepositoryControls, WorkControls } from './WorkspaceControls';
+import { RepositoryControls } from './WorkspaceControls';
 
 const SUB_KEY: Record<Mode, string> = {
   chat: 'homeSubChat',
-  work: 'homeSubWork',
   code: 'homeSubCode',
 };
 
 const SUGGESTIONS: Record<Mode, readonly HomeSuggestion[]> = {
   chat: GENERAL_SUGGESTIONS,
-  work: [
-    { icon: 'globe', labelKey: 'suggestResearch' },
-    { icon: 'artifacts', labelKey: 'suggestReport' },
-    { icon: 'table', labelKey: 'suggestTable' },
-    { icon: 'clock', labelKey: 'suggestTask' },
-  ],
   code: [
     { icon: 'branch', labelKey: 'suggestReview' },
     { icon: 'flask', labelKey: 'suggestTests' },
@@ -40,7 +33,9 @@ function greetingKey(hour: number): string {
  * `noUsableModels` renders the honest §3.7 note with a settings deep link.
  * In Chat mode the suggestions follow the specialty of `agentRole`
  * (agent-suggestions.ts): a development agent offers development
- * suggestions instead of the general ones; any other role keeps them. */
+ * suggestions instead of the general ones; any other role keeps them.
+ * Since CAS 0.0.15 there are two modes: Chat (general conversations,
+ * absorbing the former Work features) and Code (development sessions). */
 export function Home({
   mode,
   noUsableModels = false,
@@ -88,15 +83,6 @@ export function Home({
             >
               {t('providersAndModels')}
             </button>
-          </span>
-        </div>
-      )}
-      {mode === 'work' && <WorkControls />}
-      {mode === 'work' && (
-        <div className="row home-row" data-testid="home-work-note">
-          <span className="note">
-            <Icon name="agents" size="xs" />
-            {t('workHomeNote')}
           </span>
         </div>
       )}

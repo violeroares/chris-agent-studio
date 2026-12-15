@@ -1,9 +1,26 @@
+import type { ThreadMode } from '@cas/protocol';
 import type { IconName } from './components/icons';
 
 export type Route =
   'inicio' | 'projects' | 'artifacts' | 'agents' | 'tasks' | 'plugins' | 'skills' | 'engines' | 'memory' | 'approvals' | 'tools' | 'usage' | 'activity';
 
-export type Mode = 'chat' | 'work' | 'code';
+/**
+ * The two product modes since CAS 0.0.15: Chat (general conversations,
+ * absorbing the former Work features) and Code (development sessions).
+ * Work is no longer a mode of its own; its conversations are classified
+ * below so persisted data stays accessible.
+ */
+export type Mode = 'chat' | 'code';
+
+/**
+ * Classifies a persisted thread mode into the current UI modes. The 'work'
+ * value is legacy (CAS 0.0.14 and earlier): Work features now live in Chat,
+ * so legacy Work conversations remain accessible there instead of being
+ * lost or duplicated. 'chat' and any unforeseen value classify as Chat.
+ */
+export function classifyThreadMode(mode: ThreadMode): Mode {
+  return mode === 'code' ? 'code' : 'chat';
+}
 
 export interface NavItem {
   readonly route: Route;
@@ -36,7 +53,6 @@ export const NAV_MORE: readonly NavItem[] = [
 
 export const MODES: readonly { value: Mode; icon: IconName; labelKey: string }[] = [
   { value: 'chat', icon: 'modeChat', labelKey: 'chat' },
-  { value: 'work', icon: 'modeWork', labelKey: 'work' },
   { value: 'code', icon: 'modeCode', labelKey: 'code' },
 ];
 

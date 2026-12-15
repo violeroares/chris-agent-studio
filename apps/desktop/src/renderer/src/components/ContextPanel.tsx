@@ -9,8 +9,8 @@ import { ArtifactHead, DETAIL_TITLES, DetailBody, type ArtifactView } from './pr
 import type { DetailKind } from './projected/ui';
 import { CodePanelBody, ContextBody } from './WorkspacePanels';
 
-/** `ctx`: chat/work context panel; `code`: the faithful code tab strip. */
-export type ContextPanelVariant = 'ctx' | 'work' | 'code';
+/** `ctx`: chat context panel; `code`: the faithful code tab strip. */
+export type ContextPanelVariant = 'ctx' | 'code';
 
 export interface ContextPanelProps {
   readonly open: boolean;

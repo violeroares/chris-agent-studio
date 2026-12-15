@@ -218,6 +218,36 @@ describe('ToolCallGroup', () => {
     expect(group.querySelector(':scope > summary')!.textContent).toContain("esperando aprobación");
   });
 
+  it('summarizes many kinds compactly and says the real errors apart', () => {
+    const cmd = call({ id: `tcl_${ID(3)}`, toolName: 'terminal.run', effects: ['exec'], inputSummary: '{"command":"x"}' });
+    const list = call({ id: `tcl_${ID(4)}`, toolName: 'fs.list', effects: ['read_fs'] });
+    const edit = call({ id: `tcl_${ID(5)}`, toolName: 'fs.edit', effects: ['write_fs'], inputSummary: '{"path":"b.ts"}' });
+    const failed = call({ id: `tcl_${ID(6)}`, status: 'failed', errorCode: 'TOOL_FAILED', resultText: null });
+    wrap(<ToolCallGroup calls={[call(), cmd, list, edit, failed]} />);
+    const line = screen.getByTestId('tool-group').querySelector(':scope > summary')!.textContent!;
+    expect(line.startsWith('Leyó')).toBe(true);
+    expect(line).toContain('ejecutó 1 comando');
+    expect(line).toContain('listó 1 carpeta');
+    // The fourth kind is summed, not spelled out; the failed call is said as an error.
+    expect(line).toContain('y 1 acción más');
+    expect(line).not.toContain('editó');
+    expect(line).toContain('1 con error');
+    cleanup();
+    // A refusal is not an error: it stays «sin completar».
+    wrap(<ToolCallGroup calls={[call({ status: 'denied', errorCode: 'USER_DENIED', resultText: null })]} />);
+    const deniedLine = screen.getByTestId('tool-group').querySelector(':scope > summary')!.textContent!;
+    expect(deniedLine).toContain('sin completar');
+    expect(deniedLine).not.toContain('con error');
+  });
+
+  it('opens straight into its rows when nested under a reasoning fold header', () => {
+    wrap(<ToolCallGroup calls={[call()]} hideSummary />);
+    const group = screen.getByTestId('tool-group');
+    expect(group.hasAttribute('open')).toBe(true);
+    expect(group.querySelector(':scope > summary')).toBeNull();
+    expect(screen.getByTestId(`tool-call-tcl_${ID(2)}`)).toBeTruthy();
+  });
+
   it('counts the lines the writes that happened added and removed', () => {
     const write = (over: Partial<ToolCallDTO>) =>
       call({ toolName: 'fs.write_file', view: { title: 'Create file', target: 'C:\\w\\a.ts', cwd: null, lines: [{ label: 'diff', value: '+252 -0' }], preview: null, warnings: [] }, ...over });

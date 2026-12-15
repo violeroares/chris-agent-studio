@@ -20,13 +20,16 @@ export function WorkDots(): ReactElement {
   );
 }
 
-/** What the live run is doing, how much it has done and for how long. No budgets: there is none to show. */
-export function RunStatus({ line, operations, startedAt, tokens = 0, exactTokens = false }: {
+/** What the live run is doing, how much it has done and for how long. No budgets: there is none to show.
+ * `waitingLabel` replaces the phase line while the provider has not answered yet: the clock and the
+ * counters go on in the same single indicator (E1 presentation fix). */
+export function RunStatus({ line, operations, startedAt, tokens = 0, exactTokens = false, waitingLabel }: {
   readonly line: RunStatusLine;
   readonly operations: number;
   readonly startedAt: number;
   readonly exactTokens?: boolean;
   readonly tokens?: number;
+  readonly waitingLabel?: string | undefined;
 }): ReactElement {
   const { t } = useTranslation();
   const [now, setNow] = useState(() => Date.now());
@@ -39,7 +42,7 @@ export function RunStatus({ line, operations, startedAt, tokens = 0, exactTokens
   return (
     <div className="gen-live" role="status" data-testid="run-status">
       <WorkDots />
-      <span>{t(line.key, { ...line.values, cause })}</span>
+      <span>{waitingLabel ?? t(line.key, { ...line.values, cause })}</span>
       {/* Counting down would be announced every second. */}
       {wait > 0 && <span className="muted" aria-hidden="true">· {t('retryIn', { seconds: wait })}</span>}
       {operations > 0 && <span className="muted">· {t('runOperations', { count: operations })}</span>}

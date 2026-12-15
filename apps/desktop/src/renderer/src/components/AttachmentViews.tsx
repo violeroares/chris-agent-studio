@@ -125,6 +125,48 @@ export function AttachmentChips({
   );
 }
 
+/**
+ * Read-only chips for attachments that travel inside a queued message: the row
+ * shows what the message carries without offering a remove (the queue owns the
+ * row, the composer owns its own chips).
+ */
+export function AttachmentPreviewChips({
+  client,
+  attachments,
+}: {
+  client: ChatClient | null;
+  attachments: readonly { readonly id: string; readonly name: string; readonly sizeBytes: number; readonly mimeType: string }[];
+}) {
+  const imageIds = useMemo(() => attachments.filter((item) => isDisplayImage(item)).map((item) => item.id), [attachments]);
+  const urls = useImageDataUrls(client, imageIds);
+  if (attachments.length === 0) return null;
+  return (
+    <span className="cmp-atts q-atts" data-testid="queue-atts">
+      {attachments.map((item) => {
+        const image = isDisplayImage(item);
+        const dataUrl = image ? urls[item.id] : undefined;
+        return (
+          <span className={image ? 'file-chip file-chip-img' : 'file-chip'} data-testid={`queue-att-${item.id}`} key={item.id}>
+            {image ? (
+              <span className="fc-thumb" aria-hidden="true">
+                {dataUrl === undefined || dataUrl === null ? <Icon name="image" size="sm" /> : <img src={dataUrl ?? undefined} alt="" />}
+              </span>
+            ) : (
+              <span className="fi">
+                <Icon name="doc" size="sm" />
+              </span>
+            )}
+            <span className="fc-name">
+              <b>{item.name}</b>
+              <small>{formatBytes(item.sizeBytes)}</small>
+            </span>
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
 /** The attachments a sent message carries (E3): images inline, files as chips. */
 export function MessageAttachments({
   client,

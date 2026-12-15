@@ -3,7 +3,7 @@ import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { i18n, initI18n } from '@cas/ui';
 import type { ThreadSummary } from '@cas/protocol';
-import type { Route } from '../routes';
+import type { Route, Mode } from '../routes';
 import type { SidebarState } from '../sidebarState';
 import { Sidebar } from './Sidebar';
 
@@ -28,13 +28,13 @@ const THREAD_B = threadSummary(`thr_${'0'.repeat(25)}B`, 'Segunda', { mode: 'wor
 function renderSidebar(
   overrides: {
     route?: Route;
-    mode?: 'chat' | 'work' | 'code';
+    mode?: Mode;
     state?: SidebarState;
     threads?: ThreadSummary[] | null;
     activeThreadId?: string | null;
     liveThreadIds?: ReadonlySet<string>;
     onOpenSearch?: () => void;
-    onModeChange?: (mode: 'chat' | 'work' | 'code') => void;
+    onModeChange?: (mode: Mode) => void;
     onToggleCollapsed?: () => void;
     onNavigate?: (route: Route) => void;
     onOpenSettings?: () => void;
@@ -157,13 +157,14 @@ describe('Sidebar', () => {
     const seg = screen.getByTestId('mode-seg');
     expect(seg.getAttribute('aria-label')).toBe('Modo');
     expect(seg.textContent).toBe('');
+    // E1: two modes only — Work is no longer a selector entry.
+    expect(screen.queryByTestId('mode-work')).toBeNull();
     expect(screen.getByTestId('mode-chat').getAttribute('aria-label')).toBe('Chat');
-    expect(screen.getByTestId('mode-work').getAttribute('aria-label')).toBe('Work');
     expect(screen.getByTestId('mode-code').getAttribute('aria-label')).toBe('Code');
     expect(screen.getByTestId('mode-chat').getAttribute('title')).toBe('Chat');
     expect(screen.getByTestId('mode-chat').getAttribute('aria-pressed')).toBe('true');
-    fireEvent.click(screen.getByTestId('mode-work'));
-    expect(onModeChange).toHaveBeenCalledWith('work');
+    fireEvent.click(screen.getByTestId('mode-code'));
+    expect(onModeChange).toHaveBeenCalledWith('code');
   });
 
   it('renders the rail variant with only the fold control and no mode selector', () => {
