@@ -36,6 +36,8 @@ export interface ContextGateOptions {
   readonly current: () => TranscriptScope;
   readonly checkRun: (runId: string, threadId: string, scope: TranscriptScope) => boolean;
   readonly assertCurrent: () => void;
+  readonly requestInstruction?: () => string | undefined;
+  readonly requestTools?: () => ReadonlySet<string> | undefined;
   readonly onCompact?: (entry: SessionCompactEvent['compactionEntry']) => void;
 }
 
@@ -154,7 +156,7 @@ export function guardSession(
   session: AgentSession,
   manager: SessionManager,
   options: ContextGateOptions,
-  transport?: (id: string, url: string) => typeof fetch,
+  transport?: (id: string, url: string, assertCurrent: () => void) => typeof fetch,
 ) {
   const previous = session.agent.transformContext;
   const stream = session.agent.streamFunction;
@@ -166,24 +168,38 @@ export function guardSession(
     options.assertCurrent();
     const transformed = previous ? await previous(messages, signal) : messages;
     const safe = authorizedProjection(manager, options, transformed);
-    const system = transformed.filter((m) => m.role === 'system');
-    if (system.length > 1) invalid();
-    options.prepared?.([...system, ...safe], performance.now() - start);
+    const systemMessages = transformed.filter((m) => m.role === 'system');
+    if (systemMessages.length > 1) invalid();
+    options.prepared?.([...systemMessages, ...safe], performance.now() - start);
+    const allowed = options.requestTools?.();
+    const system = systemMessages.map((message) => {
+      if (!allowed || !message.toolsAdded) return message;
+      return { ...message, toolsAdded: message.toolsAdded.filter(({ name }) => allowed.has(name)) };
+    });
     permitted = true;
+    const instruction = options.requestInstruction?.();
+    if (instruction) {
+      const previousSystem = system[0];
+      const message = previousSystem
+        ? { ...previousSystem, content: `${previousSystem.content}\n\n${instruction}` }
+        : { role: 'system' as const, content: instruction, timestamp: Date.now() };
+      return [message, ...safe];
+    }
     return [...system, ...safe];
   };
   session.agent.streamFunction = (model, context, request) => {
     if (!permitted) invalid();
     permitted = false;
     options.assertCurrent();
-    const send = transport?.(model.provider, model.baseUrl);
+    const send = transport?.(model.provider, model.baseUrl, () => options.assertCurrent());
     const settings = options.sampling;
     const budget = settings?.budget;
+    const maxTokens = settings?.maxTokens;
     return stream(model, context, {
       ...request,
       ...(settings?.temperature !== undefined ? { temperature: settings.temperature } : {}),
-      ...(settings?.maxTokens
-        ? { maxTokens: Math.min(settings.maxTokens, request?.maxTokens ?? model.maxTokens, model.maxTokens) }
+      ...(maxTokens
+        ? { maxTokens: Math.min(maxTokens, request?.maxTokens ?? model.maxTokens, model.maxTokens) }
         : {}),
       ...(settings?.timeoutMs ? { timeoutMs: settings.timeoutMs } : {}),
       ...(budget ? { thinkingBudgets: { minimal: budget, low: budget, medium: budget, high: budget } } : {}),

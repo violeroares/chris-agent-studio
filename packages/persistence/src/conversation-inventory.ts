@@ -47,6 +47,7 @@ export const CONVERSATION_INVENTORY: Readonly<Record<string, InventoryEntry>> = 
   thread_plans: entry('delete-rows', 'tasks', 'thread_id updated_at origins_json'),
   plans: entry('delete-rows', '', 'id thread_id state anchor_run_id last_run_id origin_plan_id'),
   plan_events: entry('delete-rows', 'change_json', 'plan_id thread_id run_id tool_call_id origin_json'),
+  delegations: entry('delete-rows', 'activity_json', 'id parent_thread_id parent_run_id parent_call_id status usage_json'),
   // Cascade with the thread; the Core Host removes their blobs afterwards (ADR-107).
   attachments: entry('delete-rows', 'name sha256', 'id thread_id message_id mime_type kind status'),
   // Saved on purpose: kept as an independent item, without its link to the conversation.

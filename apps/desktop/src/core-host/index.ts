@@ -1,6 +1,7 @@
 import { createSqlDriver, migrateWithBackup, type SqlDriver } from '@cas/persistence';
 import {
   APP_READY_EVENT,
+  APP_INFO_METHOD,
   CasError,
   ENVELOPE_VERSION,
   safeParseEnvelope,
@@ -29,6 +30,8 @@ import {
 } from './composition';
 import { createPerfLog, type PerfLog } from './perf-log';
 import { createFilePicker, type FilePicker } from './file-picker';
+import { afterBridgeReady, createBridgeEventSender } from './bridge-events';
+import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
 
 /**
  * Core Host entry point (utilityProcess): a thin script around the pure
@@ -59,8 +62,11 @@ let driver: SqlDriver | null = null;
 let services: CoreHostServices | null = null;
 let measurements: PerfLog | null = null;
 let handlers: Record<string, RequestHandler> = {};
+let ready = false;
+const traceIpc = process.env['CAS_IPC_DIAGNOSTICS'] === '1';
 
 function emitReady(): void {
+  if (!ready) return;
   bridgePort?.postMessage({
     v: ENVELOPE_VERSION,
     kind: 'event',
@@ -101,10 +107,17 @@ function handleRequest(data: unknown): void {
     respondError(envelope.id, new CasError('E_METHOD_NOT_FOUND', `unknown method: ${envelope.method}`));
     return;
   }
+  const start = performance.now();
+  const isAppInfo = envelope.method === APP_INFO_METHOD;
+  if (isAppInfo && traceIpc) console.info('[core-host IPC] app.info received');
   void Promise.resolve()
     .then(() => handler(envelope.params))
     .then((result) => respondOk(envelope.id, result))
-    .catch((error: unknown) => respondError(envelope.id, error));
+    .catch((error: unknown) => respondError(envelope.id, error))
+    .finally(() => {
+      const elapsed = Math.round(performance.now() - start);
+      if (isAppInfo && (traceIpc || elapsed >= 250)) console.info(`[core-host IPC] app.info handled in ${elapsed}ms`);
+    });
 }
 
 /**
@@ -170,9 +183,9 @@ async function initialize(
   // Process-lifetime subscription: the utility process is killed by main, so
   // there is no graceful unsubscribe path (in-flight runs are recovered as
   // `interrupted` on the next start, MODELO-DATOS §5).
-  forwardBusEvents(services.bus, (envelope) => {
+  forwardBusEvents(services.bus, createBridgeEventSender((envelope) => {
     bridge.postMessage(envelope);
-  });
+  }));
   // MODELO-DATOS §5: runs left in flight by a previous shutdown become
   // interrupted so the UI can offer resume/discard.
   // Tool calls first: completing the transcripts needs to know how each one ended.
@@ -193,6 +206,13 @@ function start(): void {
   const pickAvatar = createAvatarPicker(parentPort);
   const pickFiles = createFilePicker(parentPort);
   const confirmers = createConfirmers(parentPort);
+  const delay = monitorEventLoopDelay({ resolution: 50 });
+  delay.enable();
+  setInterval(() => {
+    const max = Math.round(delay.max / 1e6);
+    if (max >= 300) console.warn(`[core-host IPC] event loop delayed ${max}ms (max over sample)`);
+    delay.reset();
+  }, 5000).unref();
   parentPort.on('message', async (event) => {
     const data = event.data as CoreHostControlMessage | null | undefined;
     if (data === null || typeof data !== 'object') {
@@ -222,9 +242,12 @@ function start(): void {
         return;
       }
       bridgePort = port;
+      const initialized = initialize(data.dbPath, port, secretsPort, pickFolder, confirmers, pickAvatar, pickFiles);
+      const receive = afterBridgeReady(initialized, handleRequest);
+      port.on('message', (bridgeEvent) => receive(bridgeEvent.data));
       bridgePort.start();
       try {
-        await initialize(data.dbPath, port, secretsPort, pickFolder, confirmers, pickAvatar, pickFiles);
+        await initialized;
       } catch (error) {
         // Only the app's own fixed texts are logged; a driver error may quote file content.
         const backup = error instanceof Error && error.message.startsWith('database backup failed');
@@ -232,9 +255,7 @@ function start(): void {
         process.exit(1);
         return;
       }
-      bridgePort.on('message', (bridgeEvent) => {
-        handleRequest(bridgeEvent.data);
-      });
+      ready = true;
       console.log(`[core-host] ready (sqlite backend: ${driver?.backend ?? 'none'})`);
       emitReady();
     } else if (data.type === CORE_HOST_REPLAY_READY_TYPE) {

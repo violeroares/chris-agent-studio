@@ -20,11 +20,11 @@ import {
   DomainError,
   ENVELOPE_VERSION,
   MESSAGES_LIST_METHOD,
+  DELEGATIONS_LIST_METHOD,
   MODELS_LIST_METHOD,
   MODELS_REFRESH_METHOD,
   MODELS_SET_TOOL_CALLING_METHOD,
   newEntityId,
-  PLAN_GET_TOOL,
   PROVIDERS_DELETE_METHOD,
   PROVIDERS_LIST_METHOD,
   PROVIDERS_REMOVE_CREDENTIAL_METHOD,
@@ -56,6 +56,7 @@ import {
   toolsStatusParamsSchema,
   settingsValueSchemas,
   messagesListParamsSchema,
+  toolCallsListParamsSchema,
   modelsListParamsSchema,
   modelsRefreshParamsSchema,
   modelsSetToolCallingParamsSchema,
@@ -78,7 +79,6 @@ import {
   threadsListParamsSchema,
   threadsRenameParamsSchema,
   threadsSearchParamsSchema,
-  toWireToolName,
   type EventEnvelope,
 } from '@cas/protocol';
 import {
@@ -109,6 +109,8 @@ import { createGitHandlers } from './git-handlers';
 import { createProfileHandlers, type AvatarPicker } from './profile';
 import { createToolsService, type PermissionConfirmer, type WriteAccessConfirmer } from './tools-service';
 import { PiConversationRuntime, type ResolvedModel } from './pi-runtime';
+import { InferenceAdmission, type InferenceBackend } from './inference-admission';
+import { Delegations } from './delegations';
 import { createProductToolRunner, productToolDescriptors } from './product-tools';
 import { createRipgrepResolver } from './pi-io';
 import { createPrivacyService } from './privacy-service';
@@ -214,6 +216,8 @@ export interface CoreHostServicesOptions {
    * engine's injected `retry.sleep`). Omitted in production: Pi's defaults.
    */
   readonly retry?: { readonly maxRetries?: number; readonly baseDelayMs?: number };
+  /** Inference aliases and capacity, supplied once by the host. */
+  readonly inferenceBackends?: readonly InferenceBackend[];
   /** Test seam (R1-D14); production builds OpenAI-compatible adapters. */
   /** Test seam: the HTTP client of the local engine's own API. */
   readonly ollamaFetch?: ProviderFetch | undefined;
@@ -629,7 +633,10 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     return { providerId: provider.id, modelId: model.id, location: provider.location };
   };
 
+  const inferenceAdmission = new InferenceAdmission(options.inferenceBackends);
   const runtime = new PiConversationRuntime({
+    delegations: new Delegations(driver),
+    delegationProviderName: (id) => providersRepo.get(id)?.name ?? null,
     compactionPercent: () => {
       const value = settingsValueSchemas.compactionThreshold.safeParse(settingsRepo.get('compactionThreshold'));
       return value.success ? value.data : 80;
@@ -648,28 +655,31 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
         timeoutMs:settings?.responseTimeoutSeconds?settings.responseTimeoutSeconds*1000:undefined,
         budget:reasoning?.budgetTokens,effort:reasoning?.effort};
     },
-    transport: (id, baseUrl) => {
+    transport: (id, baseUrl, assertCurrent) => {
       const provider = providersRepo.get(id);
       if (!provider?.enabled || provider.baseUrl !== baseUrl)
         throw new DomainError('INVALID_REQUEST', 'Provider changed');
       return async (input, init) => {
-        const current = providersRepo.get(id);
         const req = new Request(input, init);
-        if (
-          !current?.enabled ||
-          current.updatedAt !== provider.updatedAt ||
-          current.credentialId !== provider.credentialId ||
-          current.baseUrl !== baseUrl ||
-          !sameOrigin(req.url, baseUrl) ||
-          (current.credentialId && !isSecureEndpoint(req.url))
-        ) {
-          throw new DomainError('INVALID_REQUEST', 'Provider destination changed');
-        }
-        if (current.credentialId === null) {
-          req.headers.delete('authorization');
-          req.headers.delete('x-api-key');
-        }
-        const response=await fetch(req,{redirect:'error'});
+        const response = await inferenceAdmission.request(baseUrl, req.signal, () => {
+          assertCurrent();
+          const current = providersRepo.get(id);
+          if (
+            !current?.enabled ||
+            current.updatedAt !== provider.updatedAt ||
+            current.credentialId !== provider.credentialId ||
+            current.baseUrl !== baseUrl ||
+            !sameOrigin(req.url, baseUrl) ||
+            (current.credentialId && !isSecureEndpoint(req.url))
+          ) {
+            throw new DomainError('INVALID_REQUEST', 'Provider destination changed');
+          }
+          if (current.credentialId === null) {
+            req.headers.delete('authorization');
+            req.headers.delete('x-api-key');
+          }
+          return fetch(req, { redirect: 'error' });
+        });
         if(response.ok)return response;
         // Never persist a remote error body that may echo headers or user input.
         await response.body?.cancel().catch(()=>undefined);
@@ -728,15 +738,16 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
       : {
           recordToolOutcome: (toolCallId, outcome, info) =>
             toolsService.authorizer.recordOutcome(toolCallId, outcome, info),
-          // The active-plan note (keys and states, never texts) put in front of a
-          // run; null when planning is off or there is no active plan.
-          planNote: (threadId: string): string | null => {
+          // Only keys and states from a plan visible under the active scope.
+          validateDelegationTask: (threadId, task) => {
+            const scope = toolsService.scopes.resolve(threadId);
+            return scope.policy.planning &&
+              toolsService.plans.canLinkDelegation(threadId, task.planId, task.taskKey, transcriptScope(scope));
+          },
+          planSummary: (threadId: string): string | null => {
             const scope = toolsService.scopes.resolve(threadId);
             if (!scope.policy.planning) return null;
-            const summary = toolsService.plans.summary(threadId, transcriptScope(scope));
-            return summary === null
-              ? null
-              : `[Note from the app, not from the user: there is an active work ${summary}. Read it with ${toWireToolName(PLAN_GET_TOOL)} before going on with it.]`;
+            return toolsService.plans.summary(threadId, transcriptScope(scope));
           },
         }),
     ...(attachmentPartsFor === undefined
@@ -874,6 +885,9 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     },
     // 0.0.8 attachments: staging, confirmation, removal and reads (ADR-107).
     ...(attachments !== null ? attachments.handlers : {}),
+    [DELEGATIONS_LIST_METHOD]: (params) => ({
+      delegations: runtime.listDelegations(toolCallsListParamsSchema.parse(params ?? {}).threadId),
+    }),
     [MESSAGES_LIST_METHOD]: (params) => {
       const parsed = messagesListParamsSchema.parse(params ?? {});
       const conversation = runtime.readConversation(

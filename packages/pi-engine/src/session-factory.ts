@@ -56,7 +56,7 @@ export interface CreateCasSessionOptions {
   /** Working directory for the session; relative tool paths resolve here. */
   readonly cwd: string;
   /** CAS data directory: Pi config (agentDir) and session storage root. */
-  readonly transport?: (provider: string, baseUrl: string) => typeof fetch;
+  readonly transport?: (provider: string, baseUrl: string, assertCurrent: () => void) => typeof fetch;
   readonly agentDir: string;
   /** The CAS-backed model runtime (providers registered from SQLite). */
   readonly modelRuntime: ModelRuntime;
@@ -227,7 +227,9 @@ export async function createCasSession(options: CreateCasSessionOptions): Promis
         session.thinkingLevel,
         (target, context, request) => {
           options.contextGate.assertCurrent();
-          const send = options.transport?.(target.provider, target.baseUrl);
+          const send = options.transport?.(target.provider, target.baseUrl, () =>
+            options.contextGate.assertCurrent(),
+          );
           return options.modelRuntime.streamSimple(target, context, {
             ...request,
             ...(send

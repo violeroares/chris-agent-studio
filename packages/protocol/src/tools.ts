@@ -257,6 +257,37 @@ export type RestoreReport = z.infer<typeof restoreReportSchema>;
 export const TOOLS_LIST_METHOD = 'tools.list';
 export const TOOLS_STATUS_METHOD = 'tools.status';
 export const TOOL_CALLS_LIST_METHOD = 'toolCalls.list';
+export const DELEGATIONS_LIST_METHOD = 'delegations.list';
+export const delegationPlanTaskSchema = z.object({
+  planId: entityIdSchema,
+  taskKey: z.string().min(1).max(80),
+}).strict();
+export const delegationUpdatedPayloadSchema = z.object({ threadId: entityIdSchema, delegationId: z.string() });
+export const delegationActivitySchema = z.object({
+  id: z.string(),
+  parentRunId: entityIdSchema,
+  parentCallId: z.string().nullable().optional(),
+  createdAt: z.number().nullable().optional(),
+  textOffset: z.number().int().nonnegative().nullable().optional(),
+  planTask: delegationPlanTaskSchema.nullable().optional(),
+  status: z.enum(['queued', 'running', 'completed', 'partial', 'cancelled', 'interrupted', 'failed']),
+  task: z.string().nullable(),
+  modelRef: modelRefSchema,
+  providerName: z.string().nullable(),
+  tools: z.array(z.string()).nullable(),
+  folders: z.array(z.string()).nullable(),
+  startedAt: z.number().nullable(),
+  endedAt: z.number().nullable(),
+  reasoning: z.string(),
+  result: z.string().nullable(),
+  diagnostic: z.string().nullable().default(null),
+  usage: z.object({
+    input: z.number(), output: z.number(), cacheRead: z.number(), cacheWrite: z.number(),
+    measured: z.number(), unknown: z.number(),
+  }).nullable(),
+});
+export const delegationsListResultSchema = z.object({ delegations: z.array(delegationActivitySchema) });
+export type DelegationActivity = z.infer<typeof delegationActivitySchema>;
 export const APPROVALS_LIST_METHOD = 'approvals.list';
 export const APPROVALS_DECIDE_METHOD = 'approvals.decide';
 export const APPROVALS_CONTENT_METHOD = 'approvals.content';

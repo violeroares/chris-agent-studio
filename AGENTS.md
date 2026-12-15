@@ -14,11 +14,19 @@ Aplicación Windows Desktop (Electron + React + Vite + TypeScript + Node + SQLit
 3. Entregas pequeñas y ejecutables: cada cambio deja la app abriendo y funcionando. Evita la sobreingeniería; decide lo no bloqueante con pruebas y regístralo como ADR breve.
 4. Actualiza la documentación de `docs/arquitectura/` en el mismo cambio que el código que la afecta.
 5. Nunca crees commits, ramas remotas, releases ni publiques nada sin que Chris lo pida.
-6. No modifiques `docs/diseno/` (hilo de diseño) ni el núcleo experimental: ni el original (`D:\IA\Basalt-Coding-Test\agent-orchestrator`) ni su copia local `agent-orchestrator/` (excluida del repositorio por `.gitignore`). No los modifiques ni los elimines. Para portar un componente, léelo de la copia y escríbelo en su paquete (ver `docs/arquitectura/auditorias/AUDITORIA-NUCLEO-E4-E5-2026-12-10.md` §6), con sus pruebas como paridad.
+6. No modifiques `docs/diseno/` (hilo de diseño) ni el núcleo experimental: ni el original (`D:\IA\Basalt-Coding-Test\agent-orchestrator`) ni su copia local `agent-orchestrator/` (excluida del repositorio por `.gitignore`). No los modifiques ni los elimines. Consulta la copia para componentes de producto cuando haga falta. Para ejecución de agentes rige Pi SDK FIRST.
 7. No uses credenciales reales en código, pruebas ni fixtures. Las pruebas `@live` solo las ejecuta Chris.
 8. Diferencia en tus informes: hecho verificado, decisión aprobada, propuesta y pendiente.
 
 ## Reglas de arquitectura
+
+### Pi SDK FIRST
+
+1. El SDK oficial de Pi de la versión instalada es siempre la primera opción para ejecutar agentes.
+2. Reutiliza las APIs públicas de Pi y sus ejemplos. No reimplementes las funciones que Pi ya proporciona, incluidos el ciclo de ejecución, el contexto, la compactación y la finalización.
+3. Conserva el comportamiento nativo de Pi y respeta las capacidades y la configuración real del modelo.
+4. Cualquier restricción adicional requiere una necesidad demostrada y la aprobación explícita de Chris.
+5. CAS es la plataforma de producto. Gestiona la orquestación, los permisos, el aislamiento, la concurrencia configurable, la persistencia, la observabilidad y la interfaz. Pi es su único motor de ejecución.
 
 - Dependencias permitidas: ver `docs/arquitectura/ESTRUCTURA-REPOSITORIO.md §3`. `pnpm deps:check` las verifica.
 - `@cas/core` no importa `electron` ni módulos de E/S de Node; usa puertos.

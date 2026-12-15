@@ -691,4 +691,30 @@ UPDATE permission_settings SET layer_json = json_patch('{}', json_object(
     id: '0031_reasoning_choices',
     sql: `ALTER TABLE runs ADD COLUMN reasoning_settings_json TEXT NULL;`,
   },
+  {
+    id: '0032_delegations',
+    sql: `CREATE TABLE delegations (
+  id TEXT PRIMARY KEY,
+  parent_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  parent_run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  parent_call_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  usage_json TEXT NULL,
+  UNIQUE (parent_run_id, parent_call_id)
+);
+CREATE UNIQUE INDEX idx_delegations_active ON delegations (parent_thread_id) WHERE status = 'running';`,
+  },
+  {
+    id: '0033_delegation_activity',
+    sql: `DROP INDEX idx_delegations_active;
+CREATE INDEX idx_delegations_thread ON delegations (parent_thread_id);
+ALTER TABLE delegations ADD COLUMN activity_json TEXT NULL;`,
+  },
+  {
+    id: '0034_delegation_privacy',
+    sql: `DELETE FROM delegations WHERE parent_thread_id IN (SELECT id FROM threads WHERE deleted_at IS NOT NULL);
+CREATE TRIGGER guard_delegations BEFORE INSERT ON delegations
+WHEN EXISTS (SELECT 1 FROM threads WHERE id = NEW.parent_thread_id AND deleted_at IS NOT NULL)
+BEGIN SELECT RAISE(IGNORE); END;`,
+  },
 ];

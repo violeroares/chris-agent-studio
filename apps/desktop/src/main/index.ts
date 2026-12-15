@@ -18,7 +18,7 @@ import {
   ATTACHMENT_DIALOG_FILTERS,
   pickAttachmentFiles,
 } from './attachments';
-import { bridgeAttemptSchema, settingsValueSchemas } from '@cas/protocol';
+import { APP_INFO_METHOD, bridgeAttemptSchema, safeParseEnvelope, settingsValueSchemas } from '@cas/protocol';
 import {
   BRIDGE_ATTACH_CHANNEL,
   BRIDGE_DETACH_CHANNEL,
@@ -65,6 +65,8 @@ const APP_NAME = 'Chris Agent Studio';
 const APP_USER_MODEL_ID = 'dev.chrisagentstudio.desktop';
 /** Dev-only window icon: apps/desktop/build/icon.ico (next to out/). */
 const DEV_WINDOW_ICON = join(__dirname, '..', '..', 'build', 'icon.ico');
+const traceIpc = process.env['CAS_IPC_DIAGNOSTICS'] === '1';
+let tracedAppInfo: { id: string; start: number } | undefined;
 
 app.setName(APP_NAME);
 // Windows taskbar identity: set before ready so grouping and notifications
@@ -476,11 +478,19 @@ function startCoreHost(): void {
   });
   const channel = new MessageChannelMain();
   coreHostPort = asMainPort(channel.port1);
-  coreHostPort.start();
   coreHostPortListener = (event) => {
+    if (traceIpc && tracedAppInfo) {
+      const envelope = safeParseEnvelope(event.data);
+      if (envelope?.kind === 'response' && envelope.id === tracedAppInfo.id) {
+        const delivery = rendererPort ? 'relayed' : 'without a renderer port';
+        console.info(`[main IPC] app.info reply ${delivery} after ${Date.now() - tracedAppInfo.start}ms`);
+        tracedAppInfo = undefined;
+      }
+    }
     rendererPort?.postMessage(event.data);
   };
   coreHostPort.on('message', coreHostPortListener);
+  coreHostPort.start();
   // R1-D7: private main↔Core Host secret channel — a second MessagePort sent
   // in the attach message, never relayed to the renderer.
   const secretsChannel = new MessageChannelMain();
@@ -614,6 +624,7 @@ function probeCoreHost(attempt: number): Promise<boolean> {
       finish(false);
     };
     const timer = setTimeout(() => {
+      console.warn('[main IPC] Core Host control probe timed out');
       finish(false);
     }, CORE_HOST_PROBE_TIMEOUT_MS);
     child.on('message', onMessage);
@@ -653,6 +664,15 @@ async function attachRendererPort(event: Electron.IpcMainInvokeEvent, attempt: n
   rendererPort = asMainPort(channel.port2);
   rendererPortListener = (messageEvent) => {
     if (transportSession.sessionId === sessionId) {
+      if (traceIpc) {
+        const envelope = safeParseEnvelope(messageEvent.data);
+        if (envelope?.kind === 'request' && envelope.method === APP_INFO_METHOD) {
+          tracedAppInfo = { id: envelope.id, start: Date.now() };
+          console.info(coreHostPort
+            ? '[main IPC] app.info forwarded to Core Host'
+            : '[main IPC] app.info received without a Core Host port');
+        }
+      }
       coreHostPort?.postMessage(messageEvent.data);
     }
   };

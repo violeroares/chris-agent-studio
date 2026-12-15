@@ -2682,6 +2682,34 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
   --chatw: 960px;
 }
 
+.chat-viewport {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.chat-viewport-overlay {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  isolation: isolate;
+}
+
+.chat-viewport-overlay > .chat-scroll,
+.chat-viewport-overlay > .composer-dock {
+  grid-area: 1 / 1;
+}
+
+.chat-viewport-overlay > .chat-scroll {
+  display: block;
+  scrollbar-gutter: stable;
+  --chat-col-clearance: var(--composer-clearance, 0px);
+  scroll-padding-block-end: calc(24px + var(--chat-col-clearance));
+}
+
+.chat-viewport-overlay > .chat-scroll[hidden] { display: none; }
+
 /* The only vertical scroll of the conversation. Positioned, so that what is placed absolutely
    inside a message (screen-reader texts, the plan bar) scrolls with it instead of escaping to
    `.main` and giving the window a second scroll. */
@@ -2698,7 +2726,7 @@ html[data-input-modality='pointer'] :where(button, [role='button'], [role='tab']
   width: 100%;
   max-width: var(--chatw);
   margin: 0 auto;
-  padding: 12px 24px 24px;
+  padding: 12px 24px calc(24px + var(--chat-col-clearance, 0px));
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -3000,6 +3028,8 @@ html[data-motion='reduced'] .rsn > button.live [data-icon='bulb'] { animation: n
 .rsn.open .rsn-b {
   display: block;
 }
+.rsn-group .rsn-b { max-height: none; overflow: visible; white-space: normal; }
+.rsn-text { white-space: pre-wrap; }
 
 /* Waiting state, live metrics and stop notes (prototype 1054-1058/1065). */
 .gen-live {
@@ -3200,6 +3230,41 @@ html[data-motion='reduced'] .cursor::after {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.chat-viewport-overlay > .composer-dock {
+  position: relative;
+  align-self: end;
+  margin-inline-end: var(--scrollbar-gutter, 0px);
+  z-index: 1;
+  pointer-events: none;
+  padding-block-end: 10px;
+  background: linear-gradient(to top, var(--bg) 42px, transparent 96px);
+}
+
+.chat-viewport-overlay > .composer-dock .dock-col > * { pointer-events: auto; }
+.composer-footer-surface {
+  min-width: 0;
+  position: relative;
+  isolation: isolate;
+}
+
+.composer-footer-surface::before {
+  content: '';
+  position: absolute;
+  inset: 14px 0 0;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--bg) 16px);
+}
+
+.composer-footer-surface .cmp.compact {
+  box-shadow: 0 5px 20px color-mix(in srgb, var(--ink) 8%, transparent);
+}
+
+.composer-footer-surface .cmp-under.in-thread {
+  margin-top: 0;
+  padding: 6px 8px 0;
 }
 
 .dock-note {
@@ -4190,6 +4255,8 @@ html[data-motion='reduced'] .dot.run {
 .plan-card .plan-head b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .plan-card .plan-count, .plan-card .plan-chip { flex: none; color: var(--ink2s); font-size: var(--fs-meta); }
 .plan-card .plan-head .ic { margin-left: auto; color: var(--ink2); }
+.plan-card[data-history] .plan-count { margin-inline-start: auto; }
+.plan-card[data-history] .plan-head .ic { flex: none; margin-left: 0; }
 .plan-card .plan-bar { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 /* UX-01 (0.0.9): the list grows with its tasks and scrolls with the conversation, not on its own. */
 .plan-card ul { margin: 4px 0 0; padding: 0; list-style: none; }
@@ -4244,6 +4311,16 @@ html[data-motion='reduced'] .dot.run {
 
 /* E9: back to the end of the conversation, when there is something below. */
 .composer-dock .dock-col { position: relative; }
+.composer-dock .plan-mini {
+  position: absolute;
+  inset-inline-start: 0;
+  bottom: 100%;
+  z-index: 4;
+  margin: 0 0 6px;
+  background: var(--surface);
+}
+.chat-viewport-overlay .composer-dock .plan-mini { position: static; margin: 0; }
+.plan-task-origin { color: var(--ink3); font-size: var(--fs-meta); margin-inline-start: 8px; }
 .to-bottom { position: absolute; top: -38px; left: 50%; transform: translateX(-50%); z-index: 5; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--line); background: var(--raise); color: var(--ink2); box-shadow: var(--shadow); }
 .to-bottom:hover { color: var(--ink); }
 
@@ -4252,7 +4329,6 @@ html[data-motion='reduced'] .dot.run {
 .plan-mini[data-mood='running'] .ic:first-child { animation: cas-breathe 1.6s ease-in-out infinite; }
 .plan-mini[data-mood='awaiting'] { border-color: var(--warn); }
 /* UX-05: the discreet option to bring back a plan that ended complete. */
-.plan-ended-row { margin: 4px 0 8px; }
 @media (prefers-reduced-motion: reduce) { .plan-mini .ic { animation: none !important; } }
 
 /* E10: optional next steps, quiet until wanted. */

@@ -14,7 +14,7 @@ const note = (request: ModelRequest) => JSON.stringify(request.messages).match(/
 const pause = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 async function twoRuns(script: Step[] = [], extra: Partial<Parameters<typeof setup>[0]> = {}) {
-  const ctx = await setup({ script: [create, complete('c2', 1, 't1'), () => say('uno hecho'), complete('c3', 2, 't2'), () => say('dos hecho'), ...script], ...extra });
+  const ctx = await setup({ script: [create, complete('c2', 1, 't1'), () => say('uno hecho'), () => say(''), complete('c3', 2, 't2'), () => say('dos hecho'), () => say(''), ...script], ...extra });
   const { thread } = await ctx.call<{ thread: ThreadSummary }>('threads.create', {});
   await ctx.runUntilSettled(thread.id, 'primera');
   await pause();

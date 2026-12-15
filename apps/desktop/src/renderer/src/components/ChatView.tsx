@@ -1,5 +1,5 @@
 import { ARTIFACTS_SAVE_METHOD } from '@cas/protocol';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   effortLevels,
@@ -9,6 +9,10 @@ import {
   ATTACHMENTS_STAGE_METHOD,
   CHAT_SEND_METHOD,
   MESSAGES_LIST_METHOD,
+  DELEGATIONS_LIST_METHOD,
+  delegationsListResultSchema,
+  delegationUpdatedPayloadSchema,
+  type DelegationActivity,
   MODELS_LIST_METHOD,
   PROVIDERS_LIST_METHOD,
   RUN_CANCEL_METHOD,
@@ -62,6 +66,7 @@ import { Home } from './Home';
 import { ApprovalCard } from './tools/ApprovalCard';
 import { useApprovals, useToolCalls, useToolsStatus } from './tools/data';
 import { ToolCallGroup } from './tools/ToolCallGroup';
+import { DelegationBlock } from './tools/DelegationBlock';
 import { splitStretches, timeline } from './tools/timeline';
 import { runStatusLine } from '../run-activity';
 import { RunStatus } from './RunStatus';
@@ -81,7 +86,7 @@ import { ContextPopover } from './workspace/context-popover';
 import { LegacyAccessNotice } from './permissions/LegacyAccessNotice';
 import { ModePill } from './permissions/ModePill';
 import { ReturnArrow } from './ReturnArrow';
-import { useAgents, useContextPlan, useContextRefresh, useProjects } from './workspace/data';
+import { useAgents, useContextPlan, useContextRefresh, useProjects, useRemote } from './workspace/data';
 import { Icon } from './icons';
 import { Menu, type MenuEntry } from './Menu';
 
@@ -277,10 +282,12 @@ function codeOf(cause: unknown): string {
  */
 function ReasoningFold({
   text,
+  children,
   live = false,
   stopped = false,
 }: {
-  readonly text: string;
+  readonly text?: string;
+  readonly children?: ReactNode;
   readonly live?: boolean | undefined;
   readonly stopped?: boolean | undefined;
 }): ReactElement {
@@ -292,9 +299,9 @@ function ReasoningFold({
     ? t('reasoningLive')
     : stopped
       ? t('reasoningInterrupted')
-      : t('reasoningLabel');
+      : t(children ? 'reasoningToolActivity' : 'reasoningLabel');
   return (
-    <div className={`rsn${open ? ' open' : ''}`}>
+    <div className={`rsn${open ? ' open' : ''}${children ? ' rsn-group' : ''}`}>
       <button
         type="button"
         className={live ? ' live' : undefined}
@@ -314,6 +321,7 @@ function ReasoningFold({
         aria-live={live ? 'off' : undefined}
       >
         {text}
+        {children}
         {live ? <span className="cursor" aria-hidden="true" /> : null}
       </div>
     </div>
@@ -329,6 +337,8 @@ function TimelineBody({
   thinking,
   plans,
   facts,
+  delegationMarks = [],
+  allDelegations = [],
 }: {
   readonly text: string;
   readonly calls: readonly ToolCallDTO[];
@@ -337,13 +347,20 @@ function TimelineBody({
   readonly thinking?: boolean | undefined;
   readonly plans: readonly PlanDTO[];
   readonly facts: RunFacts;
+  readonly delegationMarks?: readonly { row: DelegationActivity; node: ReactNode }[];
+  readonly allDelegations?: readonly DelegationActivity[];
 }): ReactElement {
   const marks = [
+    ...delegationMarks.map(({ row }) => ({
+      id: row.id, offset: row.textOffset ?? 0, afterCallId: row.parentCallId ?? undefined,
+      at: row.createdAt != null ? new Date(row.createdAt).toISOString() : '',
+    })),
     ...plans.map((plan) => ({ id: plan.id, offset: plan.anchor.textOffset })),
     ...(boundaries ?? []).map((boundary, index) => ({ id: 'part-' + index, offset: boundary.textOffset, at: boundary.at, afterCallId: boundary.afterCallId })),
   ];
   const boundaryList = boundaries ?? [];
   const reasoningSlice = (id: string): string | null => {
+    if (!id.startsWith('part-')) return null;
     const index = Number(id.slice(5));
     const boundary = boundaryList[index];
     if (boundary?.part !== 'reasoning' || !reasoning) return null;
@@ -351,31 +368,46 @@ function TimelineBody({
     return reasoning.slice(boundary.offset, next?.offset);
   };
   const renderMark = (id: string) => {
+    const child = delegationMarks.find(({ row }) => row.id === id);
+    if (child) return child.node;
     const plan = plans.find((item) => item.id === id);
-    if (plan) return <PlanCard key={id} plan={plan} facts={facts} />;
+    if (plan) return <PlanCard key={id} plan={plan} facts={facts} delegations={allDelegations} />;
     const slice = reasoningSlice(id);
     if (slice === null) return null;
     const index = Number(id.slice(5));
     return <ReasoningFold key={id} text={slice} live={thinking && index === boundaryList.length - 1} />;
   };
-  // Consecutive reasoning blocks are grouped into a single fold so a long run does not
-  // repeat one line per block; the content stays fully expandable and in order.
+  // Text and product cards delimit activity. Tool calls and reasoning in between
+  // share a fold, in the order reported by Pi.
   const segments = timeline(text, calls, marks);
+  const realSegments = segments.filter((segment) => segment.kind !== 'mark' ||
+    !segment.id.startsWith('part-') || reasoningSlice(segment.id) !== null);
+  const isActivity = (segment: (typeof realSegments)[number]) =>
+    segment.kind === 'calls' || (segment.kind === 'mark' && reasoningSlice(segment.id) !== null);
   const drawn: ReactNode[] = [];
-  for (let index = 0; index < segments.length; ) {
-    const segment = segments[index]!;
-    const firstReasoningId = segment.kind === 'mark' && reasoningSlice(segment.id) !== null ? segment.id : null;
-    if (firstReasoningId !== null) {
-      let combined = '';
-      let live = false;
+  for (let index = 0; index < realSegments.length; ) {
+    const segment = realSegments[index]!;
+    if (isActivity(segment)) {
       let cursor = index;
-      while (cursor < segments.length && segments[cursor]!.kind === 'mark' && reasoningSlice((segments[cursor] as { id: string }).id) !== null) {
-        const id = (segments[cursor] as { id: string }).id;
-        combined += reasoningSlice(id) ?? '';
-        live = thinking === true && Number(id.slice(5)) === boundaryList.length - 1;
-        cursor += 1;
+      while (cursor < realSegments.length && isActivity(realSegments[cursor]!)) cursor += 1;
+      const activity = realSegments.slice(index, cursor);
+      const reasoningParts = activity.flatMap((item) => item.kind === 'mark' ? [item.id] : []);
+      const live = thinking === true && reasoningParts.includes('part-' + (boundaryList.length - 1));
+      const tools = activity.some((item) => item.kind === 'calls');
+      if (reasoningParts.length === 0) {
+        for (const item of activity) {
+          if (item.kind === 'calls') drawn.push(<ToolCallGroup key={item.calls[0]!.id} calls={item.calls} />);
+        }
+      } else if (tools) {
+        drawn.push(<ReasoningFold key={`rsn-${reasoningParts[0]}`} live={live}>
+          {activity.map((item) => item.kind === 'calls'
+            ? <ToolCallGroup key={item.calls[0]!.id} calls={item.calls} />
+            : item.kind === 'mark' ? <div className="rsn-text" key={item.id}>{reasoningSlice(item.id)}</div> : null)}
+        </ReasoningFold>);
+      } else {
+        drawn.push(<ReasoningFold key={`rsn-${reasoningParts[0]}`}
+          text={reasoningParts.map((id) => reasoningSlice(id)).join('')} live={live} />);
       }
-      drawn.push(<ReasoningFold key={`rsn-${firstReasoningId}`} text={combined} live={live} />);
       index = cursor;
     } else {
       if (segment.kind === 'text') drawn.push(<MarkdownBody key={`text-${segment.from}`} text={segment.text} />);
@@ -540,6 +572,7 @@ export function ChatView({
   // can never be overwritten by the stale initial response.
   const loadSeqRef = useRef(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const dockRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const atBottomRef = useRef(true);
   const lastTopRef = useRef(0);
@@ -558,13 +591,44 @@ export function ChatView({
   const [compacting, setCompacting] = useState(false);
   // R3: tool activity of the conversation, pending approvals and tool availability.
   const toolCalls = useToolCalls(client, threadId);
+  const { data: delegationData, reload: reloadDelegations, updatedAt: delegationObservedAt } = useRemote(
+    client, DELEGATIONS_LIST_METHOD, threadId ? { threadId } : null, delegationsListResultSchema,
+  );
+  const hasLiveRun = stream !== null;
+  useEffect(() => {
+    if (!client || !threadId) return undefined;
+    reloadDelegations();
+    if (!hasLiveRun) return undefined;
+    const timer = setInterval(reloadDelegations, 500);
+    return () => clearInterval(timer);
+  }, [client, threadId, hasLiveRun, reloadDelegations]);
+  useEffect(() => {
+    if (!client || !threadId) return undefined;
+    const off = client.onEvent('run.state', (raw) => {
+      const state = runStatePayloadSchema.safeParse(raw);
+      if (state.success && state.data.threadId === threadId) reloadDelegations();
+    });
+    const offDelegations = client.onEvent('delegation.updated', (raw) => {
+      const event = delegationUpdatedPayloadSchema.safeParse(raw);
+      if (event.success && event.data.threadId === threadId) reloadDelegations();
+    });
+    return () => { off(); offDelegations(); };
+  }, [client, threadId, reloadDelegations]);
+  const delegations = delegationData?.delegations ?? [];
+  const delegationsOf = (runId: string) => delegations.filter((row) => row.parentRunId === runId).map((row) => {
+    const call = toolCalls.find((entry) => entry.runId === runId && entry.providerCallId === row.parentCallId);
+    const positioned = { ...row, textOffset: row.textOffset ?? call?.textOffset ?? 0 };
+    return { row: positioned, node: <DelegationBlock key={row.id} row={row} observedAt={delegationObservedAt}
+      calls={toolCalls.filter((child) => child.providerCallId?.startsWith(`${row.id}:`))} /> };
+  });
   const pendingApprovals = useApprovals(threadId === null ? null : client, { status: 'pending', ...(threadId !== null ? { threadId } : {}) });
   const toolsStatus = useToolsStatus(client, thread?.projectId ? threadId : null, modelRef, settingsOpen);
   const callsByRun = useMemo(() => {
     const grouped = new Map<string, typeof toolCalls[number][]>();
     for (const call of toolCalls) {
       // Plans show as their card, not as operations of their own.
-      if (PLAN_TOOLS.includes(call.toolName)) continue;
+      if (PLAN_TOOLS.includes(call.toolName) || call.toolName === 'delegate' ||
+          /^[0-9a-f-]{36}:/.test(call.providerCallId ?? '')) continue;
       grouped.set(call.runId, [...(grouped.get(call.runId) ?? []), call]);
     }
     return grouped;
@@ -896,6 +960,7 @@ export function ChatView({
           terminalRunId.current = parsed.data.runId;
           if (runIdRef.current === parsed.data.runId) {
             runIdRef.current = null;
+            setReasoningNow(false);
             setStream(null);
             setPhase('idle');
           }
@@ -943,15 +1008,14 @@ export function ChatView({
         }
         const { part, text, offset, boundary } = parsed.data;
         setReasoningNow(part === 'reasoning' && parsed.data.settled !== true);
-        setStream((current) =>
-          current === null
-            ? current
-            : {
-                ...current,
-                boundaries: appendBoundary(current.boundaries, boundary),
-                [part]: appendLiveDelta(current[part], text, offset),
-              },
-        );
+        setStream((current) => {
+          if (current === null || (text === '' && boundary === undefined)) return current;
+          return {
+            ...current,
+            boundaries: appendBoundary(current.boundaries, boundary),
+            [part]: appendLiveDelta(current[part], text, offset),
+          };
+        });
       }),
       client.onEvent('run.usage', (raw) => {
         const parsed = runUsagePayloadSchema.safeParse(raw);
@@ -1008,6 +1072,7 @@ export function ChatView({
           return;
         }
         runIdRef.current = null;
+        setReasoningNow(false);
         setStream(null);
         setPhase('idle');
         if (parsed.data.status === 'cancelled') {
@@ -1031,6 +1096,7 @@ export function ChatView({
           return;
         }
         runIdRef.current = null;
+        setReasoningNow(false);
         setStream(null);
         setPhase('idle');
         setNotice({
@@ -1599,12 +1665,19 @@ export function ChatView({
   }, []);
   const loaded = messages !== null;
   // The dock grows and shrinks with approvals and the queue, and content with its cards.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (el === null || typeof ResizeObserver === 'undefined') return undefined;
-    const observer = new ResizeObserver(() => {
+    const dock = dockRef.current;
+    if (!el || !dock) return undefined;
+    const update = () => {
+      el.style.setProperty('--composer-clearance', `${Math.ceil(dock.getBoundingClientRect().height)}px`);
+      dock.style.setProperty('--scrollbar-gutter', `${el.offsetWidth - el.clientWidth}px`);
       if (atBottomRef.current) el.scrollTop = el.scrollHeight;
-    });
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(update);
+    observer.observe(dock);
     observer.observe(el);
     if (el.firstElementChild !== null) observer.observe(el.firstElementChild);
     return () => observer.disconnect();
@@ -1704,18 +1777,32 @@ export function ChatView({
   // UX-05 (0.0.9): a completed plan that no longer sits at the end of the
   // conversation while nothing is running. One drawn inside its own run's
   // message is history and is never touched. The person can bring it back.
-  const [planChoice, setPlanChoice] = useState<Record<string, boolean>>({});
+  const [revealedPlans, setRevealedPlans] = useState<Record<string, boolean>>({});
+  const [retiredPlan, setRetiredPlan] = useState<{ planId: string; runId: string } | null>(null);
+  // Pi publishes text as it streams. Completion of the plan gives us a concrete
+  // signal to retire it at the start of the answer, without guessing from prose.
+  const onlyComplementaryWorkRemains = (plan: PlanDTO) =>
+    plan.tasks.some((task) => task.origin === 'initial') &&
+    plan.tasks.every((task) => task.status === 'completed' || task.origin === 'added');
+  const draftingWithCompletedPlan = stream !== null && stream.text.trim() !== ''
+    ? plans.find((plan) => follows(plan) && plan.lastRunId === stream.runId &&
+      (planDone(plan) || onlyComplementaryWorkRemains(plan)))
+    : undefined;
+  if (draftingWithCompletedPlan && stream && retiredPlan?.runId !== stream.runId) {
+    setRetiredPlan({ planId: draftingWithCompletedPlan.id, runId: stream.runId });
+  }
+  const retiredId = draftingWithCompletedPlan?.id ??
+    (retiredPlan && (stream === null || retiredPlan.runId === stream.runId) ? retiredPlan.planId : null);
+  const retired = (plan: PlanDTO) => plan.id === retiredId &&
+    (openTasks(plan) === 0 ? stream !== null : !revealedPlans[plan.id]);
   const atTail = (plan: PlanDTO) =>
-    follows(plan) &&
-    ((plan.state === 'active' && openTasks(plan) > 0) ||
-      (plan.lastRunId === latestRunId && !(stream === null && planDone(plan))));
+    follows(plan) && !retired(plan) && !(stream === null && planDone(plan)) &&
+    ((plan.state === 'active' && openTasks(plan) > 0) || plan.lastRunId === latestRunId);
   const tailPlans = messages === null ? [] : plans.filter(atTail);
-  // A completed plan that left the end of the conversation is history: its card is not drawn
-  // until the discreet option brings it back to the run that last touched it (UX-05).
-  const putAway = (plan: PlanDTO) => !atTail(plan) && planDone(plan) && planChoice[plan.id] !== true;
-  const endingIn = (runId: string) => plans.filter((plan) => follows(plan) && !atTail(plan) && !putAway(plan) && plan.lastRunId === runId);
-  const plansOf = (runId: string) => plans.filter((plan) => !follows(plan) && !putAway(plan) && plan.anchor.runId === runId);
-  const endedHidden = stream === null && messages !== null ? plans.filter(putAway) : [];
+  const endingIn = (runId: string) => plans.filter((plan) => follows(plan) && !atTail(plan) && !retired(plan) && plan.lastRunId === runId);
+  const plansOf = (runId: string) => plans.filter((plan) => !follows(plan) && plan.anchor.runId === runId);
+  const compactPlanId = plans.find((plan) => retired(plan) && openTasks(plan) > 0)?.id;
+  const showPlan = (planId: string) => setRevealedPlans((current) => ({ ...current, [planId]: true }));
   // Only when the conversation is at rest and the person has not started saying something else.
   const last = messageList.at(-1);
   const suggestions =
@@ -1732,12 +1819,14 @@ export function ChatView({
       stream?.runId === runId,
     );
   const placedIn = (message: MessageDTO) => {
-    if (message.runId === null) return { calls: [], plans: [] };
+    if (message.runId === null) return { calls: [], plans: [], delegationMarks: [] };
     const answers = messageList.filter((entry) => entry.runId === message.runId && entry.role === 'assistant');
     const index = answers.findIndex((entry) => entry.id === message.id);
     return {
       calls: stretchesOf(message.runId, callsByRun.get(message.runId) ?? [], (call) => call.startedAt).saved[index] ?? [],
       plans: stretchesOf(message.runId, plansOf(message.runId), (plan) => plan.createdAt).saved[index] ?? [],
+      delegationMarks: stretchesOf(message.runId, delegationsOf(message.runId), ({ row }) =>
+        new Date(row.createdAt ?? row.startedAt ?? 0).toISOString()).saved[index] ?? [],
     };
   };
   const liveCalls = stream === null ? [] : stretchesOf(stream.runId, callsByRun.get(stream.runId) ?? [], (call) => call.startedAt).rest;
@@ -1745,11 +1834,12 @@ export function ChatView({
   const drawnRuns = new Set([...messageList.flatMap((entry) => (entry.runId === null ? [] : [entry.runId])), ...(stream === null ? [] : [stream.runId])]);
   // Runs that left operations or a plan and no message of their own.
   const planRuns = plans.flatMap((plan) => {
-    const runId = !follows(plan) ? plan.anchor.runId : atTail(plan) ? null : plan.lastRunId;
+    const runId = !follows(plan) ? plan.anchor.runId : atTail(plan) || retired(plan) ? null : plan.lastRunId;
     return runId === null ? [] : [runId];
   });
-  const bareRuns = [...new Set([...callsByRun.keys(), ...planRuns])].filter((runId) => !drawnRuns.has(runId));
-  const unplaced = messages === null ? [] : plans.filter((plan) => !follows(plan) && !putAway(plan) && plan.anchor.runId === null);
+  const bareRuns = [...new Set([...callsByRun.keys(), ...planRuns, ...delegations.map(({ parentRunId }) => parentRunId)])]
+    .filter((runId) => !drawnRuns.has(runId));
+  const unplaced = messages === null ? [] : plans.filter((plan) => !follows(plan) && plan.anchor.runId === null);
 
   // What the run is doing right now. It closes the live answer, or goes under the plan when there is one.
   const activityLine =
@@ -1842,6 +1932,7 @@ export function ChatView({
   const conversation = (
     <div className={`chat chat-w-${chatWidth}${draftView ? ' chat-draft' : ''}`} data-testid="chat">
       {!draftView && draftMode !== 'chat' && <ConversationTools {...toolActions} mode={draftMode} repository={<RepositoryPills client={client} projectId={thread?.projectId ?? null} />} />}
+      <div className={`chat-viewport${!draftView || embeddedProject ? ' chat-viewport-overlay' : ''}`}>
       <div className="chat-scroll" ref={scrollRef} onScroll={onScroll} data-testid="chat-scroll" hidden={draftView && notice === null && loadError === null}>
         <div className="chat-col">
           {!draftView && messages === null && (
@@ -1913,9 +2004,9 @@ export function ChatView({
                     />
                   )}
                   {/* The calls of a run go between the pieces of text they happened between. */}
-                  <TimelineBody text={message.text} reasoning={message.reasoning} boundaries={message.boundaries} {...placedIn(message)} facts={facts} />
+                  <TimelineBody text={message.text} reasoning={message.reasoning} boundaries={message.boundaries} {...placedIn(message)} facts={facts} allDelegations={delegations} />
                   {message.runId !== null && stream?.runId !== message.runId && messageList.findLast((other) => other.runId === message.runId)?.id === message.id &&
-                    endingIn(message.runId).map((plan) => <PlanCard key={plan.id} plan={plan} facts={facts} />)}
+                    endingIn(message.runId).map((plan) => <PlanCard key={plan.id} plan={plan} facts={facts} delegations={delegations} consultingHistory={planDone(plan)} />)}
                   {/* Once, at the end of the answer: what it created or changed. */}
                   {message.runId !== null && stream?.runId !== message.runId && messageList.findLast((other) => other.runId === message.runId)?.id === message.id && (
                     <FileChanges calls={callsByRun.get(message.runId) ?? []} />
@@ -2001,14 +2092,14 @@ export function ChatView({
             )}
             {bareRuns.map((runId) => (
               <article key={runId} className="msg msg-assistant" data-testid={`tool-only-${runId}`}>
-                <TimelineBody text="" calls={callsByRun.get(runId) ?? []} plans={plansOf(runId)} facts={facts} />
+                <TimelineBody text="" calls={callsByRun.get(runId) ?? []} plans={plansOf(runId)} facts={facts} delegationMarks={delegationsOf(runId)} allDelegations={delegations} />
                 {endingIn(runId).map((plan) => (
-                  <PlanCard key={plan.id} plan={plan} facts={facts} />
+                  <PlanCard key={plan.id} plan={plan} facts={facts} delegations={delegations} consultingHistory={planDone(plan)} />
                 ))}
               </article>
             ))}
             {unplaced.map((plan) => (
-              <PlanCard key={plan.id} plan={plan} facts={facts} />
+              <PlanCard key={plan.id} plan={plan} facts={facts} delegations={delegations} />
             ))}
             {stream !== null && (
               <article
@@ -2017,32 +2108,18 @@ export function ChatView({
                 aria-label={t('assistantResponse', { model: modelLabel(stream.ref) })}
                 aria-busy="true"
               >
-                {!stream.boundaries?.length && stream.reasoning !== '' && <ReasoningFold text={stream.reasoning} live={reasoningNow} />}
-                <TimelineBody text={stream.text} reasoning={stream.reasoning} boundaries={stream.boundaries} thinking={reasoningNow && !liveCalls.some((call) => call.status === 'running' || call.status === 'pending_approval')} calls={liveCalls} plans={livePlans} facts={facts} />
+                {!stream.boundaries?.length && stream.reasoning !== '' && <ReasoningFold text={stream.reasoning} live={phase === 'streaming' && reasoningNow} />}
+                <TimelineBody text={stream.text} reasoning={stream.reasoning} boundaries={stream.boundaries} thinking={phase === 'streaming' && reasoningNow} calls={liveCalls} plans={livePlans} facts={facts} allDelegations={delegations} delegationMarks={
+                  stretchesOf(stream.runId, delegationsOf(stream.runId), ({ row }) =>
+                    new Date(row.createdAt ?? row.startedAt ?? 0).toISOString()).rest
+                } />
               </article>
             )}
             {/* One element whether a run is going or not: the plan in force is never drawn anew. */}
             {tailPlans.map((plan) => (
-              <PlanCard key={plan.id} plan={plan} facts={facts} />
+              <PlanCard key={plan.id} plan={plan} facts={facts} delegations={delegations}
+                keepOpenDuringRun={stream !== null} />
             ))}
-            {/* UX-05: a plan that ended complete steps out of the way; its data
-                stays, and this discreet option brings its card back. */}
-            {endedHidden.length > 0 && (
-              <p className="plan-ended-row" data-testid="plan-ended">
-                <button
-                  type="button"
-                  className="suggestion"
-                  onClick={() => setPlanChoice((current) => {
-                    const next = { ...current };
-                    for (const plan of endedHidden) next[plan.id] = true;
-                    return next;
-                  })}
-                >
-                  <Icon name="tasks" size="sm" />
-                  <span>{t('e11p_show')}</span>
-                </button>
-              </p>
-            )}
           </div>
           {unconfirmedRun !== null && (
             <div className="chat-notice" role="status">
@@ -2118,7 +2195,7 @@ export function ChatView({
         </div>
       </div>
 
-      <div className="composer-dock">
+      <div className="composer-dock" ref={dockRef}>
         <div className="dock-col">
           {/* Single activity indicator, pinned above the composer for the whole run. */}
           {activityLine !== null && <div className="run-dock">{activityLine}</div>}
@@ -2269,7 +2346,8 @@ export function ChatView({
               </button>
             </div>
           )}
-          <PlanIndicator plans={plans} facts={facts} scrollRoot={scrollRef} drawn={`${String(messageList.length)}:${stream?.runId ?? ''}:${plans.map((plan) => plan.lastRunId ?? '').join()}`} />
+          <PlanIndicator plans={plans} facts={facts} scrollRoot={scrollRef} compactPlanId={compactPlanId} onReveal={showPlan}
+            drawn={`${String(messageList.length)}:${stream?.runId ?? ''}:${plans.map((plan) => plan.lastRunId ?? '').join()}`} />
           <MessageQueue
             items={queuedMessages}
             canSend={(phase === 'idle' || phase === 'streaming') && unconfirmedRun === null && selected !== undefined && client !== null}
@@ -2295,7 +2373,7 @@ export function ChatView({
           />
           {compact ? (
             // In a conversation: one line to write, and the choices underneath (E8).
-            <>
+            <div className="composer-footer-surface">
               <div className="cmp compact" data-testid="chat-composer" ref={shellRef}>
             <AttachmentChips client={client} items={staged} onRemove={removeStaged} onOpenImage={(item) => setLightbox(item)} />
             {attachError !== null && (
@@ -2388,7 +2466,7 @@ export function ChatView({
               <div className="cmp-under in-thread">
                 {pills}
               </div>
-            </>
+            </div>
           ) : (
             <>
             <div className="cmp" data-testid="chat-composer" ref={shellRef}>
@@ -2491,6 +2569,7 @@ export function ChatView({
           )}
           {!compact && <p className="dock-note">{t('dockNote')}</p>}
         </div>
+      </div>
       </div>
       <Menu
         anchorEl={modelMenuAnchor}

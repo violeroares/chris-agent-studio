@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { splitStretches } from './timeline';
+import { splitStretches, timeline } from './timeline';
+
+it('places a delegation at its recorded offset before the resulting answer', () => {
+  expect(timeline('Inicio. Respuesta final.', [], [{ id: 'child', offset: 7 }])).toEqual([
+    { kind: 'text', from: 0, text: 'Inicio.' },
+    { kind: 'mark', id: 'child' },
+    { kind: 'text', from: 7, text: ' Respuesta final.' },
+  ]);
+});
 
 /** E2: after resuming, operations made before the pause were drawn inside the new answer, cutting words. */
 describe('splitStretches', () => {
