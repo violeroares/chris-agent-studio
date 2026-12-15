@@ -136,13 +136,19 @@ const ACTION_OF: Readonly<Record<string, Action>> = {
   'terminal.run': 'command',
 };
 
+/** Action phrases kept in the header; the rest are summed as «and N more actions». */
+const SUMMARY_HEAD = 3;
+
 /**
  * One line saying what happened, in the order it first happened. Only what really ran is counted as
- * done; what failed, was refused or is still going is said apart.
+ * done; what failed, was refused or is still going is said apart. More than a few kinds of
+ * operation would stretch the line, so the first ones are kept and the rest are a count (Claude
+ * Desktop parity). Real errors are said apart from refusals and cancellations.
  */
-function summarize(t: ReturnType<typeof useTranslation>['t'], calls: readonly ToolCallDTO[]): string {
+export function summarize(t: ReturnType<typeof useTranslation>['t'], calls: readonly ToolCallDTO[]): string {
   const done = new Map<Action, number>();
-  let failed = 0;
+  let errorCount = 0;
+  let incomplete = 0;
   let pending = 0;
   let awaiting = 0;
   for (const call of calls) {
@@ -153,14 +159,20 @@ function summarize(t: ReturnType<typeof useTranslation>['t'], calls: readonly To
       awaiting += 1;
     } else if (call.status === 'planned' || call.status === 'running') {
       pending += 1;
+    } else if (call.status === 'failed') {
+      errorCount += 1;
     } else {
-      failed += 1;
+      incomplete += 1;
     }
   }
-  const parts = [...done].map(([action, count]) => t(`r3_did_${action}`, { count }));
+  const entries = [...done];
+  const parts = entries.slice(0, SUMMARY_HEAD).map(([action, count]) => t(`r3_did_${action}`, { count }));
+  const rest = entries.slice(SUMMARY_HEAD).reduce((sum, [, count]) => sum + count, 0);
+  if (rest > 0) parts.push(t('r3_didMore', { count: rest }));
   if (pending > 0) parts.push(t('r3_didPending', { count: pending }));
   if (awaiting > 0) parts.push(t('r3_didAwaiting', { count: awaiting }));
-  if (failed > 0) parts.push(t('r3_didFailed', { count: failed }));
+  if (errorCount > 0) parts.push(t('r3_didError', { count: errorCount }));
+  if (incomplete > 0) parts.push(t('r3_didFailed', { count: incomplete }));
   const text = parts.join(', ');
   return text === '' ? '' : text[0]!.toUpperCase() + text.slice(1);
 }
@@ -171,8 +183,12 @@ export function shortTarget(target: string): string {
   return `…\\${target.split(/[\\/]/).filter((part) => part !== '').slice(-2).join('\\')}`;
 }
 
-/** Consecutive tool activity of a run, as one quiet line that opens into its operations. */
-export function ToolCallGroup({ calls }: { calls: readonly ToolCallDTO[] }) {
+/**
+ * Consecutive tool activity of a run, as one quiet line that opens into its operations.
+ * `hideSummary` nests the group inside a reasoning fold whose header already describes the
+ * operations: the rows then open straight away, without repeating the line.
+ */
+export function ToolCallGroup({ calls, hideSummary = false }: { calls: readonly ToolCallDTO[]; hideSummary?: boolean }) {
   const { t } = useTranslation();
   // Groups of one run are told apart by where in the answer they happened.
   const runId = calls[0]?.id ?? '';
@@ -213,6 +229,37 @@ export function ToolCallGroup({ calls }: { calls: readonly ToolCallDTO[] }) {
       {label} {count}
     </button>
   );
+  const filters = counts.size > 1 && (
+    <div className="tool-filters" role="group" aria-label={t('r3_toolsFilter')}>
+      {chip(null, t('r3_toolsFilterAll'), calls.length)}
+      {KINDS.filter((kind) => counts.has(kind)).map((kind) => chip(kind, t(KIND_LABEL[kind]), counts.get(kind)!))}
+    </div>
+  );
+  const rows = (
+    <div className="tool-rows">
+      {start > 0 && (
+        <button
+          type="button"
+          className="btn ghost sm tool-earlier"
+          data-testid="tool-earlier"
+          onClick={() => setFrom(Math.max(0, start - EARLIER_ROWS))}
+        >
+          {t('r3_toolsShowEarlier', { n: start })}
+        </button>
+      )}
+      {shown.slice(start).map((call) => (
+        <CallRow key={call.id} call={call} repeats={repeats.get(repeatKey(call))!} />
+      ))}
+    </div>
+  );
+  if (hideSummary) {
+    return (
+      <details className="tool-group" open data-testid="tool-group">
+        {filters}
+        {rows}
+      </details>
+    );
+  }
   return (
     <details className="tool-group" open={open} data-testid="tool-group">
       <summary onClick={toggle}>
@@ -220,27 +267,8 @@ export function ToolCallGroup({ calls }: { calls: readonly ToolCallDTO[] }) {
         <LineCounts {...totals(fileChanges(calls))} />
         <Icon name={open ? 'chevD' : 'chevR'} size="xs" />
       </summary>
-      {counts.size > 1 && (
-        <div className="tool-filters" role="group" aria-label={t('r3_toolsFilter')}>
-          {chip(null, t('r3_toolsFilterAll'), calls.length)}
-          {KINDS.filter((kind) => counts.has(kind)).map((kind) => chip(kind, t(KIND_LABEL[kind]), counts.get(kind)!))}
-        </div>
-      )}
-      <div className="tool-rows">
-        {start > 0 && (
-          <button
-            type="button"
-            className="btn ghost sm tool-earlier"
-            data-testid="tool-earlier"
-            onClick={() => setFrom(Math.max(0, start - EARLIER_ROWS))}
-          >
-            {t('r3_toolsShowEarlier', { n: start })}
-          </button>
-        )}
-        {shown.slice(start).map((call) => (
-          <CallRow key={call.id} call={call} repeats={repeats.get(repeatKey(call))!} />
-        ))}
-      </div>
+      {filters}
+      {rows}
     </details>
   );
 }

@@ -56,16 +56,17 @@ import {
   attachmentsStageResultSchema,
   attachmentsPickResultSchema,
 } from '@cas/protocol';
-import { AttachmentChips, ImageLightbox, MessageAttachments } from './AttachmentViews';
+import { AttachmentChips, AttachmentPreviewChips, ImageLightbox, MessageAttachments } from './AttachmentViews';
 import { fileToBase64, type StagedAttachment } from './attachment-helpers';
 import { formatContextWindow, formatCount, formatMoment } from '../chat-format';
 import { appendBoundary, keepBoundaries, appendLiveDelta, type LiveRunState } from '../live-runs';
 import { MarkdownBody } from '../markdown';
 import type { SettingsCategoryId } from '../settingsCategories';
+import type { Mode } from '../routes';
 import { Home } from './Home';
 import { ApprovalCard } from './tools/ApprovalCard';
 import { useApprovals, useToolCalls, useToolsStatus } from './tools/data';
-import { ToolCallGroup } from './tools/ToolCallGroup';
+import { summarize, ToolCallGroup } from './tools/ToolCallGroup';
 import { DelegationBlock } from './tools/DelegationBlock';
 import { splitStretches, timeline } from './tools/timeline';
 import { runStatusLine } from '../run-activity';
@@ -127,7 +128,11 @@ interface ChatViewProps {
   readonly embeddedProject?: boolean;
   readonly client: ChatClient | null;
   readonly thread: ThreadSummary | null;
-  readonly draftMode?: ThreadSummary['mode'];
+  /** The mode of the home/draft surface (E1: Chat or Code). The embedded
+   * project view ignores it: there the composer and the development controls
+   * follow the kind of conversation that is open, so the project view stays
+   * identical while Chat and Code switch underneath it. */
+  readonly draftMode?: Mode;
   readonly focusDraft?: boolean;
   readonly settingsOpen?: boolean;
   readonly onCreateThread?: () => Promise<ThreadSummary>;
@@ -148,7 +153,7 @@ interface ChatViewProps {
   readonly onOpenSettings: (category?: SettingsCategoryId) => void;
   /** false while a modal/overlay owns the keyboard (settings, sidebar overlay). */
   readonly interactive: boolean;
-  /** Panel and navigation actions offered by the Work/Code conversation header. */
+  /** Panel actions offered by the Code conversation header. */
   readonly toolActions?: Omit<ConversationToolsProps, 'mode' | 'repository'>;
   readonly draftAssignment?: DraftAssignment;
   readonly onDraftAssignmentChange?: (assignment: DraftAssignment) => void;
@@ -196,6 +201,8 @@ interface Notice {
   readonly details?: Record<string, unknown> | undefined;
   /** Ref of the failed run/cancel attempt: resolves the provider name (B.3). */
   readonly modelRef?: ModelRef | null;
+  /** Run of a voluntary stop: the transient notice yields to the history note of that run. */
+  readonly runId?: string | undefined;
 }
 
 interface FlatModel {
@@ -285,33 +292,52 @@ function ReasoningFold({
   children,
   live = false,
   stopped = false,
+  summary,
 }: {
   readonly text?: string;
   readonly children?: ReactNode;
   readonly live?: boolean | undefined;
   readonly stopped?: boolean | undefined;
+  /**
+   * Dynamic description of the tool operations of the group (`summarize`, ToolCallGroup.tsx).
+   * When present the header is that description with the chevron right after it (Claude Desktop
+   * parity): no bulb, no card. Pure reasoning keeps the bulb label.
+   */
+  readonly summary?: string | undefined;
 }): ReactElement {
   const { t } = useTranslation();
   const regionId = useId();
   // Collapsed unless the person opens it (UX-13); what they open stays open.
   const [open, setOpen] = useState(false);
-  const label = live
-    ? t('reasoningLive')
-    : stopped
-      ? t('reasoningInterrupted')
-      : t(children ? 'reasoningToolActivity' : 'reasoningLabel');
+  const described = summary !== undefined && summary !== '';
+  const label = described
+    ? summary
+    : live
+      ? t('reasoningLive')
+      : stopped
+        ? t('reasoningInterrupted')
+        : t(children ? 'reasoningToolActivity' : 'reasoningLabel');
   return (
     <div className={`rsn${open ? ' open' : ''}${children ? ' rsn-group' : ''}`}>
       <button
         type="button"
-        className={live ? ' live' : undefined}
+        className={live ? (described ? 'sum live' : 'live') : described ? 'sum' : undefined}
         aria-expanded={open}
         aria-controls={regionId}
         onClick={() => setOpen((current) => !current)}
       >
-        <Icon name="chevR" size="xs" />
-        <Icon name="bulb" size="sm" />
-        {live ? <span className="shimmer">{label}</span> : <span>{label}</span>}
+        {described ? (
+          <>
+            <span>{label}</span>
+            <Icon name="chevR" size="xs" />
+          </>
+        ) : (
+          <>
+            <Icon name="chevR" size="xs" />
+            <Icon name="bulb" size="sm" />
+            {live ? <span className="shimmer">{label}</span> : <span>{label}</span>}
+          </>
+        )}
       </button>
       <div
         id={regionId}
@@ -350,6 +376,7 @@ function TimelineBody({
   readonly delegationMarks?: readonly { row: DelegationActivity; node: ReactNode }[];
   readonly allDelegations?: readonly DelegationActivity[];
 }): ReactElement {
+  const { t } = useTranslation();
   const marks = [
     ...delegationMarks.map(({ row }) => ({
       id: row.id, offset: row.textOffset ?? 0, afterCallId: row.parentCallId ?? undefined,
@@ -399,9 +426,12 @@ function TimelineBody({
           if (item.kind === 'calls') drawn.push(<ToolCallGroup key={item.calls[0]!.id} calls={item.calls} />);
         }
       } else if (tools) {
-        drawn.push(<ReasoningFold key={`rsn-${reasoningParts[0]}`} live={live}>
+        // The collapsed header describes the real operations (summarize), not a generic label;
+        // the nested groups would repeat that line, so they open straight into their rows.
+        const groupCalls = activity.flatMap((item) => (item.kind === 'calls' ? item.calls : []));
+        drawn.push(<ReasoningFold key={`rsn-${reasoningParts[0]}`} live={live} summary={summarize(t, groupCalls)}>
           {activity.map((item) => item.kind === 'calls'
-            ? <ToolCallGroup key={item.calls[0]!.id} calls={item.calls} />
+            ? <ToolCallGroup key={item.calls[0]!.id} calls={item.calls} hideSummary />
             : item.kind === 'mark' ? <div className="rsn-text" key={item.id}>{reasoningSlice(item.id)}</div> : null)}
         </ReasoningFold>);
       } else {
@@ -1077,7 +1107,7 @@ export function ChatView({
         setPhase('idle');
         if (parsed.data.status === 'cancelled') {
           if (parsed.data.unconfirmed === true) setUnconfirmed([{ runId: parsed.data.runId, stillRunning: true }]);
-          else setNotice({ kind: 'cancelled' });
+          else setNotice({ kind: 'cancelled', runId: parsed.data.runId });
         }
         void reloadMessages();
       }),
@@ -1141,7 +1171,9 @@ export function ChatView({
     shellRef.current?.classList.toggle('cmp-tall', el.scrollHeight > 44);
   }, [draft, hasMessages]);
 
-  const { items: queuedMessages, add: enqueue, remove: dequeue, prioritize } = useMessageQueue(thread?.id ?? null);
+  const { items: queuedMessages, add: enqueue, remove: dequeue, prioritize, update: updateQueue } = useMessageQueue(thread?.id ?? null);
+  /** The queued row whose send is in flight: the UI says it instead of freezing silently. */
+  const [queueInFlight, setQueueInFlight] = useState<string | null>(null);
   const threadProject = thread?.projectId ?? null;
 
   /** "Send now": the live run closes after its current step and the queue's first message follows. */
@@ -1320,15 +1352,29 @@ export function ChatView({
   }, [reasoningKey]);
 
   const send = useCallback(async (queued?: QueuedMessage, when: 'now' | 'later' = 'now') => {
+    if (queued === undefined && attachBusy) return;
     const text = (queued?.text ?? draft).trim();
-    const attachmentIds = queued === undefined ? staged.flatMap((item) => (item.record !== null ? [item.record.id] : [])) : [];
+    // Text and attachments are one inseparable unit: a queued message carries
+    // the attachments that were staged with it, exactly like a fresh send.
+    const attachmentIds =
+      queued !== undefined
+        ? (queued.attachments ?? []).map((item) => item.id)
+        : staged.flatMap((item) => (item.record !== null ? [item.record.id] : []));
     if (text === '' && attachmentIds.length === 0) {
       return;
     }
     // While the agent works, what is written waits its turn instead of starting a second run.
     if (queued === undefined && (phase === 'streaming' || phase === 'cancelling')) {
-      if (enqueue(text, threadProject, when === 'now')) {
+      const travel = staged.flatMap((item) =>
+        item.record === null
+          ? []
+          : [{ id: item.record.id, name: item.name, sizeBytes: item.sizeBytes, mimeType: item.record.mimeType }],
+      );
+      if (enqueue(text, threadProject, travel, when === 'now')) {
         setDraft('');
+        // The attachments travel with the message: only what was stored moves;
+        // what is still preparing keeps waiting in the composer.
+        setStaged((current) => current.filter((item) => item.record === null));
         if (when === 'now' && phase === 'streaming') yieldRun();
       }
       return;
@@ -1336,10 +1382,8 @@ export function ChatView({
     if (client === null || sendPending.current || phase !== 'idle' || selected === undefined || unconfirmedRun !== null) {
       return;
     }
-    if (attachBusy) {
-      return;
-    }
     sendPending.current = true;
+    if (queued !== undefined) setQueueInFlight(queued.id);
     setPhase('sending');
     setNotice(null);
     try {
@@ -1392,6 +1436,7 @@ export function ChatView({
       });
     } finally {
       sendPending.current = false;
+      if (queued !== undefined) setQueueInFlight((current) => (current === queued.id ? null : current));
     }
   }, [client, phase, selected, draft, onCreateThread, reloadMessages, t, unconfirmedRun, enqueue, dequeue, threadProject, yieldRun, staged, attachBusy, reasoningChoice]);
 
@@ -1404,7 +1449,15 @@ export function ChatView({
     released.current = false;
     sendNowRequested.current = false;
     const next = queuedMessages[0];
-    if (next !== undefined && next.projectId === threadProject) void Promise.resolve().then(() => send(next));
+    if (next !== undefined && next.projectId === threadProject) {
+      void Promise.resolve().then(async () => {
+        try {
+          await send(next);
+        } finally {
+          setQueueInFlight((current) => current === next.id ? null : current);
+        }
+      });
+    }
   }, [phase, queuedMessages, send, threadProject]);
 
   const cancelRun = useCallback(async () => {
@@ -1417,6 +1470,7 @@ export function ChatView({
     }
     // A cancel leaves the queue in place: drop any pending "send now" request.
     sendNowRequested.current = false;
+    setQueueInFlight(null);
     setPhase('cancelling');
     try {
       const result = runCancelResultSchema.parse(await client.request(RUN_CANCEL_METHOD, { runId }));
@@ -1427,7 +1481,7 @@ export function ChatView({
         setStream(null);
         setPhase('idle');
         if (result.status === 'cancelled') {
-          setNotice({ kind: 'cancelled' });
+          setNotice({ kind: 'cancelled', runId });
         }
       }
       await reloadMessages();
@@ -1706,7 +1760,11 @@ export function ChatView({
       ? t('queue_placeholder')
       : modelsLoaded && modelRef !== null && selected === undefined
       ? t('placeholderModelUnavailable')
-      : t(PLACEHOLDER_KEYS[thread?.mode ?? draftMode]);
+      : // The composer text follows the kind of view (E1 fix): an open
+        // conversation uses its own session type, a draft inside a project is
+        // the general project view in both modes, and only the home draft
+        // follows the selected mode.
+        t(PLACEHOLDER_KEYS[thread === null ? (embeddedProject ? 'chat' : draftMode) : thread.mode]);
 
   // Message list derivations (acts-row visibility, regenerate, meta lines).
   const messageList = messages ?? [];
@@ -1740,6 +1798,11 @@ export function ChatView({
   const isRoundLimit = notice?.details?.['reason'] === 'tool_round_limit';
   const stoppedKey = (runId: string | null): string =>
     unconfirmed.some((entry) => entry.runId === runId) ? 'generationStopUnconfirmed' : 'generationStopped';
+  // One notice per voluntary stop (E1 presentation fix): the history note of the
+  // cancelled message outranks the cancellations record of the same run, and the
+  // transient notice yields to both; an execution error keeps its own notes.
+  const stoppedInHistory = (runId: string): boolean =>
+    messageList.some((entry) => entry.runId === runId && entry.status === 'cancelled');
   const failureNote = (entry: (typeof failures)[number]) => (
     <div className="stopnote" role="status" data-testid={`failed-run-${entry.runId}`} key={entry.runId}>
       <Icon name="alert" size="xs" />
@@ -1842,32 +1905,33 @@ export function ChatView({
   const unplaced = messages === null ? [] : plans.filter((plan) => !follows(plan) && plan.anchor.runId === null);
 
   // What the run is doing right now. It closes the live answer, or goes under the plan when there is one.
+  // A single indicator for the whole run: while the provider has not answered yet the same
+  // line says so, with the clock and the counters going on (E1 presentation fix).
+  const statusLine = runStatusLine({
+    cancelling: phase === 'cancelling',
+    calls: stream === null ? [] : callsByRun.get(stream.runId) ?? [],
+    compacting: false,
+    activity,
+    reasoning: reasoningNow,
+    loadingModel,
+  });
+  const waitingFirst =
+    statusLine.key === 'runStatusRunning' && stream !== null && stream.text === '' && stream.reasoning === '' &&
+    !callsByRun.has(stream.runId) && plansOf(stream.runId).length === 0;
   const activityLine =
     stream === null || compacting ? null : (
-      <>
-        <RunStatus
-          line={runStatusLine({
-            cancelling: phase === 'cancelling',
-            calls: callsByRun.get(stream.runId) ?? [],
-            compacting: false,
-            activity,
-            reasoning: reasoningNow,
-            loadingModel,
-          })}
-          tokens={outputUsage?.runId === stream.runId ? outputUsage.tokens : 0}
-          exactTokens={outputUsage?.runId === stream.runId && outputUsage.exact}
-          operations={(callsByRun.get(stream.runId) ?? []).length}
-          startedAt={startedAt}
-        />
-        {stream.text === '' && stream.reasoning === '' && !callsByRun.has(stream.runId) && plansOf(stream.runId).length === 0 && (
-          <div className="gen-live" role="status">
-            <span className="spin" aria-hidden="true" />
-            {streamProviderName !== undefined
-              ? t('waitingFirstResponse', { provider: streamProviderName })
-              : t('generating')}
-          </div>
-        )}
-      </>
+      <RunStatus
+        line={statusLine}
+        tokens={outputUsage?.runId === stream.runId ? outputUsage.tokens : 0}
+        exactTokens={outputUsage?.runId === stream.runId && outputUsage.exact}
+        operations={(callsByRun.get(stream.runId) ?? []).length}
+        startedAt={startedAt}
+        waitingLabel={waitingFirst
+          ? (streamProviderName !== undefined
+            ? t('waitingFirstResponse', { provider: streamProviderName })
+            : t('generating'))
+          : undefined}
+      />
     );
 
   const draftView = thread === null;
@@ -1917,11 +1981,6 @@ export function ChatView({
           onOpenPanel={toolActions?.onOpenPanel === undefined ? undefined : () => toolActions.onOpenPanel?.('ctx')}
         />
       )}
-      {compacting && (
-        <span className="cmp-phase muted" role="status" data-testid="chat-compacting">
-          {client !== null && threadId !== null ? <CompactionProgress client={client} threadId={threadId} /> : t('r2_compacting')}
-        </span>
-      )}
       {phase === 'sending' && !compacting && (
         <span className="cmp-phase muted" role="status" data-testid="chat-sending">
           {t('sending')}
@@ -1931,7 +1990,14 @@ export function ChatView({
   );
   const conversation = (
     <div className={`chat chat-w-${chatWidth}${draftView ? ' chat-draft' : ''}`} data-testid="chat">
-      {!draftView && draftMode !== 'chat' && <ConversationTools {...toolActions} mode={draftMode} repository={<RepositoryPills client={client} projectId={thread?.projectId ?? null} />} />}
+      {/* Development controls belong to Code sessions and stay outside the
+       * project space (E1 fix): inside the embedded project view the strip
+       * never renders, whatever session is open, while Code conversations
+       * outside projects keep it. It never keys off the selected mode, so a
+       * project view stays identical while Chat and Code switch. */}
+      {thread !== null && thread.mode === 'code' && !embeddedProject && (
+        <ConversationTools {...toolActions} mode="code" repository={<RepositoryPills client={client} projectId={thread.projectId ?? null} />} />
+      )}
       <div className={`chat-viewport${!draftView || embeddedProject ? ' chat-viewport-overlay' : ''}`}>
       <div className="chat-scroll" ref={scrollRef} onScroll={onScroll} data-testid="chat-scroll" hidden={draftView && notice === null && loadError === null}>
         <div className="chat-col">
@@ -1952,7 +2018,7 @@ export function ChatView({
                 <article key={message.id} className="msg msg-user" data-testid={`msg-${message.id}`}>
                   <UserText text={message.text} attachments={message.attachments ?? []} client={client} onOpenImage={(item) => setLightbox(item)} />
                   {cancellations
-                    .filter((entry) => entry.triggerMessageId === message.id)
+                    .filter((entry) => entry.triggerMessageId === message.id && !stoppedInHistory(entry.runId))
                     .map((entry) => (
                       <div
                         className="stopnote"
@@ -2120,6 +2186,21 @@ export function ChatView({
               <PlanCard key={plan.id} plan={plan} facts={facts} delegations={delegations}
                 keepOpenDuringRun={stream !== null} />
             ))}
+            {/* Compaction travels with the conversation too: its notice and its cancel
+             * button live in the scrollable tail, integrated with the activity slot,
+             * never under the composer (E1 presentation fix). */}
+            {compacting && (
+              <div className="run-dock" role="status" data-testid="chat-compacting">
+                {client !== null && threadId !== null ? <CompactionProgress client={client} threadId={threadId} /> : t('r2_compacting')}
+              </div>
+            )}
+            {/* The activity line and the plan mini close the tail of the scrollable
+             * content (Claude Desktop parity): they travel with the conversation
+             * instead of floating over messages scrolled up; the composer dock keeps
+             * its approved floating shape. */}
+            {activityLine !== null && <div className="run-dock">{activityLine}</div>}
+            <PlanIndicator plans={plans} facts={facts} scrollRoot={scrollRef} compactPlanId={compactPlanId} onReveal={showPlan}
+              drawn={`${String(messageList.length)}:${stream?.runId ?? ''}:${plans.map((plan) => plan.lastRunId ?? '').join()}`} />
           </div>
           {unconfirmedRun !== null && (
             <div className="chat-notice" role="status">
@@ -2130,7 +2211,9 @@ export function ChatView({
               {runActionError !== null && <p role="alert">{runActionError}</p>}
             </div>
           )}
-          {notice !== null && notice.kind === 'cancelled' && (
+          {notice !== null && notice.kind === 'cancelled' &&
+            (notice.runId === undefined ||
+              (!stoppedInHistory(notice.runId) && !cancellations.some((entry) => entry.runId === notice.runId))) && (
             <p className="chat-notice" role="status" data-testid="chat-cancelled">
               {t('stoppedNotice')}
             </p>
@@ -2197,8 +2280,6 @@ export function ChatView({
 
       <div className="composer-dock" ref={dockRef}>
         <div className="dock-col">
-          {/* Single activity indicator, pinned above the composer for the whole run. */}
-          {activityLine !== null && <div className="run-dock">{activityLine}</div>}
           {suggestions.length > 0 && (
             <div className="suggestions" role="group" aria-label={t('suggestionsLabel')} data-testid="suggestions">
               {suggestions.map((suggestion) => (
@@ -2346,28 +2427,35 @@ export function ChatView({
               </button>
             </div>
           )}
-          <PlanIndicator plans={plans} facts={facts} scrollRoot={scrollRef} compactPlanId={compactPlanId} onReveal={showPlan}
-            drawn={`${String(messageList.length)}:${stream?.runId ?? ''}:${plans.map((plan) => plan.lastRunId ?? '').join()}`} />
           <MessageQueue
             items={queuedMessages}
             canSend={(phase === 'idle' || phase === 'streaming') && unconfirmedRun === null && selected !== undefined && client !== null}
+            pendingId={queueInFlight}
+            attachments={(item) => <AttachmentPreviewChips client={client} attachments={item.attachments ?? []} />}
             onSend={(item) => {
               if (phase !== 'streaming') return void send(item);
+              const runId = runIdRef.current;
+              if (client === null || runId === null) return;
               prioritize(item.id);
               // The request waits for Pi's next safe point: the live run yields
-              // and the message follows; the queue stays visible until it is sent.
+              // and the message follows; the row says it is in flight while so.
               sendNowRequested.current = true;
-              yieldRun();
+              setQueueInFlight(item.id);
+              void client.request(RUN_YIELD_METHOD, { runId }).catch(() => {
+                sendNowRequested.current = false;
+                setQueueInFlight((current) => current === item.id ? null : current);
+              });
             }}
-            onEdit={(item) => {
+            // Editing happens inside the row: the draft of the composer is never touched.
+            onEdit={(item) => updateQueue(item.id, { text: item.text })}
+            onRemove={(item) => {
               // Nothing left waiting for the floor: the answer goes on.
               if (phase === 'streaming' && queuedMessages.length === 1) yieldRun(true);
-              dequeue(item.id);
-              setDraft((current) => (current === '' ? item.text : `${current}\n${item.text}`));
-              textareaRef.current?.focus();
-            }}
-            onRemove={(item) => {
-              if (phase === 'streaming' && queuedMessages.length === 1) yieldRun(true);
+              // What was staged with it goes with it: a deleted row leaves no
+              // pending attachment behind in the store.
+              for (const attachment of item.attachments ?? []) {
+                void client?.request(ATTACHMENTS_REMOVE_METHOD, { id: attachment.id }).catch(() => undefined);
+              }
               dequeue(item.id);
             }}
           />

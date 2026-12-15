@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { Mode } from '../routes';
 import { Icon, type IconName } from './icons';
 
 function UnavailablePill({ icon, label }: { icon: IconName; label: string }) {
@@ -22,29 +23,21 @@ export function RepositoryControls() {
   );
 }
 
-/** Work home context: project, agent and team, none selectable yet. */
-export function WorkControls() {
-  const { t } = useTranslation();
-  return (
-    <section className="work-controls" data-testid="work-controls" aria-label={t('work')}>
-      <UnavailablePill icon="projects" label="wsProject" />
-      <UnavailablePill icon="agents" label="wsAgent" />
-      <UnavailablePill icon="layers" label="wsTeam" />
-    </section>
-  );
-}
-
 export interface ConversationToolsProps {
-  readonly mode: 'work' | 'code';
+  readonly mode: Mode;
   readonly onOpenPanel?: ((target: 'ctx' | 'files' | 'browser') => void) | undefined;
   readonly onOpenTerminal?: (() => void) | undefined;
-  readonly onOpenTeam?: (() => void) | undefined;
   /** The repository of the conversation; without it, that there is none. */
   readonly repository?: ReactNode;
 }
 
-/** Mode-specific actions of an open conversation (prototype `convHead`). */
-export function ConversationTools({ mode, onOpenPanel, onOpenTerminal, onOpenTeam, repository }: ConversationToolsProps) {
+/** Actions of an open conversation (prototype `convHead`). The caller shows
+ * this strip only for Code sessions outside the embedded project view (E1
+ * fix): inside the project space it never renders, whatever session is open,
+ * and it never keys off the selected mode. Code adds the repository context
+ * and the panel actions; the team entry stays in the sidebar navigation
+ * (agents) for both modes. */
+export function ConversationTools({ mode, onOpenPanel, onOpenTerminal, repository }: ConversationToolsProps) {
   const { t } = useTranslation();
   const action = (label: string, icon: IconName, run: (() => void) | undefined, testId: string) => (
     <button type="button" className="ib" aria-label={t(label)} title={t(label)} data-testid={testId}
@@ -74,12 +67,6 @@ export function ConversationTools({ mode, onOpenPanel, onOpenTerminal, onOpenTea
           {action('v24_browserPreview', 'globe', onOpenPanel && (() => onOpenPanel('browser')), 'conv-open-browser')}
           {action('panelTabTerminal', 'terminal', onOpenTerminal, 'conv-open-terminal')}
         </>
-      )}
-      {mode === 'work' && (
-        <button type="button" className="btn ghost sm" data-testid="conv-open-team" disabled={onOpenTeam === undefined} onClick={onOpenTeam}>
-          <Icon name="agents" size="sm" />
-          {t('wsTeam')}
-        </button>
       )}
       {action('v24_contextAndMemory', 'gauge', onOpenPanel && (() => onOpenPanel('ctx')), 'conv-open-context')}
     </div>

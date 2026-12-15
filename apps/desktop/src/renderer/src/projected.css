@@ -1592,13 +1592,6 @@ button.art-it:disabled {
 }
 
 /* ---------- Modes: home context, conversation actions, panel bodies ---------- */
-.work-controls {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 6px;
-  margin-bottom: 12px;
-}
 .conv-tools {
   flex: none;
   display: flex;
@@ -2211,24 +2204,38 @@ button.li-row > .grow {
   color: var(--ink2);
 }
 
-/* V2.5 (E8): conversation rows with their menu, foldable sections and long messages. */
+/* V2.5 (E8): conversation rows with their menu, foldable sections and long messages.
+ * One continuous surface for the whole row (Claude Desktop parity): hover, focus
+ * and selection paint the row; the title button and the actions menu sit on top
+ * of it without backgrounds of their own; the menu button keeps its space with
+ * opacity only, so nothing shifts when it appears. */
 .cv-row {
   display: flex;
   align-items: center;
   gap: 2px;
+  border-radius: var(--r-sm);
+  transition: background var(--t-fast);
 }
 .cv-row .cv-item {
   flex: 1;
   min-width: 0;
+  background: transparent;
 }
-.cv-more {
+.cv-row .cv-more {
   opacity: 0;
   flex: none;
+  background: transparent;
 }
+.cv-row:hover,
+.cv-row:focus-within { background: var(--hover); }
 .cv-row:hover .cv-more,
-.cv-row:focus-within .cv-more {
-  opacity: 1;
-}
+.cv-row:focus-within .cv-more,
+.cv-row-act .cv-more { opacity: 1; }
+.cv-row.cv-row-act { background: var(--sel); }
+.cv-row.cv-row-act .cv-more { color: var(--ink); }
+.cv-row .cv-more:hover,
+.cv-row .cv-more:active { background: transparent; color: var(--ink); }
+.cv-row:active { background: var(--press); }
 @media (hover: none) {
   .cv-more {
     opacity: 1;
@@ -2367,6 +2374,49 @@ img.av {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+/* The row is a column (text above its attachments) beside the actions; a row
+   whose send is in flight says so instead of freezing the list silently. */
+.msg-queue .q-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.msg-queue .q-body .q-text {
+  flex: none;
+}
+
+.msg-queue .q-atts {
+  margin-top: 2px;
+}
+
+.msg-queue li.q-pending {
+  opacity: 0.6;
+}
+
+.msg-queue .q-edit {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.msg-queue .q-edit textarea {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--bg2);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  padding: 4px 6px;
+  resize: none;
 }
 
 /* V2.5 (E11): work plan. */
@@ -2685,7 +2735,7 @@ img.av {
   margin: 0 auto;
   padding: clamp(32px, 6vh, 72px) 0 32px;
 }
-.project-room-head, .project-rail-head,
+.project-conv-head, .project-rail-head,
 .project-folder-row, .project-setting-row {
   display: flex;
   align-items: center;
@@ -2759,10 +2809,14 @@ button.project-badge { cursor: pointer; }
   min-height: 0;
 }
 .project-room { display: flex; flex-direction: column; height: 100%; }
-.project-room-head { flex: none; padding: 5px 13px; min-height: 43px; border-bottom: 1px solid var(--line); }
-.project-room-head h1 { font-size: 14px; font-weight: 600; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-room-head .project-badge { width: 28px; height: 28px; }
-.project-workspace { position: relative; flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) var(--railw, 340px); }
+/* Twin headers (Claude Desktop structure): the conversation head and the rail
+ * head sit at the same height right below the window bar; the rail resizer line
+ * is the continuous vertical separator between the two columns. The end padding
+ * of both heads matches, so the panel toggle never shifts between states. */
+.project-conv-head { flex: none; padding: 5px 8px 5px 13px; min-height: 43px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.project-conv-head h1 { font-size: 14px; font-weight: 600; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-conv-head .project-badge { width: 28px; height: 28px; }
+.project-workspace { position: relative; flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) min(var(--railw, 340px), calc(100% - 246px)); }
 .project-workspace-full { grid-template-columns: minmax(0, 1fr); }
 .project-conversation { display: flex; flex-direction: column; }
 .project-conversation > .chat { flex: 1; min-height: 0; }
@@ -2775,7 +2829,33 @@ button.project-badge { cursor: pointer; }
 /* 1 px line matching the header's bottom edge (same token/contrast in both themes);
  * the .rz-v ::after keeps a comfortable invisible drag area. */
 .project-rail-resizer { position: absolute; inset-block: 0; inset-inline-start: 0; z-index: 4; width: 1px; background: color-mix(in srgb, var(--line) 75%, transparent); }
-.project-rail-head { gap: 3px; padding: 5px 8px; border-bottom: 1px solid var(--line); }
+.project-rail-head { gap: 3px; padding: 5px 8px; min-height: 43px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+/* Project twin headers (Claude Desktop parity): control glyphs at the window-bar
+ * scale (20 px) in 32 px targets. The rail tabs reproduce the Claude pill:
+ * 32 px tall, 13 px type, 18 px leading glyph, 8 px icon-text gap, 12 px inline
+ * padding and 10 px corners. The selected tab carries a thin outline over a
+ * subtle fill; the unselected one keeps the very same border transparent and
+ * the same box, so alternating never shifts or resizes either button. */
+.project-conv-head .ib,
+.project-rail-head .ib { width: 32px; height: 32px; }
+.project-conv-head .ib .ic,
+.project-rail-head .ib .ic { width: 20px; height: 20px; }
+.project-rail-head .btn.ghost {
+  height: 32px;
+  padding: 0 12px;
+  gap: 8px;
+  font-size: 13px;
+  border: 1px solid transparent;
+  border-radius: var(--r-md);
+  background: transparent;
+}
+.project-rail-head .btn.ghost .ic { width: 18px; height: 18px; }
+.project-rail-head .btn.ghost:hover:not([aria-pressed='true']) { background: var(--hover); }
+.project-rail-head .btn.ghost[aria-pressed='true'] {
+  border-color: var(--line);
+  background: var(--bg2);
+  color: var(--ink);
+}
 .project-rail-head [aria-pressed='true'], .project-preferences nav [aria-pressed='true'] { background: var(--bg2); color: var(--ink); }
 .project-rail-body { overflow: auto; padding: 10px; }
 .project-result-fold { margin-block: 15px; }
@@ -2813,8 +2893,9 @@ button.project-badge { cursor: pointer; }
 .project-thread-list button:hover, .project-thread-list button[aria-current] { background: var(--bg2); }
 .project-thread-list button span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-thread-list time { white-space: nowrap; }
-/* Single always-visible right-panel toggle, next to the settings gear.
-   Keep the .ib inline-grid base so place-items:center stays centred. */
+/* Right-panel toggle at the far right of the twin headers: in the rail head while
+   the panel is open, after the settings gear while it is closed. The icon never
+   changes orientation. Keep the .ib inline-grid base so place-items:center stays centred. */
 .project-head-panel { display: inline-grid; }
 /* V2.6: thread rail reorganised after Claude Desktop — grouped, collapsible sections. */
 .project-rail-threads { display: flex; flex-direction: column; gap: 4px; }

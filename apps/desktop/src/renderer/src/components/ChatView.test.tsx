@@ -118,6 +118,8 @@ interface FakeClientOptions {
   providers?: ProviderDTO[];
   models?: ProviderModel[];
   failMessages?: boolean;
+  /** Forces `chat.send` to fail: the queue must keep the whole unit. */
+  failSend?: boolean;
   unconfirmed?: { runId: string; stillRunning: boolean }[];
   interruptedRuns?: RunDTO[];
   toolCalls?: unknown[];
@@ -167,6 +169,9 @@ function fakeClient(options: FakeClientOptions = {}): FakeClient {
         case 'models.list':
           return { models: options.models ?? [model] };
         case 'chat.send':
+          if (options.failSend === true) {
+            throw new Error('provider offline');
+          }
           return { threadId: THREAD_ID, runId: RUN_ID, userMessageId: MSG_USER };
         case 'run.cancel':
           delete options.active;
@@ -349,13 +354,14 @@ describe('ChatView', () => {
     const create = vi.fn(async () => thread);
     render(
       <I18nextProvider i18n={i18n}>
-        <ChatView client={client} thread={null} draftMode="work" chatWidth="normal"
+        <ChatView client={client} thread={null} draftMode="chat" chatWidth="normal"
           modelRef={MODEL_REF} onModelRefChange={vi.fn()} onOpenSettings={vi.fn()}
           onCreateThread={create} interactive />
       </I18nextProvider>,
     );
     expect(screen.getByTestId('home')).toBeTruthy();
-    expect(screen.getByTestId('home-work-note')).toBeTruthy();
+    // E1: the Work home note is gone; Work features live in Chat and projects.
+    expect(screen.queryByTestId('home-work-note')).toBeNull();
     expect(create).not.toHaveBeenCalled();
     expect(client.requests.some(({ method }) => method === 'messages.list' || method === 'runs.list')).toBe(false);
 
@@ -501,7 +507,14 @@ describe('ChatView', () => {
     delta('reasoning', 'Segundo análisis', 15, 0, 'read-one');
     const block = streaming.querySelector('.rsn-group')!;
     expect(block.querySelector('button.live')).toBeTruthy();
-    expect(block.querySelector('.rsn-b')?.textContent).toMatch(/Primer análisis.*Leyó 1 archivo.*Segundo análisis/);
+    // The collapsed header describes the real operations (Claude Desktop parity), not a generic label.
+    const header = block.querySelector('button')!;
+    expect(header.textContent).toContain('Leyó 1 archivo');
+    expect(header.textContent).not.toContain('Razonamiento y herramientas');
+    expect(header.querySelector('[data-icon="bulb"]')).toBeNull();
+    // The nested group opens straight into its rows: no line repeats the header.
+    expect(block.querySelector('.rsn-b')?.querySelector('.tool-summary')).toBeNull();
+    expect(block.querySelector('.rsn-b')?.textContent).toMatch(/Primer análisis.*Segundo análisis/);
     delta('text', 'Mensaje intermedio', 0, 0, 'read-one');
     delta('reasoning', 'Análisis posterior', 31, 18, 'read-one');
     expect(streaming.querySelectorAll('.rsn')).toHaveLength(2);
@@ -961,6 +974,23 @@ describe('R1-UX.1 A.2 conversation recovery', () => {
     expect(screen.getByTestId('msg-' + MSG_USER).contains(marker)).toBe(true);
     expect(screen.queryByTestId('msg-' + MSG_ASSISTANT)).toBeNull();
   });
+
+  it('shows a single voluntary-stop notice when the history carries the stop', async () => {
+    const client = fakeClient({
+      messages: [
+        message({ id: MSG_USER, role: 'user', text: 'hola' }),
+        message({ id: MSG_ASSISTANT, role: 'assistant', text: 'parcial', status: 'cancelled', runId: RUN_ID }),
+      ],
+      cancellations: [{ runId: RUN_ID, triggerMessageId: MSG_USER }],
+    });
+    renderChat(client);
+    await loadChat();
+    // The cancelled message keeps its note; the duplicate record and the transient
+    // notice step aside so the conversation shows one «Generación detenida».
+    expect(screen.getByTestId(`stopped-${MSG_ASSISTANT}`)).toBeTruthy();
+    expect(screen.queryByTestId(`stopped-run-${RUN_ID}`)).toBeNull();
+    expect(screen.queryByTestId('chat-cancelled')).toBeNull();
+  });
 });
 
 describe('R1-UX1-B.3 V2.4 conversation surface', () => {
@@ -1039,10 +1069,13 @@ describe('R1-UX1-B.3 V2.4 conversation surface', () => {
     renderChat(client, { modelRef: MODEL_REF });
     await loadChat();
     await startStreaming(client);
-    // The activity line is pinned above the composer, not inside the answer being written.
-    expect(document.querySelector('.composer-dock .run-dock')?.textContent).toContain(
+    // The activity line closes the tail of the scrollable conversation, not the dock.
+    expect(document.querySelector('.chat-messages .run-dock')?.textContent).toContain(
       'Esperando la primera respuesta de Basalt…',
     );
+    // A single animated indicator: the waiting state shares the line and the clock.
+    expect(screen.getAllByTestId('run-status')).toHaveLength(1);
+    expect(document.querySelectorAll('.gen-live')).toHaveLength(1);
   });
 
   it('toggles the reasoning fold of a persisted message', async () => {
@@ -1199,6 +1232,8 @@ describe('ChatView — agent, project and context (R2)', () => {
     await screen.findByTestId('cmp-input');
     client.emit('compaction.state', { threadId: THREAD_ID, status: 'started' });
     expect(screen.getByTestId('chat-compacting')).toBeTruthy();
+    // The notice and its cancel button travel with the conversation, not under the composer.
+    expect(screen.getByTestId('chat-compacting').closest('[data-testid="chat-scroll"]')).toBeTruthy();
     client.emit('compaction.state', { threadId: THREAD_ID, status: 'finished' });
     expect(screen.queryByTestId('chat-compacting')).toBeNull();
   });
@@ -1307,7 +1342,7 @@ describe('ChatView — run status and recoverable stops (R3.1 E3)', () => {
     const snapshot: { unconfirmed: { runId: string; stillRunning: boolean }[] } = { unconfirmed: [] };
     const client = fakeClient(snapshot);
     await streaming(client);
-    expect(screen.getByTestId('run-status').textContent).toContain('Pensando');
+    expect(screen.getByTestId('run-status').textContent).toContain('Esperando la primera respuesta de Basalt');
     client.emit('run.state', { ...at, status: 'streaming', cancelling: true });
     expect(screen.getByTestId('run-status').textContent).toContain('Cancelando');
     snapshot.unconfirmed = [{ runId: RUN_ID, stillRunning: true }];
@@ -1538,6 +1573,79 @@ describe('ChatView: message queue (V2.5 E11)', () => {
     expect(screen.getByTestId('message-queue').textContent).toContain('después');
     expect(sent(client)).toBe(1);
   });
+
+  /** Stages one image in the composer of the current render. */
+  async function stageImage(): Promise<void> {
+    const input = screen.getByTestId('cmp-input');
+    const file = new File([new Uint8Array([1, 2, 3])], 'captura.png', { type: 'image/png' });
+    // jsdom's File does not implement arrayBuffer, so the test stubs it.
+    const bytes = new Uint8Array([1, 2, 3]);
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes.buffer });
+    fireEvent.paste(input, { clipboardData: { files: [file], types: ['Files'] } });
+    await waitFor(() => expect(screen.getByTestId('cmp-atts')).toBeTruthy());
+  }
+
+  async function queueWithImage(client: FakeClient): Promise<void> {
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    await startStreaming(client);
+    await stageImage();
+    const input = screen.getByTestId('cmp-input');
+    fireEvent.change(input, { target: { value: 'revisa la captura' } });
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+    await waitFor(() => expect(screen.getByTestId('message-queue')).toBeTruthy());
+  }
+
+  it('moves the staged attachments with the queued text and sends the unit', async () => {
+    const client = fakeClient({ staged: [{ ...imageAttachment, messageId: null, name: 'captura.png', sizeBytes: 3 }] });
+    await queueWithImage(client);
+    // Text and attachments are one inseparable unit: they leave the composer together.
+    await waitFor(() => expect(screen.queryByTestId('cmp-atts')).toBeNull());
+    expect(screen.getByTestId('queue-atts').textContent).toContain('captura.png');
+    finish(client, 'completed');
+    await waitFor(() => expect(sent(client)).toBe(2));
+    const second = client.requests.filter((entry) => entry.method === 'chat.send')[1]!.params as {
+      text: string;
+      attachmentIds?: string[];
+    };
+    expect(second.text).toBe('revisa la captura');
+    expect(second.attachmentIds).toEqual([ATT_ID]);
+    expect(screen.queryByTestId('message-queue')).toBeNull();
+  });
+
+  it('keeps the whole unit recoverable when the send fails', async () => {
+    const client = fakeClient({
+      staged: [{ ...imageAttachment, messageId: null, name: 'captura.png', sizeBytes: 3 }],
+      failSend: true,
+    });
+    await queueWithImage(client);
+    finish(client, 'cancelled');
+    await waitFor(() => expect(screen.queryByTestId('chat-streaming')).toBeNull());
+    fireEvent.click(screen.getByTestId('queue-send'));
+    await waitFor(() => expect(sent(client)).toBe(2));
+    // The failure leaves the recoverable message: text and attachments together.
+    expect(screen.getByTestId('message-queue').textContent).toContain('revisa la captura');
+    expect(screen.getByTestId('queue-atts').textContent).toContain('captura.png');
+    expect(screen.queryByTestId('cmp-atts')).toBeNull();
+  });
+
+  it('edits and removes a queued row without touching the composer draft', async () => {
+    const client = fakeClient({ staged: [{ ...imageAttachment, messageId: null, name: 'captura.png', sizeBytes: 3 }] });
+    await queueWithImage(client);
+    // The draft of the composer keeps what was written after queuing.
+    const input = screen.getByTestId('cmp-input');
+    fireEvent.change(input, { target: { value: 'borrador nuevo' } });
+    fireEvent.click(screen.getByTestId('queue-edit'));
+    fireEvent.change(screen.getByTestId('queue-editor'), { target: { value: 'texto editado' } });
+    fireEvent.click(screen.getByTestId('queue-edit-save'));
+    expect(screen.getByTestId('message-queue').textContent).toContain('texto editado');
+    expect((screen.getByTestId('cmp-input') as HTMLTextAreaElement).value).toBe('borrador nuevo');
+    fireEvent.click(screen.getByTestId('queue-remove'));
+    await waitFor(() => expect(screen.queryByTestId('message-queue')).toBeNull());
+    // What was staged with the row goes with it; the draft stays as it is.
+    expect(client.requests.some((entry) => entry.method === 'attachments.remove')).toBe(true);
+    expect((screen.getByTestId('cmp-input') as HTMLTextAreaElement).value).toBe('borrador nuevo');
+  });
 });
 
 describe('ChatView: composer states (Claude Code Desktop parity)', () => {
@@ -1556,7 +1664,7 @@ describe('ChatView: composer states (Claude Code Desktop parity)', () => {
     const create = vi.fn(async () => thread);
     render(
       <I18nextProvider i18n={i18n}>
-        <ChatView client={client} thread={null} draftMode="work" chatWidth="normal"
+        <ChatView client={client} thread={null} draftMode="chat" chatWidth="normal"
           modelRef={MODEL_REF} onModelRefChange={vi.fn()} onOpenSettings={vi.fn()}
           onCreateThread={create} interactive />
       </I18nextProvider>,
@@ -1638,7 +1746,7 @@ describe('ChatView: composer states (Claude Code Desktop parity)', () => {
     const create = vi.fn(async () => thread);
     render(
       <I18nextProvider i18n={i18n}>
-        <ChatView client={client} thread={null} draftMode="work" chatWidth="normal"
+        <ChatView client={client} thread={null} draftMode="chat" chatWidth="normal"
           modelRef={MODEL_REF} onModelRefChange={vi.fn()} onOpenSettings={vi.fn()}
           onCreateThread={create} interactive />
       </I18nextProvider>,
@@ -1932,5 +2040,47 @@ describe('where the work plan is drawn', () => {
     expect(tail.querySelector('.plan-head')!.getAttribute('aria-expanded')).toBe('true');
     expect(screen.queryByTestId('plan-ended')).toBeNull();
     globalThis.localStorage.clear();
+  });
+});
+
+describe('the embedded project view stays identical across Chat and Code (E1 fix)', () => {
+  const codeThread: ThreadSummary = { ...thread, id: OTHER_THREAD_ID, title: 'Sesión de código', mode: 'code' };
+
+  async function projectView(draftMode: 'chat' | 'code', current: ThreadSummary | null, embedded = true) {
+    cleanup();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ChatView client={fakeClient({ messages: [] })} thread={current} draftMode={draftMode} chatWidth="normal"
+          modelRef={null} onModelRefChange={vi.fn()} onOpenSettings={vi.fn()} interactive
+          embeddedProject={embedded} />
+      </I18nextProvider>,
+    );
+    await loadChat();
+    return {
+      controls: screen.queryByTestId('code-conversation-controls') !== null,
+      placeholder: (screen.getByTestId('cmp-input') as HTMLTextAreaElement).placeholder,
+    };
+  }
+
+  it('keeps the coding controls out of the embedded project view and in Code conversations outside it', async () => {
+    // Inside the project space the strip never renders, whatever the session.
+    const codeInChat = await projectView('chat', codeThread);
+    const codeInCode = await projectView('code', codeThread);
+    expect(codeInChat).toEqual(codeInCode);
+    expect(codeInChat.controls).toBe(false);
+    expect(codeInChat.placeholder).toBe('Pide un cambio, una revisión o una prueba en el repositorio');
+    // The general project view (a new conversation inside the project) keeps
+    // the general composer text in both modes.
+    const generalInChat = await projectView('chat', null);
+    const generalInCode = await projectView('code', null);
+    expect(generalInChat).toEqual(generalInCode);
+    expect(generalInChat.controls).toBe(false);
+    expect(generalInChat.placeholder).toBe('Escribe un mensaje…');
+    // Outside the project space a Code session keeps its controls and text.
+    const outsideCode = await projectView('code', codeThread, false);
+    expect(outsideCode.controls).toBe(true);
+    expect(outsideCode.placeholder).toBe('Pide un cambio, una revisión o una prueba en el repositorio');
+    // A chat conversation outside grows no coding controls.
+    expect(await projectView('code', thread, false)).toEqual({ controls: false, placeholder: 'Escribe un mensaje…' });
   });
 });

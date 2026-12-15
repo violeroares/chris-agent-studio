@@ -32,6 +32,23 @@ describe('message queue', () => {
     expect(Object.keys(window.localStorage).sort()).toEqual(['cas.other', 'cas.queue.a']);
   });
 
+  it('keeps the attachments of a row as part of the unit and edits it in place', () => {
+    const queue = renderHook(() => useMessageQueue('a'));
+    const travel = [{ id: 'att_1', name: 'captura.png', sizeBytes: 3, mimeType: 'image/png' }];
+    act(() => void queue.result.current.add('uno', null, travel));
+    expect(queue.result.current.items[0]!.attachments).toEqual(travel);
+    act(() => queue.result.current.update(queue.result.current.items[0]!.id, { text: 'uno editado' }));
+    expect(queue.result.current.items[0]!.text).toBe('uno editado');
+    expect(queue.result.current.items[0]!.attachments).toEqual(travel);
+    // A damaged attachment list is dropped, never guessed.
+    window.localStorage.setItem(
+      'cas.queue.a',
+      JSON.stringify([{ id: 'x', text: 't', projectId: null, attachments: [{ id: 'att_1', name: 7 }] }]),
+    );
+    const again = renderHook(() => useMessageQueue('a'));
+    expect(again.result.current.items[0]!.attachments).toEqual([]);
+  });
+
   it('refuses past its limit and ignores a damaged store', () => {
     window.localStorage.setItem('cas.queue.a', 'no es json');
     const queue = renderHook(() => useMessageQueue('a'));

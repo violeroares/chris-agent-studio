@@ -44,7 +44,7 @@ export function ConversationList({ client, threads, activeThreadId, liveThreadId
   const archived = all.filter((thread) => thread.archived === true);
 
   const row = (thread: ThreadSummary) => (
-    <div className="cv-row" key={thread.id}>
+    <div className={`cv-row${thread.id === activeThreadId ? ' cv-row-act' : ''}`} key={thread.id}>
       <button
         type="button"
         className={`cv-item${thread.id === activeThreadId ? ' act' : ''}`}

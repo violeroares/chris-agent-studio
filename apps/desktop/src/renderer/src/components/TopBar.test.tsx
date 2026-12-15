@@ -4,6 +4,7 @@ import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { i18n, initI18n } from '@cas/ui';
 import type { SidebarState } from '../sidebarState';
+import type { Mode } from '../routes';
 import { TopBar, type ConversationHeader } from './TopBar';
 
 const CONVERSATION_DEFAULTS: ConversationHeader = {
@@ -14,9 +15,9 @@ const CONVERSATION_DEFAULTS: ConversationHeader = {
 
 function renderTopBar(
   overrides: {
-    mode?: 'chat' | 'work' | 'code';
+    mode?: Mode;
     sidebarState?: SidebarState;
-    onModeChange?: (mode: 'chat' | 'work' | 'code') => void;
+    onModeChange?: (mode: Mode) => void;
     onToggleSidebar?: () => void;
     context?: ReactNode;
     canBack?: boolean;
@@ -30,6 +31,7 @@ function renderTopBar(
     contextPanelAtEdge?: boolean;
     onToggleBottomPanel?: () => void;
     onToggleContextPanel?: () => void;
+    projectRoom?: boolean | undefined;
   } = {},
 ) {
   const onModeChange = overrides.onModeChange ?? vi.fn();
@@ -61,6 +63,7 @@ function renderTopBar(
         contextPanelAtEdge={overrides.contextPanelAtEdge ?? overrides.contextPanelOpen ?? false}
         onToggleBottomPanel={onToggleBottomPanel}
         onToggleContextPanel={onToggleContextPanel}
+        projectRoom={overrides.projectRoom ?? false}
       />
     </I18nextProvider>,
   );
@@ -123,12 +126,14 @@ describe('TopBar (screen header)', () => {
   });
 
   it('presses only the active mode and reports changes in the compact selector', () => {
-    const { onModeChange } = renderTopBar({ mode: 'work', sidebarState: 'hidden' });
-    expect(screen.getByTestId('mode-work').getAttribute('aria-pressed')).toBe('true');
+    const { onModeChange } = renderTopBar({ mode: 'code', sidebarState: 'hidden' });
+    expect(screen.getByTestId('mode-code').getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByTestId('mode-chat').getAttribute('aria-pressed')).toBe('false');
-    expect(screen.getByTestId('mode-code').getAttribute('aria-label')).toBe('Code');
-    fireEvent.click(screen.getByTestId('mode-code'));
-    expect(onModeChange).toHaveBeenCalledWith('code');
+    // E1: Work is no longer a mode entry of the selector.
+    expect(screen.queryByTestId('mode-work')).toBeNull();
+    expect(screen.getByTestId('mode-chat').getAttribute('aria-label')).toBe('Chat');
+    fireEvent.click(screen.getByTestId('mode-chat'));
+    expect(onModeChange).toHaveBeenCalledWith('chat');
   });
 
   it('toggles the sidebar from the top bar fold control', () => {
@@ -223,9 +228,10 @@ describe('TopBar (adaptive conversation header)', () => {
     expect(compact.getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByTestId('menu-item-mode-chat').getAttribute('role')).toBe('menuitemradio');
     expect(screen.getByTestId('menu-item-mode-chat').getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByTestId('menu-item-mode-work').textContent).toContain('Ctrl+2');
-    fireEvent.click(screen.getByTestId('menu-item-mode-work'));
-    expect(onModeChange).toHaveBeenCalledWith('work');
+    // E1: Code is the second mode and takes the Ctrl+2 shortcut.
+    expect(screen.getByTestId('menu-item-mode-code').textContent).toContain('Ctrl+2');
+    fireEvent.click(screen.getByTestId('menu-item-mode-code'));
+    expect(onModeChange).toHaveBeenCalledWith('code');
   });
 
   it('opens the title menu with the real conversation actions', () => {
@@ -328,6 +334,16 @@ describe('TopBar (panel toggles)', () => {
 
   it('keeps the toggles in the conversation header too', () => {
     renderTopBar({ conversation: {} });
+    expect(screen.getByTestId('bp-toggle')).toBeTruthy();
+    expect(screen.getByTestId('rp-toggle')).toBeTruthy();
+  });
+
+  it('hides the global panel toggles inside a project room and returns them outside', () => {
+    const { unmount } = renderTopBar({ projectRoom: true, conversation: {} });
+    expect(screen.queryByTestId('bp-toggle')).toBeNull();
+    expect(screen.queryByTestId('rp-toggle')).toBeNull();
+    unmount();
+    renderTopBar({ projectRoom: false, conversation: {} });
     expect(screen.getByTestId('bp-toggle')).toBeTruthy();
     expect(screen.getByTestId('rp-toggle')).toBeTruthy();
   });

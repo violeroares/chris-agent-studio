@@ -176,6 +176,7 @@ import {
   ATTACHMENTS_PICK_METHOD,
   ATTACHMENTS_CONFIRM_METHOD,
   ATTACHMENTS_REMOVE_METHOD,
+  ATTACHMENTS_RECOVER_QUEUE_METHOD,
   ATTACHMENTS_READ_METHOD,
   ATTACHMENTS_LIST_BY_MESSAGE_METHOD,
   ATTACHMENTS_IMAGE_METHOD,
@@ -183,6 +184,7 @@ import {
   attachmentsPickParamsSchema,
   attachmentsConfirmParamsSchema,
   attachmentsRemoveParamsSchema,
+  attachmentsRecoverQueueParamsSchema,
   attachmentsReadParamsSchema,
   attachmentsListByMessageParamsSchema,
   attachmentsImageDataParamsSchema,
@@ -253,6 +255,7 @@ export {
   ATTACHMENTS_PICK_METHOD,
   ATTACHMENTS_CONFIRM_METHOD,
   ATTACHMENTS_REMOVE_METHOD,
+  ATTACHMENTS_RECOVER_QUEUE_METHOD,
   ATTACHMENTS_READ_METHOD,
   ATTACHMENTS_LIST_BY_MESSAGE_METHOD,
   ATTACHMENTS_IMAGE_METHOD,
@@ -348,6 +351,12 @@ export const sidebarCollapsedSchema = z.boolean();
 export const settingsValueSchemas = {
   theme: z.enum(['light', 'dark', 'auto']),
   lang: z.enum(['es', 'en', 'auto']),
+  /**
+   * The selected mode. Since CAS 0.0.15 there are two modes (chat, code);
+   * 'work' is kept as a LEGACY value so a preference persisted by earlier
+   * versions still parses — the renderer classifies it into Chat — while new
+   * writes only ever use 'chat' or 'code'. See threads.ts THREAD_MODES.
+   */
   mode: z.enum(['chat', 'work', 'code']),
   uiFont: uiFontSchema,
   responseFont: uiFontSchema,
@@ -575,6 +584,7 @@ export const METHOD_PARAMS_SCHEMAS = {
   [ATTACHMENTS_PICK_METHOD]: attachmentsPickParamsSchema,
   [ATTACHMENTS_CONFIRM_METHOD]: attachmentsConfirmParamsSchema,
   [ATTACHMENTS_REMOVE_METHOD]: attachmentsRemoveParamsSchema,
+  [ATTACHMENTS_RECOVER_QUEUE_METHOD]: attachmentsRecoverQueueParamsSchema,
   [ATTACHMENTS_READ_METHOD]: attachmentsReadParamsSchema,
   [ATTACHMENTS_LIST_BY_MESSAGE_METHOD]: attachmentsListByMessageParamsSchema,
   [ATTACHMENTS_IMAGE_METHOD]: attachmentsImageDataParamsSchema,

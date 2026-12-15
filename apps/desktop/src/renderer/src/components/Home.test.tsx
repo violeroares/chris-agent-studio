@@ -5,7 +5,7 @@ import { i18n, initI18n } from '@cas/ui';
 import { Home } from './Home';
 
 function renderHome(
-  mode: 'chat' | 'work' | 'code',
+  mode: 'chat' | 'code',
   extra: {
     noUsableModels?: boolean;
     onOpenProviders?: () => void;
@@ -59,8 +59,9 @@ describe('Home', () => {
   });
 
   it('shows the subtitle of the active mode and the tagline', () => {
-    renderHome('work');
-    expect(screen.getByText('¿Qué trabajo dejamos en marcha?')).toBeTruthy();
+    // E1: two modes only — Chat (general conversations) and Code.
+    renderHome('chat');
+    expect(screen.getByText('¿En qué pensamos hoy?')).toBeTruthy();
     expect(screen.getByText('Your agents. Your workspace. Your rules.')).toBeTruthy();
 
     cleanup();
@@ -74,21 +75,6 @@ describe('Home', () => {
     expect(logo?.getAttribute('d')).toBe('M88 29 C66 9 27 24 23 57 C18 91 54 111 85 92');
   });
 
-  it('shows the honest agents note only in Work mode', () => {
-    renderHome('work');
-    expect(screen.getByTestId('home-work-note').textContent).toContain(
-      'Los agentes y los equipos llegan en una etapa posterior.',
-    );
-
-    cleanup();
-    renderHome('chat');
-    expect(screen.queryByTestId('home-work-note')).toBeNull();
-
-    cleanup();
-    renderHome('code');
-    expect(screen.queryByTestId('home-work-note')).toBeNull();
-  });
-
   it('shows the honest repository pill only in Code mode', () => {
     renderHome('code');
     const row = screen.getByTestId('home-code-repos');
@@ -97,10 +83,6 @@ describe('Home', () => {
 
     cleanup();
     renderHome('chat');
-    expect(screen.queryByTestId('home-code-repos')).toBeNull();
-
-    cleanup();
-    renderHome('work');
     expect(screen.queryByTestId('home-code-repos')).toBeNull();
   });
 
@@ -167,18 +149,19 @@ describe('Home', () => {
     expect(onSuggest).toHaveBeenCalledWith('Crear pruebas');
   });
 
-  it('leaves the Work and Code suggestions and their disabled state untouched', () => {
+  it('leaves the Code suggestions and their disabled state untouched', () => {
     const onSuggest = vi.fn();
-    renderHome('work', { onSuggest, agentRole: 'Desarrollador' });
-    const workButtons = [...screen.getByTestId('home-suggestions').querySelectorAll('button')];
-    expect(workButtons.map((button) => button.textContent)).toEqual([
-      'Investigar un tema con fuentes',
-      'Crear un informe con artefacto',
-      'Analizar una planilla',
-      'Automatizar una tarea semanal',
+    renderHome('code', { onSuggest, agentRole: 'Desarrollador' });
+    const codeButtons = [...screen.getByTestId('home-suggestions').querySelectorAll('button')];
+    expect(codeButtons.map((button) => button.textContent)).toEqual([
+      'Revisar cambios pendientes',
+      'Escribir pruebas para un módulo',
+      'Encontrar la causa de un error',
+      'Levantar servidores de desarrollo',
     ]);
-    expect(workButtons.every((button) => button.hasAttribute('disabled'))).toBe(true);
-    fireEvent.click(workButtons[0]!);
+    // Code suggestions stay honest placeholders until the sessions land.
+    expect(codeButtons.every((button) => button.hasAttribute('disabled'))).toBe(true);
+    fireEvent.click(codeButtons[0]!);
     expect(onSuggest).not.toHaveBeenCalled();
   });
 });

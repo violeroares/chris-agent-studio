@@ -447,23 +447,23 @@ export type ProjectChatRenderer = (props: {
 }) => ReactNode;
 
 /* Right-rail width: persisted per workspace so a resize survives close/reopen and restarts.
- * Clamped so the conversation column is never squeezed below a usable width. */
+ * The rail may grow far past the conversation (Claude Desktop parity); the conversation
+ * column keeps a usable minimum width. */
 const RAIL_MIN_W = 246;
 const RAIL_DEFAULT_W = 340;
-const RAIL_MAX_W = 480;
 const RAIL_STORAGE_KEY = 'cas.project.railWidth';
 
 function readRailWidth(): number {
   try {
     const value = Number(globalThis.localStorage?.getItem(RAIL_STORAGE_KEY));
-    return Number.isFinite(value) && value >= RAIL_MIN_W ? Math.min(value, RAIL_MAX_W) : RAIL_DEFAULT_W;
+    return Number.isFinite(value) && value >= RAIL_MIN_W ? value : RAIL_DEFAULT_W;
   } catch {
     return RAIL_DEFAULT_W;
   }
 }
 
 function clampRailW(width: number, available: number): number {
-  const max = Math.min(RAIL_MAX_W, Math.max(RAIL_MIN_W, Math.round(available * 0.5)));
+  const max = Math.max(RAIL_MIN_W, available - RAIL_MIN_W);
   return Math.min(Math.max(width, RAIL_MIN_W), max);
 }
 
@@ -483,6 +483,9 @@ function ProjectWorkspace({
   renderProjectChat,
   onEdit,
   onMemory,
+  headBadge,
+  headMenu,
+  onTogglePanel,
   modelRef,
   openUsageNonce,
   openPanelNonce,
@@ -494,6 +497,11 @@ function ProjectWorkspace({
   renderProjectChat?: ProjectChatRenderer | undefined;
   onEdit: () => void;
   onMemory: () => void;
+  /** Project badge and context menu of the conversation header. */
+  headBadge: ReactNode;
+  headMenu: ReactNode;
+  /** Presses the project panel visibility control wherever it sits. */
+  onTogglePanel: () => void;
   modelRef: ModelRef | null;
   openUsageNonce?: number | undefined;
   openPanelNonce?: number | undefined;
@@ -650,6 +658,36 @@ function ProjectWorkspace({
       style={{ '--railw': `${railW}px` } as CSSProperties}
     >
       <section className="project-conversation" aria-label={t('conversations')}>
+        {/* The conversation header owns the conversation column (Claude Desktop
+         * structure): project icon, name, menu and settings. The panel visibility
+         * control lives in the rail head while the panel is open and sits here,
+         * next to the gear, while it is hidden, so every width stays reachable. */}
+        <div className="project-conv-head">
+          {headBadge}
+          <h1>{project.name}</h1>
+          {headMenu}
+          <span className="grow" />
+          <button
+            type="button"
+            className="ib sm"
+            aria-label={t('r2_editProject')}
+            title={t('projectSettings')}
+            onClick={onEdit}
+          >
+            <Icon name="gear" size="sm" />
+          </button>
+          {rightPanel === null && (
+            <button
+              type="button"
+              className="ib sm project-head-panel"
+              aria-label={t('contextPanel')}
+              title={t('contextPanel')}
+              onClick={onTogglePanel}
+            >
+              <Icon name="panelR" size="sm" />
+            </button>
+          )}
+        </div>
         {renderProjectChat ? (
           (threads.data !== undefined || selection !== null) &&
           renderProjectChat({
@@ -687,6 +725,15 @@ function ProjectWorkspace({
                   <Icon name="chevL" size="sm" />
                 </button>
                 <span className="lbl-s grow">{t('contextTitle')}</span>
+                <button
+                  type="button"
+                  className="ib sm project-head-panel"
+                  aria-label={t('contextPanel')}
+                  title={t('contextPanel')}
+                  onClick={onTogglePanel}
+                >
+                  <Icon name="panelR" size="sm" />
+                </button>
               </div>
               <div className="project-rail-body">
                 <ContextBody
@@ -732,6 +779,16 @@ function ProjectWorkspace({
                   }}
                 >
                   <Icon name="plus" size="sm" />
+                </button>
+                <span className="grow" />
+                <button
+                  type="button"
+                  className="ib sm project-head-panel"
+                  aria-label={t('contextPanel')}
+                  title={t('contextPanel')}
+                  onClick={onTogglePanel}
+                >
+                  <Icon name="panelR" size="sm" />
                 </button>
               </div>
               {railTab === 'threads' ? (
@@ -1359,30 +1416,6 @@ export function ProjectsPage({
     <>
       {open && client ? (
         <div className="project-room" data-testid="project-detail">
-          <div className="project-room-head">
-            {badge(open)}
-            <h1>{open.name}</h1>
-            {more(open)}
-            <span className="grow" />
-            <button
-              type="button"
-              className="ib sm"
-              aria-label={t('r2_editProject')}
-              title={t('projectSettings')}
-              onClick={() => setDialog({ kind: 'edit', id: open.id })}
-            >
-              <Icon name="gear" size="sm" />
-            </button>
-            <button
-              type="button"
-              className="ib sm project-head-panel"
-              aria-label={t('contextPanel')}
-              title={t('contextPanel')}
-              onClick={() => setPanelNonce((current) => current + 1)}
-            >
-              <Icon name="panelR" size="sm" />
-            </button>
-          </div>
           {alert && (
             <p className="note err" role="alert">
               {alert}
@@ -1398,6 +1431,9 @@ export function ProjectsPage({
             modelRef={modelRef ?? open.defaultModelRef}
             onEdit={() => setDialog({ kind: 'edit', id: open.id })}
             onMemory={() => navigate('memory')}
+            headBadge={badge(open)}
+            headMenu={more(open)}
+            onTogglePanel={() => setPanelNonce((current) => current + 1)}
             openUsageNonce={openUsageNonce}
             openPanelNonce={panelNonce}
           />

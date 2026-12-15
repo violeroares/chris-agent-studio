@@ -23,7 +23,8 @@ const TEXT = Buffer.from('MARK-IN-DOCUMENT').toString('base64');
 async function app(capabilities: ('vision' | 'streaming')[]) {
   const driver = await createSqlDriver({ path: ':memory:' });
   migrate(driver);
-  const attachments = createAttachmentService({ driver, blobsDir: tempDir() });
+  const blobsDir = tempDir();
+  const attachments = createAttachmentService({ driver, blobsDir });
   const requests: ModelRequest[] = [];
   // Inference runs through the Pi engine: the scripted runtime drives a
   // provider stream that records every CAS ModelRequest, as the old engine's
@@ -74,12 +75,31 @@ async function app(capabilities: ('vision' | 'streaming')[]) {
     }
     throw new Error('the run did not settle');
   };
-  return { stage, send };
+  return {
+    stage,
+    send,
+    recoverQueue: async (ids: string[]) => {
+      const restarted = createAttachmentService({ driver, blobsDir });
+      await restarted.handlers['attachments.recoverQueue']!({ ids });
+    },
+    record: attachments.record,
+  };
 }
 
 const userMessages = (request: ModelRequest): ModelMessage[] => request.messages.filter((message) => message.role === 'user');
 
 describe('attachments across a conversation', () => {
+  it('recovers queued attachments across Core Host startup and discards abandoned drafts', async () => {
+    const t = await app(['vision', 'streaming']);
+    const queued = await t.stage('notes.txt', TEXT);
+    const abandoned = await t.stage('draft.png', PNG);
+    await t.recoverQueue([queued]);
+    expect(t.record(abandoned)?.status).toBe('deleted');
+    const request = await t.send('queued text', [queued]);
+    expect(JSON.stringify(userMessages(request))).toContain('queued text');
+    expect(JSON.stringify(userMessages(request))).toContain('MARK-IN-DOCUMENT');
+    expect(t.record(queued)?.status).toBe('ready');
+  });
   it('sends them, and later requests carry the same message byte for byte, once', async () => {
     const t = await app(['vision', 'streaming']);
     const ids = [await t.stage('notes.txt', TEXT), await t.stage('shot.png', PNG)];

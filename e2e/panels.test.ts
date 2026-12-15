@@ -125,7 +125,8 @@ test('panel shortcuts stay inert while the search modal is open', async () => {
 });
 
 test('the Code mode home shows the honest repository pill and the context panel switches to code tabs', async () => {
-  await page.keyboard.press('Control+3');
+  // E1: Code is the second mode (Ctrl+2); Work is no longer a mode.
+  await page.keyboard.press('Control+2');
   await expect(page.getByTestId('home-code-repos')).toBeVisible();
   await expect(page.getByTestId('home-code-repos')).toContainText('Sin repositorio conectado');
   await expect(page.getByTestId('home-code-repos').getByRole('button').first()).toBeDisabled();
@@ -182,7 +183,7 @@ test('B-36 auto-hides the integrated panel and keeps the draft and desired width
   await expect(panel).toBeHidden();
 });
 
-for (const mode of [{ key: '2', name: 'work' }, { key: '3', name: 'code' }]) {
+for (const mode of [{ key: '1', name: 'chat' }, { key: '2', name: 'code' }]) {
   test('B-36 offers a full work area in ' + mode.name, async () => {
     await resize({ width: 1366, height: 800 });
     await page.keyboard.press('Control+' + mode.key);

@@ -85,7 +85,7 @@ test('the V2.2 shell renders and the bridge reaches ready', async () => {
 });
 
 test('core host answers app.info through the full bridge', async () => {
-  await expect(page.getByTestId('status')).toContainText('Chris Agent Studio v0.0.14');
+  await expect(page.getByTestId('status')).toContainText('Chris Agent Studio v0.0.15');
   await expect(page.getByTestId('status')).toContainText('protocol 1');
 });
 
@@ -133,8 +133,9 @@ test('the R0-UX shell keeps the mode selector in the sidebar with a header fallb
   await expect(page.getByTestId('sb-toggle')).toBeVisible();
 
   // Switching mode from the header persists through the core host.
-  await page.getByTestId('mode-work').click();
-  expect(await callViaBridge('settings.get', { key: 'mode' })).toEqual({ key: 'mode', value: 'work' });
+  // E1: the two modes are Chat and Code; Ctrl+2/segmented button switch to Code.
+  await page.getByTestId('mode-code').click();
+  expect(await callViaBridge('settings.get', { key: 'mode' })).toEqual({ key: 'mode', value: 'code' });
 
   // Restore the shell for a tidy profile.
   await page.getByTestId('sb-toggle').click();
@@ -204,7 +205,7 @@ test('R0-UX.2 appearance and sidebar preferences persist through the core host a
   await expect(page.getByTestId('settings-modal')).toHaveCount(0);
 });
 
-test('R0-UX.3: the settings modal opens from Chat, Work and Code, preserves the screen and restores focus', async () => {
+test('R0-UX.3: the settings modal opens from Chat and Code, preserves the screen and restores focus', async () => {
   await waitForReady();
 
   // Chat (welcome): the home screen stays underneath, untouched.
@@ -220,21 +221,16 @@ test('R0-UX.3: the settings modal opens from Chat, Work and Code, preserves the 
     .poll(() => page.evaluate(() => document.activeElement?.getAttribute('data-testid')))
     .toBe('nav-settings');
 
-  // Work: the mode and its welcome subtitle survive the modal round-trip.
-  await page.getByTestId('mode-work').click();
-  await expect(page.getByTestId('home')).toContainText('¿Qué trabajo dejamos en marcha?');
-  await page.getByTestId('nav-settings').click();
-  await expect(page.getByTestId('settings-modal')).toBeVisible();
-  await expect(page.getByTestId('home')).toContainText('¿Qué trabajo dejamos en marcha?');
-  await page.getByTestId('settings-close').click();
-  await expect(page.getByTestId('settings-modal')).toHaveCount(0);
-  await expect(page.getByTestId('home')).toContainText('¿Qué trabajo dejamos en marcha?');
+  // E1: Work is no longer a mode entry; the selector offers Chat and Code only.
+  await expect(page.getByTestId('mode-work')).toHaveCount(0);
 
-  // Code: same behavior.
+  // Code: the mode and its welcome subtitle survive the modal round-trip.
   await page.getByTestId('mode-code').click();
+  await expect(page.getByTestId('home')).toContainText('¿Qué construimos hoy?');
   await page.getByTestId('nav-settings').click();
   await expect(page.getByTestId('settings-modal')).toBeVisible();
-  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('home')).toContainText('¿Qué construimos hoy?');
+  await page.getByTestId('settings-close').click();
   await expect(page.getByTestId('settings-modal')).toHaveCount(0);
   await expect(page.getByTestId('home')).toContainText('¿Qué construimos hoy?');
 

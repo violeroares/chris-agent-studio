@@ -107,6 +107,7 @@ export const attachmentsConfirmResultSchema = z.object({ attachments: z.array(at
 
 /** Drops one pending (never-sent) attachment: its blob goes with it when unreferenced. */
 export const attachmentsRemoveParamsSchema = z.object({ id: entityIdSchema }).strict();
+export const attachmentsRecoverQueueParamsSchema = z.object({ ids: z.array(entityIdSchema) }).strict();
 
 /** The bytes of an attachment, for the model request or the lightbox; only ready ones. */
 export const attachmentsReadParamsSchema = z.object({ id: entityIdSchema }).strict();
@@ -142,6 +143,7 @@ export const ATTACHMENTS_STAGE_METHOD = 'attachments.stage';
 export const ATTACHMENTS_PICK_METHOD = 'attachments.pick';
 export const ATTACHMENTS_CONFIRM_METHOD = 'attachments.confirm';
 export const ATTACHMENTS_REMOVE_METHOD = 'attachments.remove';
+export const ATTACHMENTS_RECOVER_QUEUE_METHOD = 'attachments.recoverQueue';
 export const ATTACHMENTS_READ_METHOD = 'attachments.read';
 export const ATTACHMENTS_LIST_BY_MESSAGE_METHOD = 'attachments.listByMessage';
 export const ATTACHMENTS_IMAGE_METHOD = 'attachments.image';

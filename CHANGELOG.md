@@ -2,6 +2,12 @@
 
 Versiones de la aplicación de escritorio (`apps/desktop/package.json`). Los paquetes internos del monorepo no se publican y no se versionan con ella.
 
+## 0.0.15 — espacios Chat y Code
+
+- **Espacios de trabajo:** Chat y Code tienen navegación y controles propios. Los proyectos se comparten entre ambos espacios.
+- **Actividad:** indicadores de ejecución contextualizados y grupos de herramientas con detalles desplegables.
+- **Cola de mensajes:** la edición y el envío mantienen el texto y los adjuntos de cada mensaje.
+
 ## 0.0.14 — subagentes automáticos y experiencia de conversación
 
 Instalador de Windows x64 por usuario y sin firma. Esta versión incorpora persistencia para las delegaciones y su vínculo con el plan de tareas.

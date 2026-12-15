@@ -94,6 +94,12 @@ test('agents, projects, folders and memory persist across a restart', async () =
   await page.getByRole('button', { name: /^(Contexto|Context)$/ }).click();
   await expect(page.getByTestId('project-detail').getByText(/cas-e2e-workspace-.*repo$/)).toBeVisible();
   await expect(page.getByText('Guía de estilo')).toBeVisible();
+  await page.keyboard.press('Control+2');
+  await expect(page.getByTestId('mode-code')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('project-detail')).toContainText('Guía de estilo');
+  await page.keyboard.press('Control+1');
+  await expect(page.getByTestId('mode-chat')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('project-detail')).toContainText('Guía de estilo');
   await goTo(page, 'memory');
   await page.getByRole('tab', { name: /^(Memoria|Memory)$/ }).click();
   await expect(page.getByText('Usar pnpm')).toBeVisible();

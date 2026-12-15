@@ -18,6 +18,15 @@ export const modelRefSchema = z.object({
 });
 export type ModelRef = z.infer<typeof modelRefSchema>;
 
+/**
+ * Conversation modes. Since CAS 0.0.15 the product has two modes — Chat
+ * (general conversations) and Code (development sessions) — and Work is no
+ * longer a mode of its own: its features live in Chat and in the shared
+ * projects. The 'work' value stays in the schema as LEGACY so conversations
+ * persisted by 0.0.14 and earlier keep parsing and remain accessible (the
+ * renderer classifies them into Chat); no new conversation is created with
+ * it. Same policy for the persisted 'mode' setting (methods.ts).
+ */
 export const THREAD_MODES = ['chat', 'work', 'code'] as const;
 export type ThreadMode = (typeof THREAD_MODES)[number];
 export const threadModeSchema = z.enum(THREAD_MODES);
