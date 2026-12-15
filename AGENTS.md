@@ -85,3 +85,21 @@ Aplicación Windows Desktop (Electron + React + Vite + TypeScript + Node + SQLit
 - `pnpm build` — paquetes + app. `pnpm package:win` — instalador NSIS sin firma (`CAS_SIGN=0` por defecto).
 - El Core Host se construye con el pipeline de `apps/desktop` (electron-vite); tras cambiar `packages/*` ejecutar de nuevo `pnpm build:packages`.
 - Electron (>= 42) no descarga el binario en `postinstall`: se obtiene bajo demanda en el primer uso del paquete/bin (`require('electron')`, `pnpm dev`) o explícitamente con `pnpm exec install-electron`. No es un paso manual obligatorio; si falla la primera ejecución por falta de red, reintentar o usar el bin explícito.
+
+### Verificación con procesos desatendidos (entornos que interrumpen procesos largos)
+
+Algunos entornos de agente cortan los procesos que duran más de unos segundos: la llamada directa devuelve salida vacía y código 1 (incluso `Start-Sleep` o lecturas posteriores en el mismo comando), y `pnpm`/corepack y `npx` no producen salida. No reintentar la llamada directa: ir directo al patrón desatendido, verificado el 2026-12-15 para typecheck, Vitest, ESLint y Prettier:
+
+1. **Lanzar desatendido con redirección, sin `-Wait`** (esperar también se corta). Los bins se invocan con `node` directamente:
+   ```powershell
+   $casCheck = Start-Process node -ArgumentList 'node_modules\typescript\bin\tsc','--noEmit','-p','apps\desktop\tsconfig.web.json' -RedirectStandardOutput tsc-web.log -RedirectStandardError tsc-web-err.log -WindowStyle Hidden -PassThru
+   node node_modules\vitest\vitest.mjs run <ficheros>
+   node node_modules\eslint\bin\eslint.js <ficheros>
+   node node_modules\prettier\bin\prettier.cjs --check <ficheros>
+   ```
+2. **Sondear con comandos rápidos** (nunca `Start-Sleep` dentro del comando que sondea): tamaño y contenido de los logs; `Get-Process node` indica cuándo terminó (comparar por hora de inicio: puede haber procesos node legítimos del usuario).
+3. **Verificar el resultado**: en la misma sesión, consultar `$casCheck.HasExited` y, cuando termine, `$casCheck.ExitCode`. Si el sondeo ocurre en otra sesión, el lanzador debe guardar el código de salida del comando en un archivo de estado. Solo un código de salida comprobado igual a `0` confirma que pasó. Los logs vacíos no garantizan éxito, y los logs con contenido también pueden incluir diagnósticos informativos. Si no se registró el código de salida, el resultado queda sin verificar.
+4. **Acotar lo pesado**: `tsc -b tsconfig.pkg.json` (monorepo entero) fue interrumpido por memoria; por ámbito sí entra (`tsc -b packages/<p>/tsconfig.json`, `tsc --noEmit -p apps/desktop/tsconfig.node.json`, `-p tsconfig.web.json`, `-p tsconfig.tests.json`). Lanzar un proceso pesado a la vez.
+5. **Limpiar**: borrar al final los logs creados; no dejar procesos huérfanos ni ficheros temporales en el árbol (comprobar con `git status`).
+
+Notas: los tsconfig por paquete excluyen `*.test.ts` — las pruebas de `packages/*` se typecheckean con `tsconfig.tests.json` y las de desktop con sus `tsconfig.node/web.json`. Vitest resuelve `@cas/*` desde fuente (alias en `vitest.config.mts`), así que para probar no hace falta reconstruir dists; para el bundle del Core Host sí (ver `build:packages` arriba).

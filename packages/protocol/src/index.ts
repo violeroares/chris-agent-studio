@@ -14,6 +14,7 @@ export * from './plan-events';
 export * from './artifacts';
 export * from './memory';
 export * from './project-docs';
+export * from './project-resources';
 export * from './context';
 export * from './run-steps';
 export * from './permissions';

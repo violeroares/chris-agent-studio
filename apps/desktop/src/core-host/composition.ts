@@ -31,6 +31,8 @@ import {
   PROVIDERS_SET_CREDENTIAL_METHOD,
   PROVIDERS_TEST_METHOD,
   PROVIDERS_UPSERT_METHOD,
+  PROJECTS_DELETE_METHOD,
+  projectsDeleteParamsSchema,
   RUN_CANCEL_METHOD,
   RUN_DISCARD_METHOD,
   RUN_RESUME_METHOD,
@@ -106,6 +108,7 @@ import {
   type ProviderFactory,
 } from './provider-registry';
 import { createGitHandlers } from './git-handlers';
+import { createProjectResourcesService } from './project-resources-service';
 import { createProfileHandlers, type AvatarPicker } from './profile';
 import { createToolsService, type PermissionConfirmer, type WriteAccessConfirmer } from './tools-service';
 import { PiConversationRuntime, type ResolvedModel } from './pi-runtime';
@@ -515,6 +518,15 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
   const dataDir =
     options.dataDir ??
     (options.dbPath !== undefined ? dirname(options.dbPath) : mkdtempSync(join(tmpdir(), 'cas-core-host-')));
+  // Project context resources (the Contexto tab): copies of the incorporated
+  // files live beside the attachment blobs, under the app's own data, which no
+  // granted folder can ever reach.
+  const projectResources = createProjectResourcesService({
+    driver,
+    blobsDir: join(dataDir, 'project-blobs'),
+    protectedRoots: [dataDir, ...(options.tools?.protectedRoots ?? []), ...(options.tools ? [options.tools.checkpointsDir] : [])],
+    ...(options.pickFiles !== undefined ? { pickFiles: options.pickFiles } : {}),
+  });
   const supervisor = new ProcessSupervisor();
   const secretResolver = createSecretResolver(options.secretChannel, credentialsRepo, secretsRepo);
   const providerEntries = (): ProviderWithModels[] =>
@@ -1170,6 +1182,14 @@ export function createCoreHostServices(options: CoreHostServicesOptions): CoreHo
     pickFolder: options.pickFolder ?? (async () => null),
   });
   Object.assign(handlers, git.handlers);
+  Object.assign(handlers, projectResources.handlers);
+  // Deleting a project takes its resource copies and pins with it: the cascade
+  // removes the rows, and this cleans the blobs nothing references anymore.
+  const deleteProjectHandler = handlers[PROJECTS_DELETE_METHOD]!;
+  handlers[PROJECTS_DELETE_METHOD] = async (params: unknown) => {
+    const { projectId } = projectsDeleteParamsSchema.parse(params ?? {});
+    return projectResources.deleteProject(projectId, () => deleteProjectHandler(params));
+  };
   Object.assign(
     handlers,
     createProfileHandlers({

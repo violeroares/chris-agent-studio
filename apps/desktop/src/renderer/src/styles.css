@@ -3652,16 +3652,22 @@ html[data-motion='reduced'] .cursor::after {
   border-radius: 50%;
 }
 
-/* V2.8: Claude-like attachment thumbnails — aspect preserved, soft border, compact
-   row and an in-tile remove control for images. Sent images keep the right column. */
+/* V2.8, redone in 0.0.16 (dogfooding): one uniform preview surface for every
+   image attachment (Claude Desktop reference). The old `width: auto` +
+   `object-fit: contain` tile shrank tall images into narrow strips; now every
+   image gets the same square tile and covers it with a center crop — never
+   distorted, and the stored bytes are untouched. The remove control is the
+   small circular badge in the tile's top-right corner. Queued-message
+   previews share these classes, so the row stays coherent. Sent images keep
+   the right column of the bubble. */
 .cmp-atts { gap: 8px; }
 /* The attachment row is a full-width line at the TOP of the composer, inside its
    border, even when the composer is the single rounded line (`.cmp.compact`). */
 .cmp.compact { flex-wrap: wrap; }
 .cmp .cmp-atts { order: -2; flex: 0 0 100%; width: 100%; }
-.file-chip.file-chip-img { position: relative; padding: 4px; background: transparent; border-color: transparent; max-width: none; }
-.file-chip-img .fc-thumb { width: auto; height: auto; background: transparent; border-radius: 10px; }
-.file-chip-img .fc-thumb img { width: auto; height: auto; max-height: 64px; max-width: 120px; object-fit: contain; border-radius: 10px; border: 1px solid var(--line); }
+.file-chip.file-chip-img { position: relative; padding: 0; background: transparent; border: 0; max-width: none; }
+.file-chip-img .fc-thumb { width: 64px; height: 64px; border: 1px solid var(--line); border-radius: 10px; }
+.file-chip-img .fc-thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: 9px; }
 .file-chip-img .fc-name { display: none; }
 .file-chip-img .fc-remove { position: absolute; top: 4px; right: 4px; margin: 0; width: 18px; height: 18px; padding: 0; border-radius: 50%; background: color-mix(in srgb, var(--bg) 82%, transparent); border: 1px solid var(--line); }
 .file-chip-img .fc-remove svg { width: 10px; height: 10px; }
@@ -4298,7 +4304,22 @@ html[data-motion='reduced'] .dot.run {
 .work-dots i:nth-child(4) { animation-delay: 0.3s; }
 .work-dots i:nth-child(3) { animation-delay: 0.45s; }
 @keyframes cas-dot { 40% { opacity: 0.25; transform: scale(0.7); } }
-@media (prefers-reduced-motion: reduce) { .work-dots i, .task-mark { animation: none !important; } }
+/* The run indicator keeps animating for the whole run (the cas-dot loop is pure
+ * CSS, so it never depends on tokens or events arriving). Its motion gate matches
+ * the rest of the UI (.spin/.shimmer above): the app preference wins over the OS —
+ * data-motion='normal' animates even when the system asks for reduced motion, while
+ * 'system' follows the OS and 'reduced' always stops. The old bare media query left
+ * the dots static under reduced motion even with the app set to «normal». */
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion='normal']) .work-dots i,
+  html:not([data-motion='normal']) .task-mark {
+    animation: none !important;
+  }
+}
+html[data-motion='reduced'] .work-dots i,
+html[data-motion='reduced'] .task-mark {
+  animation: none !important;
+}
 
 /* E8: sidebar type and icons at Claude Code Desktop size. */
 .ni { height: 32px; font-size: var(--fs-ui); }

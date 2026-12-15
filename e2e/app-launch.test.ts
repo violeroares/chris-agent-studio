@@ -81,11 +81,11 @@ test('the V2.2 shell renders and the bridge reaches ready', async () => {
   await expect(page.getByTestId('sidebar')).toBeVisible();
   await expect(page.getByTestId('header')).toBeVisible();
   await expect(page.getByTestId('home')).toBeVisible();
-  await expect(page.getByTestId('home')).toContainText('Your agents. Your workspace. Your rules.');
+  await expect(page.getByTestId('home')).toContainText('Tus agentes. Tu espacio de trabajo. Tus reglas.');
 });
 
 test('core host answers app.info through the full bridge', async () => {
-  await expect(page.getByTestId('status')).toContainText('Chris Agent Studio v0.0.15');
+  await expect(page.getByTestId('status')).toContainText('Chris Agent Studio v0.0.16');
   await expect(page.getByTestId('status')).toContainText('protocol 1');
 });
 

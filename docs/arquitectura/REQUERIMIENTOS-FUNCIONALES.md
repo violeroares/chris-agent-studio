@@ -52,6 +52,8 @@ La columna *Etapa* indica dónde se entrega la primera versión utilizable del r
 | RF-PROJ-17 | **Planificación y aprobación de tareas**: el agente propone un plan, el usuario lo aprueba/edita antes de ejecutar | H1 | R5 |
 | RF-PROJ-18 | Coordinación de tareas remotas | POST | — |
 
+> **0.0.16 (implementado, ADR-114)**: la pestaña Contexto del espacio del proyecto administra los recursos del proyecto en una sola lista honesta: documentación (RF-PROJ-10), artefactos (RF-PROJ-11) y carpetas vinculadas (RF-PROJ-02), más archivos incorporados con copia administrada y fijados (referencias, nunca copias ni accesos). Superficie completa en CONTRATOS-TECNICOS.md, sección «Recursos del proyecto».
+
 ## RF-WORK — Modo Work (pilar)
 
 | ID | Requerimiento | Hito | Etapa |

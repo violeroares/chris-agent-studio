@@ -363,7 +363,13 @@ describe('Sidebar', () => {
     expect(dot.classList.contains('run')).toBe(true);
     expect(dot.getAttribute('role')).toBe('status');
     expect(dot.getAttribute('aria-label')).toBe('Generando respuesta');
-    expect(screen.getByTestId(`thread-${THREAD_A.id}`).contains(dot)).toBe(true);
+    // 0.0.16: the dot lives in the row's reserved right-edge slot (the menu's
+    // space), beside the title button — never inside it.
+    const row = screen.getByTestId(`thread-${THREAD_A.id}`).parentElement as HTMLElement;
+    expect(row.classList.contains('cv-row')).toBe(true);
+    expect(row.contains(dot)).toBe(true);
+    expect(dot.parentElement?.classList.contains('cv-tail')).toBe(true);
+    expect(screen.getByTestId(`thread-${THREAD_A.id}`).contains(dot)).toBe(false);
     expect(screen.queryByTestId(`thread-generating-${THREAD_B.id}`)).toBeNull();
   });
 

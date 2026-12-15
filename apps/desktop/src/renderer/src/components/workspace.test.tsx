@@ -156,6 +156,8 @@ function fakeClient(overrides: Record<string, unknown> = {}) {
     'projects.removeFolder': { project: { ...project, folders: [] } },
     'threads.list': { threads: [thread] },
     'projectDocs.list': { docs: [] },
+    'projectPins.list': { pins: [] },
+    'projectFiles.list': { files: [] },
     'providers.list': { providers: [] },
     'models.list': { models: [] },
     'memory.list': { memories: [memory, suggestion] },
@@ -327,7 +329,11 @@ describe('projects page', () => {
     page(client);
     await open();
     fireEvent.click(screen.getByRole('button', { name: /^Contexto$/ }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Arquitectura' }));
+    // The listing opens documents through their menu: edit, pin or delete.
+    const docRow = (await screen.findByText('Arquitectura')).closest('.project-context-row');
+    expect(docRow).toBeTruthy();
+    fireEvent.click(within(docRow as HTMLElement).getByRole('button', { name: 'Acciones del proyecto' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Editar' }));
     expect((screen.getByTestId('doc-content') as HTMLTextAreaElement).value).toBe('# Capas');
     type('doc-content', '# Capas v2');
     click('dialog-submit');
@@ -348,7 +354,9 @@ describe('projects page', () => {
         content: '',
       }),
     );
-    fireEvent.click(await screen.findByRole('button', { name: 'Eliminar Arquitectura' }));
+    const arquRow = screen.getByText('Arquitectura').closest('.project-context-row');
+    fireEvent.click(within(arquRow as HTMLElement).getByRole('button', { name: 'Acciones del proyecto' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Eliminar' }));
     click('dialog-submit');
     await waitFor(() => expect(client.request).toHaveBeenCalledWith('projectDocs.delete', { docId: doc.id }));
   });

@@ -28,21 +28,15 @@ import {
   PROJECTS_REMOVE_FOLDER_METHOD,
   PROJECTS_SET_FOLDER_TRUST_METHOD,
   PROJECTS_UPDATE_METHOD,
-  PROJECT_DOCS_CREATE_METHOD,
-  PROJECT_DOCS_DELETE_METHOD,
-  PROJECT_DOCS_LIST_METHOD,
-  PROJECT_DOCS_UPDATE_METHOD,
-  projectDocResultSchema,
-  projectDocsListResultSchema,
-  type ProjectDocDTO,
   projectResultSchema,
   projectsPickFolderResultSchema,
   type ProjectDTO,
 } from '@cas/protocol';
 import type { Route } from '../../routes';
-import { Icon, type IconName } from '../icons';
+import { Icon } from '../icons';
 import { usePermissionSettings } from '../permissions/data';
 import { ContextBody } from '../WorkspacePanels';
+import { ProjectContext } from './project-context';
 import { Menu, type MenuEntry } from '../Menu';
 import { relativeTime } from '../workspace/budget';
 import {
@@ -57,7 +51,7 @@ import {
   useThreads,
   type WorkspaceClient,
 } from '../workspace/data';
-import { EmptyState, Note, PageHeader, ProjectedDialog } from './ui';
+import { EmptyState, PageHeader, ProjectedDialog } from './ui';
 
 async function pickFolder(client: WorkspaceClient): Promise<string | null> {
   return projectsPickFolderResultSchema.parse(await pickFolderPath(client)).path;
@@ -80,6 +74,7 @@ function ProjectDialog({
   appearance,
   onAppearance,
   onOpenPermissions,
+  initialSection,
 }: {
   client: WorkspaceClient;
   project: ProjectDTO | null;
@@ -89,10 +84,14 @@ function ProjectDialog({
   appearance?: ProjectPresentation | undefined;
   onAppearance: (id: string, patch: ProjectPresentation) => void;
   onOpenPermissions: (id: string) => void;
+  /** Where the Contexto panel sends the person: the settings open right there. */
+  initialSection?: 'general' | 'memory' | 'environment' | 'permissions' | undefined;
 }) {
   const { t, i18n } = useTranslation();
   const id = useId();
-  const [section, setSection] = useState<'general' | 'memory' | 'environment' | 'permissions'>('general');
+  const [section, setSection] = useState<'general' | 'memory' | 'environment' | 'permissions'>(
+    initialSection ?? 'general',
+  );
   const [mode, setMode] = useState<PermissionMode | '' | undefined>();
   const [appearanceMenu, setAppearanceMenu] = useState<HTMLElement | null>(null);
   const [icon, setIcon] = useState(appearance?.icon ?? 'projects');
@@ -482,6 +481,7 @@ function ProjectWorkspace({
   onNewConversation,
   renderProjectChat,
   onEdit,
+  onEditEnvironment,
   onMemory,
   headBadge,
   headMenu,
@@ -496,6 +496,8 @@ function ProjectWorkspace({
   onNewConversation: (id: string) => void;
   renderProjectChat?: ProjectChatRenderer | undefined;
   onEdit: () => void;
+  /** Opens the project settings where the linked folders live. */
+  onEditEnvironment: () => void;
   onMemory: () => void;
   /** Project badge and context menu of the conversation header. */
   headBadge: ReactNode;
@@ -626,6 +628,12 @@ function ProjectWorkspace({
     }
     setAgentId(undefined);
     setSelection((previous) => ({ thread, revision: (previous?.revision ?? 0) + 1 }));
+  };
+  // An artifact carries the conversation that created it; follow that real link.
+  const openArtifactThread = (threadId: string): void => {
+    const thread = own.find((candidate) => candidate.id === threadId);
+    if (thread !== undefined) select(thread);
+    else onOpenThread(threadId);
   };
   const visible = own.filter((thread) =>
     thread.title.toLocaleLowerCase(i18n.language).includes(query.trim().toLocaleLowerCase(i18n.language)),
@@ -883,42 +891,15 @@ function ProjectWorkspace({
                 </div>
               ) : (
                 <div className="project-rail-body">
-                  {project.description && <p className="project-description">{project.description}</p>}
-                  <AsideSection
-                    icon="doc"
-                    title="v24_projectInstructions"
-                    action={{ label: 'projectEditInstructions', icon: 'edit', onClick: onEdit }}
-                  >
-                    {project.instructions && <p className="prewrap">{project.instructions}</p>}
-                  </AsideSection>
-                  {project.folders.length > 0 && (
-                    <AsideSection icon="folder" title="projectedFolders">
-                      {project.folders.map((folder) => (
-                        <p className="mono prewrap" key={folder.id}>
-                          {folder.path}
-                        </p>
-                      ))}
-                    </AsideSection>
-                  )}
-                  <ProjectDocs client={client} projectId={project.id} />
-                  {results.length > 0 && (
-                    <details className="project-result-fold" open>
-                      <summary>{t('artifacts')}</summary>
-                      <div className="project-result-strip">
-                        {results.map((item) => (
-                          <button
-                            type="button"
-                            key={item.id}
-                            onClick={() => setArtifactId(item.id)}
-                            className="project-result"
-                          >
-                            <span className="project-result-preview">{item.preview}</span>
-                            <strong>{item.title}</strong>
-                          </button>
-                        ))}
-                      </div>
-                    </details>
-                  )}
+                  <ProjectContext
+                    client={client}
+                    project={project}
+                    artifacts={results}
+                    onOpenArtifact={setArtifactId}
+                    onOpenArtifactThread={openArtifactThread}
+                    onEditProject={onEdit}
+                    onManageEnvironment={onEditEnvironment}
+                  />
                 </div>
               )}
             </>
@@ -957,167 +938,6 @@ function ProjectWorkspace({
         </ProjectedDialog>
       )}
     </div>
-  );
-}
-
-function AsideSection({
-  icon,
-  title,
-  children,
-  action,
-}: {
-  icon: IconName;
-  title: string;
-  children: ReactNode;
-  action?: { readonly label: string; readonly icon: IconName; readonly onClick: () => void };
-}) {
-  const { t } = useTranslation();
-  return (
-    <div className="aside-sec">
-      <h4 aria-label={t(title)}>
-        <Icon name={icon} size="xs" />
-        {t(title)}
-        {action !== undefined && (
-          <button
-            type="button"
-            className="ib sm"
-            aria-label={t(action.label)}
-            title={t(action.label)}
-            onClick={action.onClick}
-          >
-            <Icon name={action.icon} size="xs" />
-          </button>
-        )}
-      </h4>
-      {children}
-    </div>
-  );
-}
-
-/** Documentation of the project (RF-PROJ-10): text documents written here. */
-function ProjectDocs({ client, projectId }: { client: WorkspaceClient; projectId: string }) {
-  const { t } = useTranslation();
-  const docs = useRemote(client, PROJECT_DOCS_LIST_METHOD, { projectId }, projectDocsListResultSchema);
-  const [editing, setEditing] = useState<ProjectDocDTO | 'new' | null>(null);
-  const [removing, setRemoving] = useState<ProjectDocDTO | null>(null);
-  const list = docs.data?.docs;
-  return (
-    <AsideSection
-      icon="md"
-      title="v24_documentation"
-      action={{ label: 'r2_newDoc', icon: 'plus', onClick: () => setEditing('new') }}
-    >
-      {docs.error !== undefined && (
-        <p className="note err" role="alert">
-          {docs.error}
-        </p>
-      )}
-      {list?.length === 0 && <p>{t('v24_noDocs')}</p>}
-      {list?.map((doc) => (
-        <p className="folder-row" key={doc.id}>
-          <Icon name="file" size="xs" />
-          <button type="button" className="li-link grow" onClick={() => setEditing(doc)}>
-            {doc.title}
-          </button>
-          <button
-            type="button"
-            className="ib sm"
-            aria-label={t('r2_deleteNamed', { name: doc.title })}
-            title={t('delete')}
-            onClick={() => setRemoving(doc)}
-          >
-            <Icon name="trash" size="xs" />
-          </button>
-        </p>
-      ))}
-      {editing !== null && (
-        <DocDialog
-          client={client}
-          projectId={projectId}
-          doc={editing === 'new' ? null : editing}
-          onSaved={docs.reload}
-          onClose={() => setEditing(null)}
-        />
-      )}
-      {removing !== null && (
-        <ProjectedDialog
-          title="r2_deleteDoc"
-          submitLabel="delete"
-          testId="dialog-delete-doc"
-          onClose={() => setRemoving(null)}
-          onSubmit={async () => {
-            await client.request(PROJECT_DOCS_DELETE_METHOD, { docId: removing.id });
-            docs.reload();
-          }}
-        >
-          <p>{t('r2_deleteDocConfirm', { name: removing.title })}</p>
-        </ProjectedDialog>
-      )}
-    </AsideSection>
-  );
-}
-
-function DocDialog({
-  client,
-  projectId,
-  doc,
-  onSaved,
-  onClose,
-}: {
-  client: WorkspaceClient;
-  projectId: string;
-  doc: ProjectDocDTO | null;
-  onSaved: () => void;
-  onClose: () => void;
-}) {
-  const { t } = useTranslation();
-  const id = useId();
-  const [title, setTitle] = useState(doc?.title ?? '');
-  const [content, setContent] = useState(doc?.content ?? '');
-  const save = async () => {
-    const input = { title: title.trim(), content };
-    projectDocResultSchema.parse(
-      doc === null
-        ? await client.request(PROJECT_DOCS_CREATE_METHOD, { projectId, ...input })
-        : await client.request(PROJECT_DOCS_UPDATE_METHOD, { docId: doc.id, ...input }),
-    );
-    onSaved();
-  };
-  return (
-    <ProjectedDialog
-      title={doc === null ? 'r2_newDoc' : 'r2_editDoc'}
-      submitLabel="r2_save"
-      testId="dialog-doc"
-      wide
-      onClose={onClose}
-      onSubmit={save}
-      canSubmit={title.trim() !== ''}
-    >
-      <div className="field">
-        <label htmlFor={`${id}-title`}>{t('wsName')}</label>
-        <input
-          id={`${id}-title`}
-          data-testid="doc-title"
-          className="inp"
-          maxLength={160}
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-        />
-      </div>
-      <div className="field">
-        <label htmlFor={`${id}-content`}>{t('r2_docContent')}</label>
-        <textarea
-          id={`${id}-content`}
-          data-testid="doc-content"
-          className="inp mono"
-          rows={12}
-          maxLength={200000}
-          value={content}
-          onChange={(e) => setContent(e.target.value)}
-        />
-      </div>
-      <Note text="r2_docNote" />
-    </ProjectedDialog>
   );
 }
 
@@ -1302,9 +1122,9 @@ export function ProjectsPage({
     setOpenIdState(id);
     onOpenProjectChange?.(id);
   };
-  const [dialog, setDialog] = useState<{ kind: 'create' } | { kind: 'edit' | 'delete'; id: string } | null>(
-    null,
-  );
+  const [dialog, setDialog] = useState<
+    { kind: 'create' } | { kind: 'edit' | 'delete'; id: string; section?: 'environment' } | null
+  >(null);
   const [warning, setWarning] = useState<string | null>(null);
   const [panelNonce, setPanelNonce] = useState(0);
   const close = () => setDialog(null);
@@ -1430,6 +1250,7 @@ export function ProjectsPage({
             renderProjectChat={renderProjectChat}
             modelRef={modelRef ?? open.defaultModelRef}
             onEdit={() => setDialog({ kind: 'edit', id: open.id })}
+            onEditEnvironment={() => setDialog({ kind: 'edit', id: open.id, section: 'environment' })}
             onMemory={() => navigate('memory')}
             headBadge={badge(open)}
             headMenu={more(open)}
@@ -1574,6 +1395,7 @@ export function ProjectsPage({
             key={target?.id ?? 'create'}
             client={client}
             project={target ?? null}
+            initialSection={dialog.kind === 'edit' ? dialog.section : undefined}
             onSaved={projects.reload}
             onWarning={setWarning}
             onClose={close}

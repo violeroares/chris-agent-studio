@@ -466,7 +466,18 @@ function SentAt({ at }: { at: string }) {
   );
 }
 
-/** A long message of the person starts folded; its attachments go above the text. */
+/**
+ * A long message of the person starts folded; its attachments go above the text.
+ *
+ * The text renders through the shared Markdown renderer (0.0.16): the person
+ * sees the same safe subset as the answers, while the stored text stays
+ * untouched for the model, persistence, editing and copying. The fold keeps
+ * its «Mostrar más/menos» mechanism adapted to the rendered content: the raw
+ * length heuristic decides when the fold appears, and the rendered overflow
+ * (measured, since merged Markdown lines can be shorter than the raw text)
+ * decides whether the folded end fades out (Claude Desktop reference) instead
+ * of the old line-clamp ellipsis.
+ */
 function UserText({
   text,
   attachments,
@@ -482,6 +493,18 @@ function UserText({
   const [open, setOpen] = useState(false);
   const long = text.length > 700 || text.split('\n').length > 10;
   const hasText = text !== '';
+  const clampRef = useRef<HTMLDivElement | null>(null);
+  const [clipped, setClipped] = useState(false);
+  useEffect(() => {
+    const el = clampRef.current;
+    if (el === null || !long || open) return undefined;
+    const measure = (): void => setClipped(el.scrollHeight > el.clientHeight);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [long, open, text]);
   return (
     <>
       {attachments !== undefined && attachments.length > 0 && (
@@ -489,7 +512,12 @@ function UserText({
       )}
       {hasText && (
         <div className="bubble">
-          <div className={long && !open ? 'bubble-clamp' : undefined}>{text}</div>
+          <div
+            ref={clampRef}
+            className={long && !open ? `bubble-clamp${clipped ? ' bubble-fade' : ''}` : undefined}
+          >
+            <MarkdownBody text={text} />
+          </div>
           {long && (
             <button type="button" className="bubble-more" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
               {t(open ? 'conv_showLess' : 'conv_showMore')}
