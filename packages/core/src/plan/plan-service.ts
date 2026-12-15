@@ -307,7 +307,7 @@ export class PlanService {
       changed.push(record);
       return {
         ok: true,
-        text: `${header(record)} · added ${labelled(keys, refs)}`,
+        text: `${header(record)} · added ${labelled(keys, refs)}\nPlan ID: ${record.id}`,
         access: accessOf(record),
         changed: changed.map((plan) => this.dto(plan)),
       };
@@ -429,6 +429,7 @@ export class PlanService {
     const lines = [
       `plan ${String(plan.number)} · v${String(plan.version)} · ${plan.data.state} · ${String(progress.done)}/${String(progress.total)} · "${plan.data.title.text}"`,
       ...orderedTasks(plan.data).map(taskLine),
+      `Plan ID: ${plan.id}`,
       ...(input.history === true ? ['history:', ...plan.events.map(eventLine)] : []),
     ];
     return { ok: true, text: lines.join('\n'), access: accessOf(plan) };
@@ -438,6 +439,12 @@ export class PlanService {
   summary(threadId: string, scope: TranscriptScope): string | null {
     const plan = this.plans(threadId).find((candidate) => candidate.data.state === 'active');
     return plan === undefined || !visible(plan, scope) ? null : `${header(plan)} · ${states(plan)}`;
+  }
+
+  canLinkDelegation(threadId: string, planId: string, taskKey: string, scope: TranscriptScope): boolean {
+    const plan = this.plans(threadId).find((item) => item.id === planId && item.data.state === 'active');
+    return plan !== undefined && visible(plan, scope) &&
+      orderedTasks(plan.data).some((task) => task.key === taskKey);
   }
 
   /** The one task work is being done on, if it can be told apart. */
@@ -466,6 +473,15 @@ export class PlanService {
 
   private dto(record: PlanRecord): PlanDTO {
     const observed = this.store.observed?.(record.id);
+    const creation = record.events.find((event) => event.change.kind === 'created');
+    const origins = new Map<string, 'initial' | 'added'>();
+    if (creation?.toolCallId && creation.runId) {
+      for (const event of record.events) {
+        if (event.change.kind !== 'task_added' || !event.toolCallId || !event.runId) continue;
+        const initial = event.toolCallId === creation.toolCallId && event.runId === creation.runId;
+        origins.set(event.change.task, initial ? 'initial' : 'added');
+      }
+    }
     return {
       id: record.id,
       threadId: record.threadId,
@@ -486,6 +502,7 @@ export class PlanService {
         after: [...task.after],
         declared: task.evidence.map((entry) => entry.text),
         observed: observed?.get(task.key) ?? [],
+        ...((origins.get(task.key) === undefined) ? {} : { origin: origins.get(task.key)! }),
       })),
     };
   }

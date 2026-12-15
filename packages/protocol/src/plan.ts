@@ -97,6 +97,7 @@ export const planTaskDtoSchema = z.object({
   declared: z.array(z.string()),
   /** Tools it ran while the task was in progress, as the app recorded them. */
   observed: z.array(z.object({ tool: z.string(), ok: z.number().int().nonnegative(), failed: z.number().int().nonnegative() })),
+  origin: z.enum(['initial', 'added']).optional(),
 });
 export type PlanTaskDTO = z.infer<typeof planTaskDtoSchema>;
 

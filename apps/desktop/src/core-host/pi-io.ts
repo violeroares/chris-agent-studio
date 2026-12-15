@@ -12,6 +12,27 @@ import {
 } from '@cas/tools';
 import type { CasScopedFsPort, CasSupervisedSpawnPort, CasTerminalExecPort } from '@cas/pi-engine';
 import type { ToolScopePort } from '@cas/core';
+import { DomainError } from '@cas/protocol';
+
+/** Pin delegated I/O to its original scope and deny mutations at the I/O boundary. */
+export function delegatedFs(fs: CasScopedFsPort, assertCurrent: () => void): CasScopedFsPort {
+  const checked = <Args extends unknown[], Result>(operation: (...args: Args) => Promise<Result>) =>
+    async (...args: Args) => {
+      assertCurrent();
+      return operation(...args);
+    };
+  const denied = () => Promise.reject(new DomainError('PERMISSION_DENIED', 'Delegated I/O is read-only'));
+  return {
+    readFile: checked(fs.readFile),
+    access: checked(fs.access),
+    stat: checked(fs.stat),
+    exists: checked(fs.exists),
+    readdir: checked(fs.readdir),
+    glob: checked(fs.glob),
+    writeFile: denied,
+    mkdir: denied,
+  };
+}
 
 /**
  * The CAS I/O the Pi native tools run on (ADR-111 §5/§8, execution-safety

@@ -42,11 +42,18 @@ function make() {
 }
 
 describe('PlanService: creating', () => {
+  it('identifies task origin from the creation operation even when two calls share a timestamp', () => {
+    const { create, update, service } = make();
+    create([{ title: 'Original' }]);
+    expect(update({ add: [{ title: 'Complementaria' }] }).ok).toBe(true);
+    expect(service.list('thr_1')[0]?.tasks.map(({ title, origin }) => [title, origin]))
+      .toEqual([['Original', 'initial'], ['Complementaria', 'added']]);
+  });
   it('gives stable keys, keeps subtasks under their parent and answers briefly', () => {
     const { create, plan } = make();
     const result = create([{ ref: 'a', title: 'uno' }, { title: 'dos', after: ['a'] }, { title: 'sub', parent: 'a' }]);
     expect(result).toMatchObject({ ok: true });
-    expect(result.text).toBe('plan 1 · v1 · 0/2 · added t1 (a), t2, t3');
+    expect(result.text).toBe(`plan 1 · v1 · 0/2 · added t1 (a), t2, t3\nPlan ID: ${plan().id}`);
     expect(plan().data.tasks.map((t) => [t.key, t.parent, t.after])).toEqual([['t1', null, []], ['t2', null, ['t1']], ['t3', 't1', []]]);
     expect(plan()).toMatchObject({ number: 1, anchorRunId: 'run_1', anchorOffset: 7 });
   });
@@ -212,11 +219,11 @@ describe('PlanService: what another scope may see (H-02)', () => {
 
 describe('PlanService: reading', () => {
   it('gives the active plan as short lines, and keys without texts for the recovery note', () => {
-    const { create, update, service } = make();
+    const { create, update, service, plan } = make();
     create([{ ref: 'a', title: 'uno' }, { title: 'sub', parent: 'a' }, { title: 'dos' }]);
     update({ changes: [{ task: 't3', status: 'blocked', reason: 'sin red' }] });
     expect(service.get(context(), {}).text).toBe(
-      'plan 1 · v2 · active · 0/2 · "Plan"\nt1 pending uno\n  t2 pending sub\nt3 blocked dos — sin red',
+      `plan 1 · v2 · active · 0/2 · "Plan"\nt1 pending uno\n  t2 pending sub\nt3 blocked dos — sin red\nPlan ID: ${plan().id}`,
     );
     expect(service.summary('thr_1', HERE)).toBe('plan 1 · v2 · 0/2 · t1 pending, t2 pending, t3 blocked');
   });

@@ -6,7 +6,7 @@ import { appReadyPayloadSchema } from './methods';
 import { runActivitySchema, runPlacementSchema, runStatusSchema, runUsageSchema } from './runs';
 import { modelRefSchema } from './threads';
 import { planUpdatedPayloadSchema } from './plan';
-import { approvalDtoSchema, approvalResolvedPayloadSchema, toolCallDtoSchema } from './tools';
+import { approvalDtoSchema, approvalResolvedPayloadSchema, delegationUpdatedPayloadSchema, toolCallDtoSchema } from './tools';
 
 /**
  * Studio Protocol event topics and payload schemas (CONTRATOS-TECNICOS.md
@@ -38,6 +38,7 @@ export const EVENT_TOPICS = [
   'approval.requested',
   'approval.resolved',
   'plan.updated',
+  'delegation.updated',
 ] as const;
 export type EventTopic = (typeof EVENT_TOPICS)[number];
 export const eventTopicSchema = z.enum(EVENT_TOPICS);
@@ -176,6 +177,7 @@ export const eventPayloadSchemas = {
   'approval.requested': approvalDtoSchema,
   'approval.resolved': approvalResolvedPayloadSchema,
   'plan.updated': planUpdatedPayloadSchema,
+  'delegation.updated': delegationUpdatedPayloadSchema,
 } as const satisfies Record<EventTopic, z.ZodType>;
 
 export type EventPayload<T extends EventTopic> = z.infer<(typeof eventPayloadSchemas)[T]>;

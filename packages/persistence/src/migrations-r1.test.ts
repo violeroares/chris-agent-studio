@@ -61,7 +61,7 @@ describe('R1 migrations', () => {
         '0013_r3_1_run_continuity',
         '0014_r3_1_call_access',
         '0015_r3_1_provenance',
-        '0016_summarizer_usage', '0017_permission_settings', '0018_r3_tool_call_position', '0019_thread_organization', '0020_thread_plans', '0021_artifacts', '0022_plan_origins', '0023_deleted_conversation_guard', '0024_artifact_project_and_rejection_source', '0025_pending_file_deletions', '0026_purged_conversations', '0027_work_plans', '0028_folder_trust', '0029_attachments', '0030_permission_modes', '0031_reasoning_choices',
+        '0016_summarizer_usage', '0017_permission_settings', '0018_r3_tool_call_position', '0019_thread_organization', '0020_thread_plans', '0021_artifacts', '0022_plan_origins', '0023_deleted_conversation_guard', '0024_artifact_project_and_rejection_source', '0025_pending_file_deletions', '0026_purged_conversations', '0027_work_plans', '0028_folder_trust', '0029_attachments', '0030_permission_modes', '0031_reasoning_choices', '0032_delegations', '0033_delegation_activity', '0034_delegation_privacy',
       ]);
       for (const table of R1_TABLES) {
         expect(tableNames(driver)).toContain(table);
@@ -114,7 +114,7 @@ describe('R1 migrations', () => {
         '0013_r3_1_run_continuity',
         '0014_r3_1_call_access',
         '0015_r3_1_provenance',
-        '0016_summarizer_usage', '0017_permission_settings', '0018_r3_tool_call_position', '0019_thread_organization', '0020_thread_plans', '0021_artifacts', '0022_plan_origins', '0023_deleted_conversation_guard', '0024_artifact_project_and_rejection_source', '0025_pending_file_deletions', '0026_purged_conversations', '0027_work_plans', '0028_folder_trust', '0029_attachments', '0030_permission_modes', '0031_reasoning_choices',
+        '0016_summarizer_usage', '0017_permission_settings', '0018_r3_tool_call_position', '0019_thread_organization', '0020_thread_plans', '0021_artifacts', '0022_plan_origins', '0023_deleted_conversation_guard', '0024_artifact_project_and_rejection_source', '0025_pending_file_deletions', '0026_purged_conversations', '0027_work_plans', '0028_folder_trust', '0029_attachments', '0030_permission_modes', '0031_reasoning_choices', '0032_delegations', '0033_delegation_activity', '0034_delegation_privacy',
         ]);
         const r1Settings = new SettingsRepository(r1);
         expect(r1Settings.get('theme')).toBe('dark');

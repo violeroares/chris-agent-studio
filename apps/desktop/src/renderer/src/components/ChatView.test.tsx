@@ -245,6 +245,7 @@ function renderChat(
     interactive?: boolean;
     chatWidth?: ChatWidth;
     threadOverride?: ThreadSummary;
+    embeddedProject?: boolean;
     getLiveRun?: (threadId: string) => LiveRunState | null;
   } = {},
 ) {
@@ -261,6 +262,7 @@ function renderChat(
         getLiveRun={overrides.getLiveRun}
         onOpenSettings={onOpenSettings}
         interactive={overrides.interactive ?? true}
+        embeddedProject={overrides.embeddedProject ?? false}
       />
     </I18nextProvider>,
   );
@@ -272,6 +274,41 @@ async function loadChat(): Promise<void> {
     expect(screen.queryByTestId('chat-loading')).toBeNull();
   });
 }
+
+it.each([false, true])('reserves the measured overlay height inside the conversation scrollport (project: %s)', async (embeddedProject) => {
+  let dockHeight = 120.3;
+  const observe = vi.fn();
+  const disconnect = vi.fn();
+  let resize: ResizeObserverCallback | undefined;
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: ResizeObserverCallback) { resize = callback; }
+    observe = observe;
+    disconnect = disconnect;
+  });
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const height = this.classList.contains('composer-dock') ? dockHeight : 0;
+    return { top: 0, left: 0, right: 0, bottom: height, x: 0, y: 0, width: 0, height, toJSON: () => ({}) };
+  });
+  const view = renderChat(fakeClient({ messages: [message()] }), { embeddedProject });
+  try {
+    await loadChat();
+    const scroll = screen.getByTestId('chat-scroll');
+    const dock = scroll.parentElement?.querySelector<HTMLElement>('.composer-dock');
+    expect(scroll.parentElement?.classList.contains('chat-viewport-overlay')).toBe(true);
+    expect(observe).toHaveBeenCalledWith(dock);
+    expect(scroll.style.getPropertyValue('--composer-clearance')).toBe('121px');
+    dockHeight = 207;
+    Object.defineProperty(scroll, 'offsetWidth', { value: 650 });
+    Object.defineProperty(scroll, 'clientWidth', { value: 642 });
+    act(() => resize?.([], {} as ResizeObserver));
+    expect(scroll.style.getPropertyValue('--composer-clearance')).toBe('207px');
+    expect(dock?.style.getPropertyValue('--scrollbar-gutter')).toBe('8px');
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
 
 /** Types a draft and sends it; the model must already be selected (prop). */
 async function sendDraft(client: FakeClient, text = 'Cuentame algo'): Promise<void> {
@@ -439,6 +476,37 @@ describe('ChatView', () => {
     const streaming = screen.getByTestId('chat-streaming');
     expect(streaming.textContent).toContain('respondo');
     expect(streaming.querySelector('.rsn-b')?.textContent).toBe('pienso');
+  });
+
+  it('groups successive reasoning and tool calls, preserves a text break and stops the bulb on Pi settlement', async () => {
+    const client = fakeClient();
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    await startStreaming(client);
+    const streaming = screen.getByTestId('chat-streaming');
+    const delta = (part: 'reasoning' | 'text', text: string, offset: number, textOffset: number, afterCallId?: string) =>
+      client.emit('run.delta', { runId: RUN_ID, threadId: THREAD_ID, part, text, offset,
+        boundary: { part, offset, textOffset, afterCallId, at: TS } });
+    delta('reasoning', 'Primer análisis', 0, 0);
+    expect(streaming.querySelector('.rsn > button.live [data-icon="bulb"]')).toBeTruthy();
+    client.emit('run.delta', { runId: RUN_ID, threadId: THREAD_ID, part: 'reasoning', text: '', settled: true });
+    expect(streaming.querySelector('.rsn > button.live')).toBeNull();
+    client.emit('tool.call', {
+      id: `tcl_${'0'.repeat(25)}1`, runId: RUN_ID, threadId: THREAD_ID, seq: 0,
+      providerCallId: 'read-one', textOffset: 0, toolName: 'fs.read_file', toolVersion: '1',
+      trustLevel: 'N1', effects: ['read_fs'], status: 'succeeded', inputSummary: '{}', view: null,
+      resultText: null, resultTruncated: false, errorCode: null, approvalId: null, operationDigest: null,
+      checkpointId: null, startedAt: TS, endedAt: TS, durationMs: 1,
+    });
+    delta('reasoning', 'Segundo análisis', 15, 0, 'read-one');
+    const block = streaming.querySelector('.rsn-group')!;
+    expect(block.querySelector('button.live')).toBeTruthy();
+    expect(block.querySelector('.rsn-b')?.textContent).toMatch(/Primer análisis.*Leyó 1 archivo.*Segundo análisis/);
+    delta('text', 'Mensaje intermedio', 0, 0, 'read-one');
+    delta('reasoning', 'Análisis posterior', 31, 18, 'read-one');
+    expect(streaming.querySelectorAll('.rsn')).toHaveLength(2);
+    expect(streaming.querySelector('.rsn-group')).toBe(block);
+    expect(block.querySelector('button.live')).toBeNull();
   });
 
   it('hides the reasoning selector when the model admits no configurable reasoning (UX-02)', async () => {
@@ -1667,6 +1735,58 @@ describe('where the work plan is drawn', () => {
     globalThis.localStorage.clear();
   });
 
+  it('keeps the task list and the original row mounted while streaming and adding complementary work', async () => {
+    const first = { key: 't1', parent: null, title: 'Original', status: 'pending', reason: null, after: [], declared: [], observed: [], origin: 'initial' };
+    const client = fakeClient({ messages: earlier, plans: [plan({ tasks: [first] })] });
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    const element = await card();
+    const row = element.querySelector('li');
+    await startStreaming(client);
+    client.emit('plan.updated', { threadId: THREAD_ID, plan: plan({ version: 2, lastRunId: RUN_ID, tasks: [{ ...first, status: 'completed' }] }) });
+    client.emit('run.delta', { runId: RUN_ID, threadId: THREAD_ID, part: 'reasoning', text: 'Planificando' });
+    expect(await card()).toBe(element);
+    client.emit('plan.updated', { threadId: THREAD_ID, plan: plan({ version: 3, lastRunId: RUN_ID, tasks: [
+      { ...first, status: 'completed' }, { ...first, key: 't2', title: 'Complementaria', origin: 'added' },
+    ] }) });
+    expect((await card()).querySelector('li')).toBe(row);
+    expect(screen.getAllByText('Añadida después')).toHaveLength(1);
+  });
+
+  it('retires a completed plan as the answer starts and shows a compact indicator for later pending tasks', async () => {
+    const original = { key: 't1', parent: null, title: 'Original', status: 'pending', reason: null, after: [], declared: [], observed: [] };
+    const client = fakeClient({ messages: earlier, plans: [plan({ tasks: [original], lastRunId: RUN_ID })] });
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    await card();
+    await startStreaming(client);
+    const done = { ...original, status: 'completed' };
+    client.emit('plan.updated', { threadId: THREAD_ID, plan: plan({ version: 2, lastRunId: RUN_ID, tasks: [done] }) });
+    expect(screen.getByTestId('plan-card-1')).toBeTruthy();
+    client.emit('run.delta', { runId: RUN_ID, threadId: THREAD_ID, part: 'text', text: 'Resumen final' });
+    expect(screen.queryByTestId('plan-card-1')).toBeNull();
+    client.emit('plan.updated', { threadId: THREAD_ID, plan: plan({ version: 3, lastRunId: RUN_ID, tasks: [
+      done, { ...original, key: 't2', title: 'Complementaria' },
+    ] }) });
+    expect(screen.queryByTestId('plan-card-1')).toBeNull();
+    fireEvent.click(screen.getByTestId('plan-indicator'));
+    expect((await card()).textContent).toContain('Complementaria');
+  });
+
+  it('compacts complementary work already pending before the answer starts', async () => {
+    const original = { key: 't1', parent: null, title: 'Original', status: 'completed', reason: null, after: [], declared: [], observed: [], origin: 'initial' };
+    const client = fakeClient({ messages: earlier, plans: [plan({ lastRunId: RUN_ID, tasks: [
+      original, { ...original, key: 't2', title: 'Complementaria', status: 'pending', origin: 'added' },
+    ] })] });
+    renderChat(client, { modelRef: MODEL_REF });
+    await loadChat();
+    await card();
+    await startStreaming(client);
+    client.emit('run.delta', { runId: RUN_ID, threadId: THREAD_ID, part: 'text', text: 'Resumen final' });
+    expect(screen.queryByTestId('plan-card-1')).toBeNull();
+    expect(screen.getByTestId('plan-indicator')).toBeTruthy();
+  });
+
   it('attaches an image from the clipboard, removes it and sends without text', async () => {
     const client = fakeClient({ staged: [{ ...imageAttachment, messageId: null, name: 'captura.png', sizeBytes: 3 }] });
     const create = vi.fn(async () => thread);
@@ -1762,15 +1882,14 @@ describe('where the work plan is drawn', () => {
     });
     renderChat(client, { modelRef: MODEL_REF });
     await loadChat();
-    // Put away until asked for; then it is where it was finished.
-    expect(screen.queryByTestId('plan-card-1')).toBeNull();
-    fireEvent.click(screen.getByTestId('plan-ended').querySelector('button')!);
     const finished = await card();
+    expect(finished.querySelector('.plan-head')?.getAttribute('aria-expanded')).toBe('false');
     expect(follows(finished, screen.getByTestId(`msg-msg_${'0'.repeat(25)}3`))).toBe(true);
     expect(screen.getByTestId(`msg-${MSG_ASSISTANT}`).contains(finished)).toBe(true);
   });
 
-  it('folds and hides the completed plan once its run ends, and brings it back on demand (UX-05)', async () => {
+  it('shows the collapsed completed plan after its run and toggles it directly', async () => {
+    globalThis.localStorage.setItem(`cas.plan.open.${PLAN_ID}`, '1');
     const done = [{ key: 't1', parent: null, title: 'Revisar', status: 'completed', reason: null, after: [], declared: [], observed: [] }];
     const open = [{ key: 't1', parent: null, title: 'Revisar', status: 'pending', reason: null, after: [], declared: [], observed: [] }];
     const options: FakeClientOptions = { messages: earlier, plans: [plan({ lastRunId: RUN_ID, tasks: open })] };
@@ -1781,20 +1900,17 @@ describe('where the work plan is drawn', () => {
     // The plan of the run that answers: it stays open at the end while it goes on.
     client.emit('plan.updated', { threadId: THREAD_ID, plan: plan({ version: 2, lastRunId: RUN_ID, tasks: done }) });
     await waitFor(() => expect(screen.getByTestId('plan-card-1').querySelector('.plan-head')!.getAttribute('aria-expanded')).toBe('true'));
-    // The run finishes well with every task done: the card goes away by itself.
+    // The remembered active fold does not open the historical card.
     client.emit('run.completed', { runId: RUN_ID, threadId: THREAD_ID, status: 'completed', assistantMessageId: null, usage: null, durationMs: 10 });
-    await waitFor(() => expect(screen.queryByTestId('plan-card-1')).toBeNull());
-    // It is put away, not deleted: the discreet option brings it back.
-    await waitFor(() => expect(screen.queryByTestId('plan-ended')).toBeTruthy());
-    const hide = screen.getByTestId('plan-ended');
-    expect(follows(screen.getByTestId('chat-scroll').querySelector('.chat-messages')!, hide)).toBe(true);
-    // The option brings the card back to the run that finished it. The
-    // automatic fold still holds: the person decides the fold from here.
-    fireEvent.click(hide.querySelector('button')!);
-    await waitFor(() => expect(screen.queryByTestId('plan-ended')).toBeNull());
+    await waitFor(() => expect(screen.getByTestId('plan-card-1').querySelector('.plan-head')!.getAttribute('aria-expanded')).toBe('false'));
     expect(follows(screen.getByTestId('chat-scroll').querySelector('.chat-messages')!, screen.getByTestId('plan-card-1'))).toBe(true);
-    fireEvent.click(screen.getByTestId('plan-card-1').querySelector('.plan-head')!);
-    await waitFor(() => expect(screen.getByTestId('plan-card-1').querySelector('.plan-head')!.getAttribute('aria-expanded')).toBe('true'));
+    const header = screen.getByTestId('plan-card-1').querySelector('.plan-head')!;
+    expect(screen.queryByText('Revisar')).toBeNull();
+    fireEvent.click(header);
+    expect(header.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('Revisar')).toBeTruthy();
+    fireEvent.click(header);
+    expect(header.getAttribute('aria-expanded')).toBe('false');
     globalThis.localStorage.clear();
   });
 

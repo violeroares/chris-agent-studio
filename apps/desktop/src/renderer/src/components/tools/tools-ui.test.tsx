@@ -5,6 +5,8 @@ import { i18n, initI18n } from '@cas/ui';
 import type { ApprovalDTO, ToolCallDTO } from '@cas/protocol';
 import { ApprovalCard } from './ApprovalCard';
 import { ToolCallGroup } from './ToolCallGroup';
+import { DelegationBlock } from './DelegationBlock';
+import { PlanCard } from '../plan/PlanCard';
 import type { ToolsClient } from './data';
 
 const ID = (n: number) => `${'0'.repeat(25)}${String(n)}`;
@@ -68,6 +70,63 @@ beforeAll(async () => {
   await initI18n('es');
 });
 afterEach(cleanup);
+
+it('renders delegated activity separately and animates only while running', () => {
+  const row = {
+    id: '12345678-1234-1234-1234-123456789012',
+    parentRunId: `run_${ID(1)}`,
+    status: 'running' as const,
+    task: 'Leer README.md',
+    modelRef: { providerId: 'provider', modelId: 'Qwen' },
+    providerName: 'Basalt',
+    tools: ['read'], folders: ['C:\\work'],
+    startedAt: 0, endedAt: 470_000, reasoning: 'Razonamiento propio', result: 'Hallazgo',
+    diagnostic: null,
+    usage: { input: 100, output: 20, cacheRead: 50, cacheWrite: 0, measured: 1, unknown: 0 },
+  };
+  const { container, rerender } = wrap(<DelegationBlock row={row} calls={[call()]} />);
+  expect(container.querySelector('summary strong')?.textContent).toBe('Leer README.md');
+  expect(container.querySelector('summary')?.textContent).not.toContain(row.id.slice(0, 8));
+  expect(container.querySelectorAll('.spin')).toHaveLength(1);
+  rerender(<I18nextProvider i18n={i18n}>
+    <DelegationBlock row={{ ...row, status: 'completed' }} calls={[call()]} />
+  </I18nextProvider>);
+  fireEvent.click(container.querySelector('summary')!);
+  expect(container.querySelectorAll('.spin')).toHaveLength(0);
+  expect(screen.getByText('Qwen · Basalt')).toBeTruthy();
+  expect(screen.getByText('Razonamiento del subagente')).toBeTruthy();
+  expect(screen.getByText('7 min 50 s')).toBeTruthy();
+  expect(screen.getByText(/150 de entrada · 20 de salida/)).toBeTruthy();
+  expect(screen.getByText('Hallazgo')).toBeTruthy();
+  rerender(<I18nextProvider i18n={i18n}>
+    <DelegationBlock row={{ ...row, status: 'partial', diagnostic: 'Delegation read limit reached.' }} calls={[call()]} />
+  </I18nextProvider>);
+  expect(screen.getByText('Delegation read limit reached.')).toBeTruthy();
+  expect(container.querySelector('[data-status="partial"]')).toBeTruthy();
+});
+
+it('shows only explicitly linked attempts on a plan without changing task progress', () => {
+  const planId = `pln_${ID(1)}`;
+  const runId = `run_${ID(1)}`;
+  const attempt = {
+    parentRunId: runId, status: 'partial' as const, task: 'Investigar', modelRef: { providerId: 'p', modelId: 'm' },
+    providerName: null, tools: null, folders: null, startedAt: 0, endedAt: 1,
+    reasoning: '', result: null, diagnostic: 'Límite', usage: null,
+  };
+  const empty = new Set<string>();
+  wrap(<PlanCard plan={{
+    id: planId, threadId: `thr_${ID(1)}`, number: 1, title: 'Plan', state: 'active', version: 1,
+    anchor: { runId, textOffset: 0 }, lastRunId: runId, createdAt: TS, updatedAt: TS,
+    tasks: [{ key: 't1', parent: null, title: 'Investigar', status: 'pending', reason: null, after: [], declared: [], observed: [] }],
+  }} facts={{ liveRunId: runId, awaiting: empty, interrupted: empty, failed: empty, cancelled: empty }}
+    delegations={[
+      { ...attempt, id: 'linked', planTask: { planId, taskKey: 't1' } },
+      { ...attempt, id: 'unlinked' },
+    ]} />);
+  expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('0');
+  expect(screen.getByText(/Subagente linked.*Resultado parcial/)).toBeTruthy();
+  expect(screen.queryByText(/Subagente unlinked/)).toBeNull();
+});
 
 describe('ApprovalCard', () => {
   it('shows what will run and sends only the decision (never the rule)', async () => {

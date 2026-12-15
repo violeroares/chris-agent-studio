@@ -743,7 +743,7 @@ export class PiOperationAuthorizer {
     this.updateToolCall(row.id, {
       status: 'running',
       checkpointId,
-      ...this.attributionFor(context.threadId),
+      ...this.attributionFor(context),
     });
     const checkpointPlan = mapped.classification.checkpoint;
     this.tracked.set(JSON.stringify([context.runId, call.toolCallId]), {
@@ -799,7 +799,7 @@ export class PiOperationAuthorizer {
       inputSummary: JSON.stringify(call.input ?? {}).slice(0, 3_000),
     });
     if (toolName === ARTIFACT_TOOL) {
-      const attribution = this.attributionFor(context.threadId);
+      const attribution = this.attributionFor(context);
       if (attribution.planId !== undefined) this.updateToolCall(row.id, attribution);
     }
     this.options.bus.emit('tool.call', row);
@@ -819,8 +819,12 @@ export class PiOperationAuthorizer {
   }
 
   /** The task in progress when the operation started, if the plans are wired. */
-  private attributionFor(threadId: string): { readonly planId?: string; readonly planTask?: string } {
-    const active = this.options.plans?.activeTask(threadId) ?? null;
+  private attributionFor(context: GateRunContext): { readonly planId?: string; readonly planTask?: string } {
+    if (context.delegatedPlanTask !== undefined) {
+      const link = context.delegatedPlanTask;
+      return link === null ? {} : { planId: link.planId, planTask: link.taskKey };
+    }
+    const active = this.options.plans?.activeTask(context.threadId) ?? null;
     return active === null ? {} : { planId: active.planId, planTask: active.task };
   }
 

@@ -24,7 +24,7 @@ describe('plan behaviour of the agent (E11.1c)', () => {
     const approvals = ctx.answerApprovals('deny');
     await ctx.runUntilSettled(threadId, 'planifica');
     expect(approvals).toEqual([]);
-    expect(names(ctx.requests[0]!)).toEqual(['plan__create', 'plan__update', 'plan__get', 'artifact__save']);
+    expect(names(ctx.requests[0]!)).toEqual(['plan__create', 'plan__update', 'plan__get', 'artifact__save', 'delegate']);
     expect(system(ctx.requests[0]!)).toContain('Never mark as completed what you did not do');
     expect(system(ctx.requests[0]!)).not.toContain('Granted folders');
     expect(await plans(ctx, threadId)).toMatchObject([{ state: 'active' }]);
@@ -32,12 +32,14 @@ describe('plan behaviour of the agent (E11.1c)', () => {
   });
 
   it('puts keys and states, never texts, in front of a later run, and keeps the instructions fixed', async () => {
-    const { ctx, threadId } = await chat([create, start, () => say('paro'), () => say('sigo')]);
+    const { ctx, threadId } = await chat([create, start, () => say('paro'), () => say(''), () => say('sigo')]);
     await ctx.runUntilSettled(threadId, 'planifica');
     // Created during this run: nothing to remind it of.
     expect(users(ctx.requests[2]!)).not.toContain('Note from the app');
+    expect(names(ctx.requests[3]!)).toEqual(['plan__update']);
+    const nextRun = ctx.requests.length;
     await ctx.runUntilSettled(threadId, 'continúa');
-    const later = ctx.requests[3]!;
+    const later = ctx.requests[nextRun]!;
     const note = later.messages.findLast((message) => message.role === 'user')!.parts.at(-1)!;
     expect(note).toMatchObject({ type: 'text', text: expect.stringContaining('plan 1 · v2 · 0/2 · t1 in_progress, t2 pending') });
     expect(note).toMatchObject({ text: expect.not.stringContaining('MARK') });
@@ -46,11 +48,13 @@ describe('plan behaviour of the agent (E11.1c)', () => {
 
   it('holds the note still while the run goes on', async () => {
     const complete: Step = () => useTool('c3', 'plan__update', { plan: 1, v: 2, changes: [{ task: 't1', status: 'completed' }] });
-    const { ctx, threadId } = await chat([create, start, () => say('paro'), complete, () => say('ok')]);
+    const { ctx, threadId } = await chat([create, start, () => say('paro'), () => say(''), complete, () => say('ok'), () => say('')]);
     await ctx.runUntilSettled(threadId, 'planifica');
+    const nextRun = ctx.requests.length;
     await ctx.runUntilSettled(threadId, 'continúa');
     const noteOf = (request: ModelRequest) => request.messages.findLast((message) => message.role === 'user')!.parts.at(-1);
-    expect(noteOf(ctx.requests[4]!)).toEqual(noteOf(ctx.requests[3]!));
+    expect(noteOf(ctx.requests[nextRun]!)).toMatchObject({ text: expect.stringContaining('plan 1 · v2') });
+    expect(noteOf(ctx.requests[nextRun + 1]!)).toEqual(noteOf(ctx.requests[nextRun]!));
   });
 
   it('offers no plan to an agent that has planning off, and refuses one it asks for anyway', async () => {
@@ -59,7 +63,7 @@ describe('plan behaviour of the agent (E11.1c)', () => {
     const { thread } = await ctx.call<{ thread: ThreadSummary }>('threads.create', {});
     await ctx.call('threads.assign', { threadId: thread.id, agentId: agent.id });
     await ctx.runUntilSettled(thread.id, 'planifica');
-    expect(names(ctx.requests[0]!)).toEqual(['artifact__save']);
+    expect(names(ctx.requests[0]!)).toEqual(['artifact__save', 'delegate']);
     expect(system(ctx.requests[0]!)).not.toContain('work plan');
     expect(await ctx.toolCalls(thread.id)).toMatchObject([{ status: 'denied', errorCode: 'TOOL_DISABLED' }]);
   });

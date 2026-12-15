@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { PlanDTO, PlanTaskDTO } from '@cas/protocol';
+import type { DelegationActivity, PlanDTO, PlanTaskDTO } from '@cas/protocol';
+import { delegationStatusLabel } from '../tools/DelegationBlock';
 import { Icon } from '../icons';
 import { openTasks, planMood, planProgress, taskMood, type PlanMood, type RunFacts, type TaskMood } from './status';
 
@@ -25,19 +26,21 @@ function remember(planId: string, open: boolean): void {
 }
 
 /** A plan where the agent started it. It changes in place and is never drawn twice. */
-export function PlanCard({ plan, facts }: { readonly plan: PlanDTO; readonly facts: RunFacts }) {
+export const PlanCard = memo(function PlanCard({ plan, facts, delegations = [], keepOpenDuringRun = false, consultingHistory = false }: {
+  readonly plan: PlanDTO; readonly facts: RunFacts; readonly delegations?: readonly DelegationActivity[];
+  readonly keepOpenDuringRun?: boolean;
+  readonly consultingHistory?: boolean;
+}) {
   const { t } = useTranslation();
   const mood = planMood(plan, facts);
   const progress = planProgress(plan.tasks);
   const [choice, setChoice] = useState<boolean | null>(() => remembered(plan.id));
-  // UX-05 (0.0.9): a card whose every task is done folds itself once the view
-  // knows the run that worked on it has ended. The fold of the running card
-  // does not carry over; a decision taken after the settling is the person's
-  // and survives (and is remembered). The fold is derived while rendering:
-  // no state, no effect, no cascading renders.
+  const [historyOpen, setHistoryOpen] = useState(false);
+  // Opening an active plan does not open its archived summary.
   const complete = plan.tasks.length > 0 && plan.tasks.every((task) => task.status === 'completed');
-  const settled = complete && mood !== 'running' && mood !== 'awaiting';
-  const open = settled ? choice ?? false : choice ?? plan.state === 'active';
+  const settled = !keepOpenDuringRun && complete && mood !== 'running' && mood !== 'awaiting';
+  const history = consultingHistory || settled;
+  const open = history ? historyOpen : choice ?? (keepOpenDuringRun || plan.state === 'active');
   const titles = new Map(plan.tasks.map((task) => [task.key, task.title]));
   const counts = [
     t('e11p_count', { done: progress.done, total: progress.total }),
@@ -47,13 +50,17 @@ export function PlanCard({ plan, facts }: { readonly plan: PlanDTO; readonly fac
   ];
   const title = plan.title === '' ? t('e11p_default') : plan.title;
   const toggle = () => {
+    if (history) {
+      setHistoryOpen(!open);
+      return;
+    }
     remember(plan.id, !open);
     setChoice(!open);
   };
   const resumable = plan.state === 'active' && (mood === 'paused' || mood === 'stopped' || mood === 'failed' || mood === 'unfinished');
   const pending = openTasks(plan);
   return (
-    <section className="plan-card" id={planElementId(plan.id)} data-testid={`plan-card-${String(plan.number)}`} data-mood={mood} aria-label={title}>
+    <section className="plan-card" id={planElementId(plan.id)} data-testid={`plan-card-${String(plan.number)}`} data-mood={mood} data-history={history || undefined} aria-label={title}>
       <button type="button" className="plan-head" aria-expanded={open} onClick={toggle}>
         <b>{title}</b>
         <span className="plan-count">{counts.join(' · ')}</span>
@@ -76,7 +83,8 @@ export function PlanCard({ plan, facts }: { readonly plan: PlanDTO; readonly fac
           {mood === 'awaiting' && <p className="plan-act">{t('e11p_waiting')}</p>}
           <ul>
             {plan.tasks.map((task) => (
-              <TaskRow key={task.key} plan={plan} task={task} mood={taskMood(plan, task, mood)} titles={titles} />
+              <TaskRow key={task.key} plan={plan} task={task} mood={taskMood(plan, task, mood)} titles={titles}
+                attempts={delegations.filter(({ planTask }) => planTask?.planId === plan.id && planTask.taskKey === task.key)} />
             ))}
           </ul>
           {resumable && pending > 0 && <p className="plan-foot">{t('e11p_resume', { count: pending })}</p>}
@@ -84,18 +92,31 @@ export function PlanCard({ plan, facts }: { readonly plan: PlanDTO; readonly fac
       )}
     </section>
   );
-}
+}, (previous, next) => {
+  if (previous.plan !== next.plan || previous.keepOpenDuringRun !== next.keepOpenDuringRun ||
+      previous.consultingHistory !== next.consultingHistory ||
+      planMood(previous.plan, previous.facts) !== planMood(next.plan, next.facts)) return false;
+  if (previous.delegations === next.delegations) return true;
+  const linked = (rows: readonly DelegationActivity[] = []) =>
+    rows.filter((row) => row.planTask?.planId === next.plan.id);
+  const before = linked(previous.delegations);
+  const after = linked(next.delegations);
+  return before.length === after.length && before.every((row, index) =>
+    row.id === after[index]?.id && row.status === after[index]?.status && row.planTask?.taskKey === after[index]?.planTask?.taskKey);
+});
 
 function TaskRow({
   plan,
   task,
   mood,
   titles,
+  attempts,
 }: {
   readonly plan: PlanDTO;
   readonly task: PlanTaskDTO;
   readonly mood: TaskMood;
   readonly titles: ReadonlyMap<string, string>;
+  readonly attempts: readonly DelegationActivity[];
 }) {
   const { t } = useTranslation();
   const children = plan.tasks.filter((child) => child.parent === task.key);
@@ -114,6 +135,7 @@ function TaskRow({
     <>
       <span className="task-mark" aria-hidden="true" />
       <span className="plan-text">{task.title}</span>
+      {task.origin === 'added' && <span className="plan-task-origin">{t('planTaskAddedLater')}</span>}
       <span className="sr">{t(`e11p_task_${mood}`)}</span>
     </>
   );
@@ -132,6 +154,11 @@ function TaskRow({
           ))}
         </details>
       )}
+      {attempts.length > 0 && <div className="plan-delegations">
+        {attempts.map((attempt) => (
+          <a key={attempt.id} href={`#delegation-${attempt.id}`}>{t('delegationAgent', { id: attempt.id.slice(0, 8) })} · {t(delegationStatusLabel[attempt.status])}</a>
+        ))}
+      </div>}
     </li>
   );
 }

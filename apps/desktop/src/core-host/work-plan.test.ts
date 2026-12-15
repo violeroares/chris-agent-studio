@@ -21,6 +21,7 @@ describe('agent work plans (E11.1)', () => {
         () => useTool('c2', 'plan__update', { plan: 1, v: 1, changes: [{ task: 't1', status: 'in_progress' }] }),
         () => useTool('c3', 'ls', { path: '.' }),
         () => say('listo'),
+        () => say(''), // Reconciliation finds no further status change.
         () => useTool('c4', 'plan__get', {}),
         () => say('sigo'),
       ],

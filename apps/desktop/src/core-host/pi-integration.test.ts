@@ -93,6 +93,29 @@ describe('the Pi engine end to end', () => {
     expect(calls[0]?.status).not.toBe('succeeded');
   });
 
+  it('gives a delegated agent the parent read approval and refuses paths outside that scope', async () => {
+    const folder = tempDir();
+    const outside = tempDir();
+    writeFileSync(join(folder, 'allowed.txt'), 'Granted evidence');
+    writeFileSync(join(outside, 'denied.txt'), 'Private evidence');
+    const ctx = await setup({
+      script: [
+        () => useTool('delegate-task', 'delegate', { task: 'Read the evidence' }),
+        () => useTool('child-read', 'read', { path: 'allowed.txt' }),
+        () => useTool('child-denied', 'read', { path: join(outside, 'denied.txt') }),
+        () => say('Child finished'),
+        () => say('Parent finished'),
+      ],
+    });
+    const { thread } = await ctx.project(folder, 'read');
+    ctx.answerApprovals('allow_once');
+    expect((await ctx.runUntilSettled(thread.id, 'Check evidence')).status).toBe('completed');
+    expect(ctx.requests).toHaveLength(5);
+    expect(JSON.stringify(ctx.requests[2]?.messages)).toContain('Granted evidence');
+    expect(JSON.stringify(ctx.requests[3]?.messages)).not.toContain('Private evidence');
+    expect(JSON.stringify(ctx.requests[4]?.messages)).toContain('Child finished');
+  });
+
   it('writes after approval, journals it and checkpoints it', async () => {
     const folder = tempDir();
     writeFileSync(join(folder, 'a.txt'), 'before');
@@ -237,6 +260,97 @@ describe('the Pi engine end to end', () => {
     expect(plans).toHaveLength(1);
     expect(plans[0]?.title).toBe('Informe');
     expect(plans[0]?.tasks.map((task) => [task.title, task.status])).toEqual([['Leer','completed'], ['Editar','pending'], ['Validar','pending']]);
+  });
+
+  it('reconciles the delivered summary once while leaving unrelated plan tasks open', async () => {
+    const ctx = await setup({ script: [
+      () => useTool('plan-create', 'plan__create', {
+        replaces: 0, title: 'Informe',
+        tasks: [{ ref: 'a', title: 'Presentar resumen' }, { ref: 'b', title: 'Validar posteriormente' }],
+      }),
+      () => say('Resumen entregado.'),
+      () => useTool('review', 'plan__update', {
+        plan: 1, v: 1, changes: [{ task: 't1', status: 'completed', evidence: 'Resumen entregado en este turno' }],
+      }),
+    ] });
+    const { thread } = await ctx.project(tempDir(), 'read');
+    expect((await ctx.runUntilSettled(thread.id, 'presenta el resumen')).status).toBe('completed');
+    expect(ctx.requests).toHaveLength(3);
+    expect(JSON.stringify(ctx.requests[2])).toContain('Your answer is already delivered');
+    const { plans } = await ctx.call<{ plans: PlanDTO[] }>('plan.list', { threadId: thread.id });
+    expect(plans[0]?.tasks.map(({ status }) => status)).toEqual(['completed', 'pending']);
+    const { messages } = await ctx.call<{ messages: MessageDTO[] }>('messages.list', { threadId: thread.id });
+    expect(messages.at(-1)?.text).toBe('Resumen entregado.');
+  });
+
+  it('lets plan reconciliation correct a no-op and record a blocker without claiming completion', async () => {
+    const ctx = await setup({ script: [
+      () => useTool('create', 'plan__create', {
+        replaces: 0, title: 'Research',
+        tasks: [{ ref: 'dispatch', title: 'Dispatch research' }, { ref: 'validation', title: 'Validate missing evidence' }],
+      }),
+      () => say('Research dispatched. The findings omit validation.'),
+      () => useTool('no-op', 'plan__update', { plan: 1, v: 1, changes: [{ task: 't1', status: 'pending' }] }),
+      () => useTool('corrected', 'plan__update', { plan: 1, v: 1, changes: [
+        { task: 't1', status: 'completed', evidence: 'Research dispatched' },
+        { task: 't2', status: 'blocked', reason: 'Findings omit validation' },
+      ] }),
+    ] });
+    const { thread } = await ctx.project(tempDir(), 'read');
+    expect((await ctx.runUntilSettled(thread.id, 'Report progress honestly')).status).toBe('completed');
+    expect(ctx.requests).toHaveLength(4);
+    expect(JSON.stringify(ctx.requests[3])).toContain('No plan status changed');
+    const { plans } = await ctx.call<{ plans: PlanDTO[] }>('plan.list', { threadId: thread.id });
+    expect(plans[0]?.tasks.map(({ status }) => status)).toEqual(['completed', 'blocked']);
+  });
+
+  it.each([5, 22])('lets a delegation explore %i turns and finish naturally in Pi', async (reads) => {
+    const folder = tempDir();
+    for (let index = 0; index < reads; index++) writeFileSync(join(folder, `source-${index}.txt`), `Evidence ${index}`);
+    const ctx = await setup({ script: [
+      () => useTool('delegate-research', 'delegate', { task: 'Research the workspace' }),
+      ...Array.from({ length: reads }, (_, index) => () => useTool(`read-${index}`, 'read', { path: `source-${index}.txt` })),
+      () => say('Findings with remaining uncertainty'),
+      () => say('Parent answer'),
+    ] });
+    const { thread } = await ctx.project(folder, 'read');
+    ctx.answerApprovals('allow_once');
+    expect((await ctx.runUntilSettled(thread.id, 'delegate research')).status).toBe('completed');
+    expect(ctx.requests).toHaveLength(reads + 3);
+    const rows = ctx.services.runtime.listDelegations(thread.id);
+    expect(rows[0]).toMatchObject({
+      status: 'completed',
+      diagnostic: null,
+      result: 'Findings with remaining uncertainty',
+    });
+  });
+
+  it('uses Pi auto-compaction inside a delegated session and accounts for its summary', async () => {
+    const folder = tempDir();
+    writeFileSync(join(folder, 'sample.txt'), 'Some evidence');
+    const read = (id: string) => useTool(id, 'read', { path: 'sample.txt' });
+    const ctx = await setup({
+      contextWindow: 40000,
+      summary: 'Compacted delegated evidence',
+      script: [
+        () => useTool('delegate-compact', 'delegate', { task: 'Research evidence' }),
+        () => read('first'),
+        () => [...say('a'.repeat(65000)).slice(0, 1), ...read('second')],
+        () => [{ type: 'usage', inputTokens: 32000, outputTokens: 12, exact: true }, ...read('third')],
+        () => say('Delegated report after compaction'),
+        () => say('Parent report'),
+      ],
+    });
+    const { thread } = await ctx.project(folder, 'read');
+    ctx.answerApprovals('allow_once');
+    expect((await ctx.runUntilSettled(thread.id, 'Delegate')).status).toBe('completed');
+    const [child] = ctx.services.runtime.listDelegations(thread.id);
+    expect(child).toMatchObject({ status: 'completed', result: 'Delegated report after compaction' });
+    const transcript = readFileSync(join(ctx.dataDir, 'pi-sessions', `${child?.id}.jsonl`), 'utf8');
+    expect(transcript).toContain('"type":"compaction"');
+    expect(transcript).toContain('Compacted delegated evidence');
+    expect(ctx.requests.filter((request) => !request.tools)).toHaveLength(1);
+    expect(child?.usage).toMatchObject({ measured: 1, unknown: 4 });
   });
 
   it('keeps the conversation across runs (the Pi session holds the history)', async () => {
@@ -419,16 +533,16 @@ it('emits per-request numeric performance metrics without prompt content', async
   expect(entries.map((e) => e.kind)).toEqual(['inference', 'run']);
   expect(JSON.stringify(entries)).not.toContain('DO_NOT_LOG');
 });
-it('interrupts repeated unchanged observations at a safe turn boundary', async () => {
+it('leaves completion to Pi when a parent repeats a permitted observation', async () => {
   const folder = tempDir();
   writeFileSync(join(folder, 'a.txt'), 'constant');
   const ctx = await setup({
-    script: Array.from({ length: 7 }, (_, i) => () => useTool('repeat' + i, 'read', { path: 'a.txt' })),
+    script: [...Array.from({ length: 7 }, (_, i) => () => useTool('repeat' + i, 'read', { path: 'a.txt' })), () => say('done')],
   });
   const { thread } = await ctx.project(folder, 'read');
   const run = await ctx.runUntilSettled(thread.id, 'read');
-  expect(run.status).toBe('interrupted');
-  expect(ctx.requests).toHaveLength(5);
+  expect(run.status).toBe('completed');
+  expect(ctx.requests).toHaveLength(8);
 });
 
 it('refreshes instructions even in the same directory and ignores .pi prompt files', async () => {

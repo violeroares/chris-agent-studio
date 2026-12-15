@@ -84,6 +84,7 @@ export const PLAN_INSTRUCTIONS = [
   'Use a work plan (plan__create) for work with several stages: changes across files or components, audits and research, work that needs implementation and then validation, or work likely to span several runs. Do not plan for simple questions or direct answers.',
   'Mark a task in_progress before starting it, and update it as soon as it is done, blocked or failed, not only at the end. Send the update in the same reply as the calls of the next step. Add tasks you discover. Never mark as completed what you did not do.',
   'Use plan__update to record each real change of task status. List tasks in execution order, with inspection before implementation and checks after it.',
+  'Before ending an answer, reconcile the active plan with the work actually delivered. If presenting the answer is itself a task, account for that task too. Leave unfinished tasks open.',
   'After an interruption or a summary, read the plan before continuing and do not add tasks that already exist.',
 ].join('\n');
 

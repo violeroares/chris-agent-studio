@@ -36,6 +36,11 @@ async function deletedConversation() {
   ctx.answerApprovals('allow_once');
   await ctx.call('threads.rename', { threadId: thread.id, title: 'MARK_TITLE' });
   await ctx.runUntilSettled(thread.id, 'MARK_USER');
+  const run = ctx.driver.get<{ id: string }>('SELECT id FROM runs WHERE thread_id = ?', [thread.id])!.id;
+  ctx.driver.run(
+    "INSERT INTO delegations (id, parent_thread_id, parent_run_id, parent_call_id, status, activity_json) VALUES ('child', ?, ?, 'c4', 'partial', ?)",
+    [thread.id, run, JSON.stringify({ result: 'MARK_DELEGATION' })],
+  );
   await ctx.call('threads.delete', { threadId: thread.id });
   return { ctx, thread };
 }
@@ -43,7 +48,7 @@ async function deletedConversation() {
 describe('deleting a conversation (E11.1a)', () => {
   it('leaves none of its content in the database', async () => {
     const { ctx } = await deletedConversation();
-    for (const marker of ['MARK_USER', 'MARK_ANSWER', 'MARK_TITLE', 'MARK_FILE', 'MARK_PLAN']) {
+    for (const marker of ['MARK_USER', 'MARK_ANSWER', 'MARK_TITLE', 'MARK_FILE', 'MARK_PLAN', 'MARK_DELEGATION']) {
       expect(placesHolding(ctx, marker), marker).toEqual([]);
     }
   });
@@ -72,6 +77,7 @@ describe('after a conversation is deleted (E11.1a)', () => {
     q("INSERT INTO thread_plans (thread_id, tasks, updated_at) VALUES (?, 'MARK_LATE', 'x')", thread.id);
     q("INSERT INTO plans (id, thread_id, number, state, version, created_at, updated_at) VALUES ('pln_late', ?, 9, 'active', 1, 1, 1)", thread.id);
     q("INSERT INTO plan_events (plan_id, thread_id, seq, change_json, at) VALUES ('pln_late', ?, 1, 'MARK_LATE', 1)", thread.id);
+    q("INSERT INTO delegations (id, parent_thread_id, parent_run_id, parent_call_id, status, activity_json) VALUES ('late', ?, ?, 'c5', 'partial', 'MARK_LATE')", thread.id, run);
     q("INSERT INTO operation_journal (id, run_id, tool_call_id, tool_name, summary, operation_digest, phase, idempotent, trust_level, canonical_json, at) VALUES ('jrn_01ARZ3NDEKTSV4RRFFQ69G5FAV', ?, 'tcl_01ARZ3NDEKTSV4RRFFQ69G5FAV', 'fs.write_file', 'MARK_LATE', ?, 'intent', 0, 'N1', 'MARK_LATE', 1)", run, 'a'.repeat(64));
     expect(placesHolding(ctx, 'MARK_LATE')).toEqual([]);
     // An operation nobody can vouch for stays in view (R3.1), without what described it (D12).
@@ -164,7 +170,7 @@ describe('the work plan and the scope of a conversation (E11.1a)', () => {
   const results = (ctx: Ctx) => JSON.stringify(ctx.requests.at(-1)!.messages.filter((message) => message.role === 'tool').at(-1));
 
   async function movedAway(after: ReturnType<typeof create>[]) {
-    const ctx = await setup({ script: [create('c1', 'MARK_PLAN'), () => say('ok'), ...after, () => say('ok')] });
+    const ctx = await setup({ script: [create('c1', 'MARK_PLAN'), () => say('ok'), () => say(''), ...after, () => say('ok')] });
     const home = await ctx.project(tempDir(), 'read');
     await ctx.runUntilSettled(home.thread.id, 'planifica');
     const other = await ctx.project(tempDir(), 'read');
@@ -176,7 +182,7 @@ describe('the work plan and the scope of a conversation (E11.1a)', () => {
     const { ctx, threadId } = await movedAway([read('c2')]);
     await ctx.runUntilSettled(threadId, 'sigue');
     expect(results(ctx)).toContain('There is no plan here.');
-    expect(JSON.stringify(ctx.requests.slice(2))).not.toContain('MARK_PLAN');
+    expect(JSON.stringify(ctx.requests.slice(3))).not.toContain('MARK_PLAN');
   });
 
   it('refuses to change a plan it may not show, and keeps it for the user', async () => {
@@ -202,7 +208,7 @@ describe('the work plan and the scope of a conversation (E11.1a)', () => {
   });
 
   it('withholds it once one of the folders it was written with is revoked', async () => {
-    const ctx = await setup({ script: [create('c1', 'MARK_PLAN'), () => say('ok'), read('c2'), () => say('ok')] });
+    const ctx = await setup({ script: [create('c1', 'MARK_PLAN'), () => say('ok'), () => say(''), read('c2'), () => say('ok')] });
     const home = await ctx.project(tempDir(), 'read');
     const withBoth = await ctx.addFolder(home.project.id, tempDir());
     await ctx.runUntilSettled(home.thread.id, 'planifica');
@@ -228,7 +234,7 @@ describe('the work plan and the scope of a conversation (E11.1a)', () => {
   });
 
   it('keeps where a title was written when only its status changes', async () => {
-    const ctx = await setup({ script: [create('c1', 'MARK_PLAN'), () => say('ok'), update('c2'), () => say('ok')] });
+    const ctx = await setup({ script: [create('c1', 'MARK_PLAN'), () => say('ok'), () => say(''), update('c2'), () => say('ok')] });
     const home = await ctx.project(tempDir(), 'read');
     const written = () =>
       ctx.driver.all<{ origin_json: string }>("SELECT origin_json FROM plan_events WHERE change_json LIKE '%MARK_PLAN tarea%'");

@@ -47,6 +47,8 @@ export interface GateRunContext {
   readonly threadId: string;
   readonly projectId: string | null;
   readonly signal: AbortSignal;
+  /** Delegated calls use only their explicit association. Null means unlinked. */
+  readonly delegatedPlanTask?: { readonly planId: string; readonly taskKey: string } | null;
 }
 
 export type GateDecision =

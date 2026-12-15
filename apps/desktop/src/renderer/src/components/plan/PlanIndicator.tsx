@@ -11,7 +11,10 @@ function useCardVisible(planId: string | null, root: RefObject<HTMLElement | nul
   useEffect(() => {
     const card = planId === null ? null : document.getElementById(planElementId(planId));
     if (planId === null || card === null || typeof IntersectionObserver === 'undefined') return undefined;
-    const observer = new IntersectionObserver((entries) => setSeen({ planId, visible: entries.some((entry) => entry.isIntersecting) }), {
+    const observer = new IntersectionObserver((entries) => {
+      const visible = entries.some((entry) => entry.isIntersecting);
+      setSeen((current) => current?.planId === planId && current.visible === visible ? current : { planId, visible });
+    }, {
       root: root.current,
     });
     observer.observe(card);
@@ -26,17 +29,21 @@ export function PlanIndicator({
   facts,
   scrollRoot,
   drawn,
+  compactPlanId,
+  onReveal,
 }: {
   readonly plans: readonly PlanDTO[];
   readonly facts: RunFacts;
   readonly scrollRoot: RefObject<HTMLElement | null>;
   /** Moves when the cards on screen may have been drawn anew. */
   readonly drawn: string;
+  readonly compactPlanId?: string | undefined;
+  readonly onReveal?: (planId: string) => void;
 }) {
   const { t } = useTranslation();
   const plan = plans.find((candidate) => candidate.state === 'active' && openTasks(candidate) > 0) ?? null;
   const visible = useCardVisible(plan?.id ?? null, scrollRoot, drawn);
-  if (plan === null || visible) return null;
+  if (plan === null || (visible && plan.id !== compactPlanId)) return null;
   const mood = planMood(plan, facts);
   const progress = planProgress(plan.tasks);
   const task = mood === 'running' ? currentTask(plan) : null;
@@ -47,7 +54,10 @@ export function PlanIndicator({
       data-testid="plan-indicator"
       data-mood={mood}
       title={t('e11p_goto')}
-      onClick={() => document.getElementById(planElementId(plan.id))?.scrollIntoView({ block: 'start' })}
+      onClick={() => {
+        if (plan.id === compactPlanId) onReveal?.(plan.id);
+        else document.getElementById(planElementId(plan.id))?.scrollIntoView({ block: 'start' });
+      }}
     >
       <Icon name="tasks" size="sm" />
       <span className="plan-mini-count">{t('e11p_indicator', { done: progress.done, total: progress.total })}</span>

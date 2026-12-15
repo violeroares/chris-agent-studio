@@ -2,6 +2,16 @@
 
 Versiones de la aplicación de escritorio (`apps/desktop/package.json`). Los paquetes internos del monorepo no se publican y no se versionan con ella.
 
+## 0.0.14 — subagentes automáticos y experiencia de conversación
+
+Instalador de Windows x64 por usuario y sin firma. Esta versión incorpora persistencia para las delegaciones y su vínculo con el plan de tareas.
+
+- **Subagentes:** el agente principal puede delegar tareas de solo lectura en sesiones Pi independientes, con cancelación, historial y consumo por subagente. Las inferencias comparten el límite del backend efectivo, con un cupo inicial para Basalt.
+- **Pi SDK FIRST:** Pi gestiona el ciclo de ejecución, contexto y compactación. CAS elimina sus límites artificiales de lecturas, turnos, duración y consumo acumulado.
+- **Plan de tareas:** sincroniza la actividad de las delegaciones, distingue tareas complementarias y muestra el plan finalizado contraído junto a la respuesta.
+- **Actividad:** agrupa razonamiento y herramientas cronológicamente. Las tarjetas de subagentes muestran la tarea, su estado y la duración en un formato legible.
+- **Conversaciones y proyectos:** área desplazable hasta el borde inferior, compositor flotante y controles sobre un fondo continuo, con margen dinámico para acceder a la última respuesta.
+
 ## 0.0.13 — contexto, adjuntos y actividad del agente
 
 Instalador de Windows x64 por usuario y sin firma. Sin migraciones ni cambios de perfil: actualiza sobre 0.0.12 conservando proyectos, conversaciones, configuración, proveedores, modelos y adjuntos. Desarrollado por CAS; verificación y publicación por Claude.

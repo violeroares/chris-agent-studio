@@ -66,6 +66,7 @@ export function purgeConversation(driver: SqlDriver, threadId: string, choices: 
   for (const table of DELETED_TABLES) {
     driver.run(`DELETE FROM ${table} WHERE thread_id = ?`, [threadId]);
   }
+  driver.run('DELETE FROM delegations WHERE parent_thread_id = ?', [threadId]);
   // The keys of the artifacts stay; the link, which no longer leads anywhere, goes.
   driver.run(
     'UPDATE artifacts SET project_id = (SELECT project_id FROM threads WHERE id = ?), thread_id = NULL WHERE thread_id = ?',

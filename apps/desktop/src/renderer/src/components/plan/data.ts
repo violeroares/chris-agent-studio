@@ -7,9 +7,14 @@ interface PlanClient {
 }
 
 /** A plan seen is only replaced by a later version of it: events may repeat or arrive late. */
-export function merge(plans: readonly PlanDTO[], incoming: PlanDTO): PlanDTO[] {
-  const known = plans.find((plan) => plan.id === incoming.id);
-  if (known !== undefined && known.version > incoming.version) return [...plans];
+export function merge(plans: readonly PlanDTO[], incoming: PlanDTO): readonly PlanDTO[] {
+  const index = plans.findIndex((plan) => plan.id === incoming.id);
+  const known = plans[index];
+  if (known !== undefined) {
+    if (known.version > incoming.version ||
+        (known.version === incoming.version && JSON.stringify(known) === JSON.stringify(incoming))) return plans;
+    return plans.map((plan, position) => position === index ? incoming : plan);
+  }
   return [...plans.filter((plan) => plan.id !== incoming.id), incoming].sort((a, b) => a.number - b.number);
 }
 
@@ -22,11 +27,11 @@ export function usePlans(client: PlanClient | null, threadId: string | null, ref
         (raw) => {
           const parsed = planListResultSchema.safeParse(raw);
           if (!current() || !parsed.success) return;
-          setState((previous) => ({
-            threadId: id,
+          setState((previous) => {
             // An event may have arrived while the list was on its way.
-            plans: parsed.data.plans.reduce(merge, previous.threadId === id ? [...previous.plans] : []),
-          }));
+            const plans = parsed.data.plans.reduce<readonly PlanDTO[]>(merge, previous.threadId === id ? previous.plans : []);
+            return previous.threadId === id && plans === previous.plans ? previous : { threadId: id, plans };
+          });
         },
         () => undefined,
       );
@@ -46,7 +51,10 @@ export function usePlans(client: PlanClient | null, threadId: string | null, ref
     return client.onEvent?.('plan.updated', (raw: unknown) => {
       const parsed = planUpdatedPayloadSchema.safeParse(raw);
       if (!parsed.success || parsed.data.threadId !== threadId) return;
-      setState((previous) => ({ threadId, plans: merge(previous.threadId === threadId ? previous.plans : [], parsed.data.plan) }));
+      setState((previous) => {
+        const plans = merge(previous.threadId === threadId ? previous.plans : [], parsed.data.plan);
+        return previous.threadId === threadId && plans === previous.plans ? previous : { threadId, plans };
+      });
     });
   }, [client, threadId]);
   return state.threadId === threadId ? state.plans : [];

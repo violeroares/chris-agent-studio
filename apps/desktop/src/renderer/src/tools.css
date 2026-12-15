@@ -325,3 +325,57 @@ fieldset.field {
   overflow-wrap: anywhere;
 }
 .tool-full-text { white-space: pre-wrap; }
+.delegation-card {
+  margin: 6px 0;
+  border: 1px solid var(--line2);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  min-width: 0;
+}
+
+.delegation-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+  align-items: start;
+  gap: 8px;
+  padding: 9px 12px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--ink2);
+  font-size: var(--fs-ui);
+}
+
+.delegation-header::-webkit-details-marker { display: none; }
+.delegation-header:hover { color: var(--ink); }
+.delegation-header:focus-visible { outline-offset: -2px; }
+.delegation-heading { display: grid; gap: 2px; min-width: 0; }
+.delegation-heading strong { color: var(--ink); }
+.delegation-task, .delegation-meta, .delegation-diagnostic { overflow-wrap: anywhere; }
+.delegation-card:not([open]) .delegation-task { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.delegation-duration { grid-column: 4; color: var(--ink3); font-variant-numeric: tabular-nums; }
+.delegation-status { grid-column: 3; white-space: nowrap; }
+.delegation-chevron { grid-column: 5; }
+.delegation-card[data-status="failed"] .delegation-status,
+.delegation-card[data-status="partial"] .delegation-status { color: var(--warn); }
+.delegation-card[open] .delegation-chevron { transform: rotate(90deg); }
+.delegation-body { display: grid; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line2); min-width: 0; }
+.delegation-meta { display: grid; gap: 2px; color: var(--ink2); }
+.delegation-diagnostic { color: var(--ink3); font-size: var(--fs-ui); }
+.delegation-body .tool-rows { max-height: none; overflow: visible; }
+.plan-delegations { display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 0 8px 5px 24px; }
+.plan-delegations a { color: var(--ink2); font-size: var(--fs-ui); }
+
+@media (max-width: 650px) {
+  .delegation-header { grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 4px 7px; }
+  .delegation-heading { grid-column: 2 / 4; }
+  .delegation-chevron { grid-column: 4; grid-row: 1; }
+  .delegation-status { grid-column: 2; grid-row: 2; white-space: normal; }
+  .delegation-duration { grid-column: 3; grid-row: 2; }
+}
+
+.delegation-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
