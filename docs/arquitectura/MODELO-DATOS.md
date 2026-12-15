@@ -43,6 +43,8 @@ Convenciones: `id TEXT PRIMARY KEY` (ULID con prefijo), `created_at`/`updated_at
 - `projects(id, name, description, instructions, default_agent_id, default_model_json, mode_default, archived_at, …)`
 - `project_folders(id, project_id, path, kind['folder'|'repo'], access['read'|'write'], vcs['git'|null], remote_url, added_at)`
 - `project_docs(id, project_id, title, path_or_blob, kind)` — en R2: `project_docs(id, project_id, title, content, created_at, updated_at)` (ADR-049)
+- `project_files(id, project_id, name, mime_type, kind['image'|'document'|'other'], size_bytes, sha256, created_at)` — archivos incorporados al proyecto (migración `0035`, ADR-114): el contenido vive en el store de blobs administrado por la app (`project-blobs` bajo `dataDir`), deduplicado por `sha256`; la fila no guarda ruta alguna.
+- `project_pins(id, project_id, resource_key, kind['folder'|'file'|'doc'|'projectFile'], folder_id NULL, rel_path NULL, doc_id NULL, file_id NULL, created_at)` — fijados del proyecto (migración `0035`, ADR-114): referencias únicas por `(project_id, resource_key)`; fijar nunca copia ni concede acceso.
 
 ### Conversaciones
 - `threads(id, project_id NULL, parent_thread_id NULL, role['chat'|'coordinator'|'worker'], mode['chat'|'work'|'code'], title, agent_id, status, objective, created_by['user'|'agent'], active_leaf_message_id, …)` — `mode`: desde CAS 0.0.15 hay dos modos principales (Chat y Code); `'work'` es un valor **legacy** que se conserva para que las conversaciones anteriores sigan parseando y queden accesibles, clasificadas en Chat por el renderer (ADR-113). No se crean conversaciones nuevas con `'work'`.

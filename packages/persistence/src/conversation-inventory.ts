@@ -67,6 +67,8 @@ export const CONVERSATION_INVENTORY: Readonly<Record<string, InventoryEntry>> = 
   models: entry('unrelated', '', 'provider_id model_id info_json source user_overrides_json'),
   permission_settings: entry('unrelated', '', 'scope target_id layer_json'),
   project_docs: entry('unrelated', '', 'id project_id title content'),
+  project_files: entry('unrelated', '', 'id project_id name mime_type kind sha256'),
+  project_pins: entry('unrelated', '', 'id project_id resource_key kind folder_id rel_path doc_id file_id'),
   project_folders: entry('unrelated', '', 'id project_id path path_key kind access'),
   projects: entry('unrelated', '', 'id name description instructions default_agent_id default_model_json'),
   providers: entry('unrelated', '', 'id kind name location base_url credential_id settings_json'),

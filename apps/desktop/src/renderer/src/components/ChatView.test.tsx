@@ -252,6 +252,7 @@ function renderChat(
     threadOverride?: ThreadSummary;
     embeddedProject?: boolean;
     getLiveRun?: (threadId: string) => LiveRunState | null;
+    onFork?: ((messageId: string, include: boolean, text: string) => void) | undefined;
   } = {},
 ) {
   const onModelRefChange = vi.fn();
@@ -268,6 +269,7 @@ function renderChat(
         onOpenSettings={onOpenSettings}
         interactive={overrides.interactive ?? true}
         embeddedProject={overrides.embeddedProject ?? false}
+        onFork={overrides.onFork}
       />
     </I18nextProvider>,
   );
@@ -2082,5 +2084,130 @@ describe('the embedded project view stays identical across Chat and Code (E1 fix
     expect(outsideCode.placeholder).toBe('Pide un cambio, una revisión o una prueba en el repositorio');
     // A chat conversation outside grows no coding controls.
     expect(await projectView('code', thread, false)).toEqual({ controls: false, placeholder: 'Escribe un mensaje…' });
+  });
+});
+
+describe('user bubbles render Markdown (0.0.16)', () => {
+  const longText = Array.from({ length: 12 }, (_, i) => `línea ${i + 1}`).join('\n');
+
+  /** The clamp div of a user bubble (the element that folds a long message). */
+  const clampOf = (): HTMLElement | null =>
+    screen.getByTestId(`msg-${MSG_USER}`).querySelector('.bubble > div');
+
+  it('renders the Markdown subset in the user bubble, in Chat, Code and project views', async () => {
+    const text = [
+      '# Título',
+      '',
+      'Párrafo con **negrita**, *cursiva* y `código`.',
+      '',
+      '- uno',
+      '- dos',
+      '',
+      '> cita',
+      '',
+      '| A | B |',
+      '| --- | --- |',
+      '| 1 | 2 |',
+      '',
+      'Un [enlace](https://example.com) final.',
+      '',
+      '```ts',
+      'const x = 1;',
+      '```',
+    ].join('\n');
+    for (const view of ['chat', 'code', 'project'] as const) {
+      cleanup();
+      renderChat(
+        fakeClient({ messages: [message({ text })] }),
+        view === 'project'
+          ? { modelRef: MODEL_REF, embeddedProject: true }
+          : { modelRef: MODEL_REF, threadOverride: view === 'code' ? { ...thread, mode: 'code' } : thread },
+      );
+      await loadChat();
+      const bubble = screen.getByTestId(`msg-${MSG_USER}`).querySelector('.bubble') as HTMLElement;
+      // The same safe subset the answers use, with its shared classes.
+      expect(bubble.querySelector('h1.md-h1')?.textContent).toBe('Título');
+      expect(bubble.querySelector('strong')?.textContent).toBe('negrita');
+      expect(bubble.querySelector('em')?.textContent).toBe('cursiva');
+      expect(bubble.querySelector('code.md-code')?.textContent).toBe('código');
+      expect(bubble.querySelectorAll('ul.md-list li')).toHaveLength(2);
+      expect(bubble.querySelector('blockquote.md-quote')?.textContent).toBe('cita');
+      expect(bubble.querySelectorAll('table.md-table td')).toHaveLength(2);
+      expect(bubble.querySelector('.md-table-wrap')?.querySelector('table')).toBeTruthy();
+      expect(bubble.textContent).toContain('enlace');
+      expect(bubble.textContent).not.toContain('https://example.com');
+      expect(bubble.querySelector('[data-testid="md-code-block"] pre code')?.textContent).toBe('const x = 1;');
+    }
+  });
+
+  it('keeps markup inert in the user bubble: tags stay literal text', async () => {
+    renderChat(fakeClient({ messages: [message({ text: '<script>alert(1)</script> y <img src=x onerror=alert(2)>' })] }), {
+      modelRef: MODEL_REF,
+    });
+    await loadChat();
+    const bubble = screen.getByTestId(`msg-${MSG_USER}`).querySelector('.bubble') as HTMLElement;
+    expect(bubble.querySelector('script')).toBeNull();
+    expect(bubble.querySelector('img')).toBeNull();
+    expect(bubble.textContent).toContain('<script>alert(1)</script>');
+    expect(bubble.textContent).toContain('<img src=x onerror=alert(2)>');
+  });
+
+  it('folds a long user message with «Mostrar más/menos» over the rendered Markdown', async () => {
+    renderChat(fakeClient({ messages: [message({ text: longText })] }), { modelRef: MODEL_REF });
+    await loadChat();
+    const article = screen.getByTestId(`msg-${MSG_USER}`);
+    const more = screen.getByRole('button', { name: 'Mostrar más' });
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+    expect(clampOf()?.classList.contains('bubble-clamp')).toBe(true);
+    // The fold wraps the rendered Markdown, not the raw text.
+    expect(article.querySelector('.bubble .chat-md')?.textContent).toContain('línea 1');
+    fireEvent.click(more);
+    expect(screen.getByRole('button', { name: 'Mostrar menos' }).getAttribute('aria-expanded')).toBe('true');
+    expect(clampOf()?.classList.contains('bubble-clamp')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Mostrar menos' }));
+    expect(clampOf()?.classList.contains('bubble-clamp')).toBe(true);
+  });
+
+  it('leaves a short user message unfolded', async () => {
+    renderChat(fakeClient({ messages: [message({ text: 'hola **mundo**' })] }), { modelRef: MODEL_REF });
+    await loadChat();
+    expect(screen.queryByRole('button', { name: 'Mostrar más' })).toBeNull();
+    expect(clampOf()?.classList.contains('bubble-clamp')).toBe(false);
+    expect(clampOf()?.querySelector('strong')?.textContent).toBe('mundo');
+  });
+
+  it('fades the folded end only when the rendered content overflows the fold', async () => {
+    renderChat(fakeClient({ messages: [message({ text: longText })] }), { modelRef: MODEL_REF });
+    await loadChat();
+    const clamp = clampOf() as HTMLElement;
+    // jsdom measures nothing: without a real overflow the fade stays off.
+    expect(clamp.classList.contains('bubble-fade')).toBe(false);
+    // The fold re-measures each time it closes: a real overflow brings the fade.
+    Object.defineProperty(clamp, 'scrollHeight', { value: 400, configurable: true });
+    Object.defineProperty(clamp, 'clientHeight', { value: 186, configurable: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Mostrar más' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Mostrar menos' }));
+    await waitFor(() => expect(clamp.classList.contains('bubble-fade')).toBe(true));
+    // Opening removes the fold and, with it, the fade.
+    fireEvent.click(screen.getByRole('button', { name: 'Mostrar más' }));
+    await waitFor(() => expect(clamp.classList.contains('bubble-fade')).toBe(false));
+    expect(clamp.classList.contains('bubble-clamp')).toBe(false);
+  });
+
+  it('keeps the stored text for copying and forking, not the rendered one', async () => {
+    const text = '# Título **negrita** `código`';
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const onFork = vi.fn();
+    try {
+      renderChat(fakeClient({ messages: [message({ text })] }), { modelRef: MODEL_REF, onFork });
+      await loadChat();
+      fireEvent.click(screen.getByTestId(`copy-${MSG_USER}`));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith(text));
+      fireEvent.click(screen.getByTestId(`edit-${MSG_USER}`));
+      expect(onFork).toHaveBeenCalledWith(MSG_USER, false, text);
+    } finally {
+      Reflect.deleteProperty(navigator, 'clipboard');
+    }
   });
 });

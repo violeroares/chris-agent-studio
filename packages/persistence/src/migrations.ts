@@ -717,4 +717,35 @@ CREATE TRIGGER guard_delegations BEFORE INSERT ON delegations
 WHEN EXISTS (SELECT 1 FROM threads WHERE id = NEW.parent_thread_id AND deleted_at IS NOT NULL)
 BEGIN SELECT RAISE(IGNORE); END;`,
   },
+  {
+    // The project's Contexto tab: files the person incorporated (content in
+    // the managed blob store, deduplicated by hash) and pins (references to
+    // project resources; pinning never copies or grants access). Additive.
+    id: '0035_project_resources',
+    sql: `CREATE TABLE project_files (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX idx_project_files_project ON project_files (project_id);
+CREATE INDEX idx_project_files_sha ON project_files (sha256);
+CREATE TABLE project_pins (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  resource_key TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  folder_id TEXT NULL,
+  rel_path TEXT NULL,
+  doc_id TEXT NULL,
+  file_id TEXT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE (project_id, resource_key)
+);
+CREATE INDEX idx_project_pins_project ON project_pins (project_id, created_at);`,
+  },
 ];

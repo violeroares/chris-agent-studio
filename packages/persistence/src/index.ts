@@ -16,6 +16,7 @@ export * from './agent-repository';
 export * from './project-repository';
 export * from './memory-repository';
 export * from './project-doc-repository';
+export * from './project-resources-repository';
 export * from './compaction-repository';export * from './tool-repositories';
 export * from './migration-backup';
 export * from './permission-settings-repository';

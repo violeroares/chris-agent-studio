@@ -129,6 +129,16 @@ import {
   projectDocsUpdateParamsSchema,
 } from './project-docs';
 import {
+  projectFileRemoveParamsSchema,
+  projectFilesListParamsSchema,
+  projectFilesPickParamsSchema,
+  projectFolderEntriesParamsSchema,
+  projectPinAddParamsSchema,
+  projectPinsListParamsSchema,
+  projectPinRemoveParamsSchema,
+  resourcePreviewParamsSchema,
+} from './project-resources';
+import {
   approvalsContentParamsSchema,
   approvalsDecideParamsSchema,
   approvalsListParamsSchema,
@@ -244,6 +254,16 @@ export const PROJECT_DOCS_LIST_METHOD = 'projectDocs.list';
 export const PROJECT_DOCS_CREATE_METHOD = 'projectDocs.create';
 export const PROJECT_DOCS_UPDATE_METHOD = 'projectDocs.update';
 export const PROJECT_DOCS_DELETE_METHOD = 'projectDocs.delete';
+// Project context resources: pins, browsing of granted folders, previews and
+// incorporated files (the project space's Contexto tab).
+export const PROJECT_PINS_LIST_METHOD = 'projectPins.list';
+export const PROJECT_PINS_ADD_METHOD = 'projectPins.add';
+export const PROJECT_PINS_REMOVE_METHOD = 'projectPins.remove';
+export const PROJECT_FOLDER_ENTRIES_METHOD = 'projectFolders.entries';
+export const RESOURCE_PREVIEW_METHOD = 'projectResources.preview';
+export const PROJECT_FILES_LIST_METHOD = 'projectFiles.list';
+export const PROJECT_FILES_PICK_METHOD = 'projectFiles.pick';
+export const PROJECT_FILES_REMOVE_METHOD = 'projectFiles.remove';
 export const CONTEXT_GET_METHOD = 'context.get';
 export const CONTEXT_COMPACT_METHOD = 'context.compact';
 export const CONTEXT_CANCEL_COMPACT_METHOD = 'context.cancelCompact';
@@ -546,6 +566,14 @@ export const METHOD_PARAMS_SCHEMAS = {
   [PROJECT_DOCS_CREATE_METHOD]: projectDocsCreateParamsSchema,
   [PROJECT_DOCS_UPDATE_METHOD]: projectDocsUpdateParamsSchema,
   [PROJECT_DOCS_DELETE_METHOD]: projectDocsDeleteParamsSchema,
+  [PROJECT_PINS_LIST_METHOD]: projectPinsListParamsSchema,
+  [PROJECT_PINS_ADD_METHOD]: projectPinAddParamsSchema,
+  [PROJECT_PINS_REMOVE_METHOD]: projectPinRemoveParamsSchema,
+  [PROJECT_FOLDER_ENTRIES_METHOD]: projectFolderEntriesParamsSchema,
+  [RESOURCE_PREVIEW_METHOD]: resourcePreviewParamsSchema,
+  [PROJECT_FILES_LIST_METHOD]: projectFilesListParamsSchema,
+  [PROJECT_FILES_PICK_METHOD]: projectFilesPickParamsSchema,
+  [PROJECT_FILES_REMOVE_METHOD]: projectFileRemoveParamsSchema,
   [CONTEXT_GET_METHOD]: contextGetParamsSchema,
   [CONTEXT_COMPACT_METHOD]: contextCompactParamsSchema,
   [CONTEXT_CANCEL_COMPACT_METHOD]: contextCancelCompactParamsSchema,

@@ -2,6 +2,12 @@
 
 Versiones de la aplicación de escritorio (`apps/desktop/package.json`). Los paquetes internos del monorepo no se publican y no se versionan con ella.
 
+## 0.0.16 — contexto y recursos de proyectos
+
+- **Contexto:** panel de proyectos con carpetas vinculadas, archivos incorporados, documentación, fijados, búsqueda, filtros y vistas previas. La migración 0035 agrega el almacenamiento de recursos y fijados.
+- **Conversaciones:** Markdown en mensajes del usuario, plegado de mensajes largos y miniaturas uniformes de imágenes adjuntas.
+- **Interfaz:** ajusta los indicadores de actividad y los menús de la barra lateral, respeta la preferencia de movimiento e internacionaliza el eslogan de inicio.
+
 ## 0.0.15 — espacios Chat y Code
 
 - **Espacios de trabajo:** Chat y Code tienen navegación y controles propios. Los proyectos se comparten entre ambos espacios.

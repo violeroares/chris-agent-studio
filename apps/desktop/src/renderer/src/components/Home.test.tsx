@@ -62,11 +62,23 @@ describe('Home', () => {
     // E1: two modes only — Chat (general conversations) and Code.
     renderHome('chat');
     expect(screen.getByText('¿En qué pensamos hoy?')).toBeTruthy();
-    expect(screen.getByText('Your agents. Your workspace. Your rules.')).toBeTruthy();
+    expect(screen.getByText('Tus agentes. Tu espacio de trabajo. Tus reglas.')).toBeTruthy();
 
     cleanup();
     renderHome('code');
     expect(screen.getByText('¿Qué construimos hoy?')).toBeTruthy();
+  });
+
+  it('follows the app language in the tagline', async () => {
+    // The tagline is not hard-coded English: switching the language changes
+    // it in place (the app re-runs initI18n; no restart involved).
+    cleanup();
+    await i18n.changeLanguage('en');
+    renderHome('chat');
+    expect(screen.getByText('Your agents. Your workspace. Your rules.')).toBeTruthy();
+
+    cleanup();
+    await i18n.changeLanguage('es');
   });
 
   it('renders the approved logo', () => {

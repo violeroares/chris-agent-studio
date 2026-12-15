@@ -54,25 +54,32 @@ export function ConversationList({ client, threads, activeThreadId, liveThreadId
         onClick={() => onOpenThread(thread.id)}
       >
         <span className="cv-title">{thread.title}</span>
+      </button>
+      {/* 0.0.16 (dogfooding): the reserved right-edge slot (Claude Desktop
+          parity). The activity dot lives where the three-dot menu lives and
+          yields to it on hover/focus, so the menu stays reachable while a run
+          goes on; the slot is always present and fixed, so nothing shifts when
+          the state changes or the pointer moves. */}
+      <span className="cv-tail">
         {awaitingThreadIds?.has(thread.id) === true && (
           <span className="dot warn" role="status" aria-label={t('r3_awaitingApproval')} title={t('r3_awaitingApproval')} data-testid={`thread-awaiting-${thread.id}`} />
         )}
         {liveThreadIds.has(thread.id) && awaitingThreadIds?.has(thread.id) !== true && (
           <span className="dot run" role="status" aria-label={t('generatingAria')} title={t('generatingLabel')} data-testid={`thread-generating-${thread.id}`} />
         )}
-      </button>
-      {onThreadAction !== undefined && (
-        <button
-          type="button"
-          className="ib sm cv-more"
-          data-testid={`thread-menu-${thread.id}`}
-          aria-haspopup="menu"
-          aria-label={t('conv_actions', { name: thread.title })}
-          onClick={(event) => setMenu({ anchor: event.currentTarget, thread })}
-        >
-          <Icon name="more" size="xs" />
-        </button>
-      )}
+        {onThreadAction !== undefined && (
+          <button
+            type="button"
+            className="ib sm cv-more"
+            data-testid={`thread-menu-${thread.id}`}
+            aria-haspopup="menu"
+            aria-label={t('conv_actions', { name: thread.title })}
+            onClick={(event) => setMenu({ anchor: event.currentTarget, thread })}
+          >
+            <Icon name="more" size="xs" />
+          </button>
+        )}
+      </span>
     </div>
   );
 
